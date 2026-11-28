@@ -72,6 +72,47 @@ public sealed class PositioningTests
         else fixture.Alerts.DidNotReceive().Publish(Arg.Any<PositionAlert>());
     }
 
+    [Theory]
+    [InlineData(0.0003, 0.0, 10, true)]     // ~33 m from the checkpoint, good GPS
+    [InlineData(0.0006, 0.0, 10, false)]    // ~67 m: not there yet
+    [InlineData(0.0003, 0.0, 60, false)]    // GPS too inaccurate to tell
+    [InlineData(0.0100, 0.0100, 5, false)]  // at the start: never counts
+    public async Task Broom_ReportsCheckpointArrival_OnlyWhenClose(double lat, double lng, double accuracy, bool expected)
+    {
+        var fixture = new Fixture(["duty:broom"]);
+        fixture.Brooms.RecordProximityAsync(default!, default).ReturnsForAnyArgs("10K · Checkpoint (km 1)");
+        var receipt = await fixture.Handle(new ReportPositionBody(lat, lng, accuracy, Now));
+
+        if (expected)
+        {
+            await fixture.Brooms.Received(1).RecordProximityAsync(Arg.Is<BroomCheckpointProximity>(p =>
+                p.CourseCheckpointId == "checkpoint" && p.DistanceId == DistanceId && p.Staff.UserId == StaffId),
+                Arg.Any<CancellationToken>());
+            Assert.Equal("10K · Checkpoint (km 1)", receipt?.BroomCheckpoint);
+        }
+        else
+        {
+            await fixture.Brooms.DidNotReceiveWithAnyArgs().RecordProximityAsync(default!, default);
+            Assert.Null(receipt?.BroomCheckpoint);
+        }
+    }
+
+    [Fact]
+    public async Task Broom_IgnoredForOtherDuties_AndBeforeRaceDayWindow_AndSinkErrorsDoNotFailReport()
+    {
+        var other = new Fixture(["duty:float"]);
+        await other.Handle(new ReportPositionBody(0.0003, 0, 5, Now));
+        await other.Brooms.DidNotReceiveWithAnyArgs().RecordProximityAsync(default!, default);
+
+        var early = new Fixture(["duty:broom"], minutesUntilStart: 120);
+        await early.Handle(new ReportPositionBody(0.0003, 0, 5, Now));
+        await early.Brooms.DidNotReceiveWithAnyArgs().RecordProximityAsync(default!, default);
+
+        var failing = new Fixture(["duty:broom"]);
+        failing.Brooms.RecordProximityAsync(default!, default).ThrowsAsyncForAnyArgs(new InvalidOperationException("db down"));
+        Assert.Equal("unconfigured", (await failing.Handle(new ReportPositionBody(0.0003, 0, 5, Now)))?.ZoneStatus);
+    }
+
     [Fact]
     public async Task ListLivePositions_ReturnsBothRolesAndOnlyFreshSamplesToEventMembers()
     {
@@ -367,21 +408,22 @@ public sealed class PositioningTests
     public async Task ListIncidents_OnlyForTheOrganizerOrAdmin()
     {
         var fixture = new Fixture(["duty:float"]);
-        var page = new StaffIncidentPage([], 0, 1, 20, 0, 0, 0);
-        fixture.IncidentQuery.ListAsync(Arg.Any<StaffIncidentFilter>(), Arg.Any<CancellationToken>()).Returns(page);
+        var page = new StaffActivityPage([], 0, 1, 20, 0, 0, 0, DateTimeOffset.UtcNow);
+        fixture.IncidentQuery.ListActivityAsync(Arg.Any<StaffActivityFilter>(), Arg.Any<CancellationToken>()).Returns(page);
         var handler = new ListStaffIncidentsQueryHandler(fixture.Access, fixture.IncidentQuery);
 
         Assert.Null(await handler.Handle(new ListStaffIncidentsQuery(EventId, StaffId, false, null, null, 1, 20), CancellationToken.None));
         Assert.Same(page, await handler.Handle(
-            new ListStaffIncidentsQuery(EventId, OrganizerId, false, " Report ", "Lan", 2, 10), CancellationToken.None));
+            new ListStaffIncidentsQuery(EventId, OrganizerId, false, " Zone ", "Lan", 2, 10), CancellationToken.None));
         Assert.Same(page, await handler.Handle(new ListStaffIncidentsQuery(EventId, StaffId, true, null, null, 1, 20), CancellationToken.None));
-        await fixture.IncidentQuery.Received(1).ListAsync(new StaffIncidentFilter(EventId, "Report", "Lan", 2, 10), Arg.Any<CancellationToken>());
+        await fixture.IncidentQuery.Received(1).ListActivityAsync(new StaffActivityFilter(EventId, "Zone", "Lan", 2, 10), Arg.Any<CancellationToken>());
     }
 
     private sealed class Fixture
     {
         public IPositionEventPublisher Alerts { get; } = Substitute.For<IPositionEventPublisher>();
         public IStaffIncidentSink Incidents { get; } = Substitute.For<IStaffIncidentSink>();
+        public IBroomWagonArrivalSink Brooms { get; } = Substitute.For<IBroomWagonArrivalSink>();
         public IStaffIncidentQuery IncidentQuery { get; } = Substitute.For<IStaffIncidentQuery>();
         public IFileStorage Storage { get; } = Substitute.For<IFileStorage>();
         public IPositionTracker Tracker { get; } = Substitute.For<IPositionTracker>();
@@ -407,12 +449,13 @@ public sealed class PositioningTests
             {
                 new RaceCourseSnapshot(EventId, DistanceId, "Course", 5,
                     [new RaceCoursePoint(0, 0), new RaceCoursePoint(0, 0.01), new RaceCoursePoint(0.01, 0.01)],
-                    [new RaceCourseCheckpoint("checkpoint", "Checkpoint", 1, 0, 0, "cp")])
+                    [new RaceCourseCheckpoint("checkpoint", "Checkpoint", 1, 0, 0, "cp"),
+                     new RaceCourseCheckpoint("start", "Start", 0, 0.01, 0.01, "start")])
             });
             Tracker.RecordAsync(EventId, StaffId, Arg.Any<PositionSample>(), Arg.Any<bool?>(), Arg.Any<CancellationToken>())
                 .Returns(call => new PositionRecordResult(true, call.Arg<bool?>() == true));
             CheckIns.GetAsync(EventId, Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(Now);
-            _handler = new ReportPositionCommandHandler(Access, courses, Tracker, Alerts, CheckIns, Incidents,
+            _handler = new ReportPositionCommandHandler(Access, courses, Tracker, Alerts, CheckIns, Incidents, Brooms,
                 NullLogger<ReportPositionCommandHandler>.Instance, new FixedClock());
             Storage.UploadAsync(default!, default!, default!, default!, default).ReturnsForAnyArgs(call =>
                 new StoredFile(call.ArgAt<string>(1), $"https://files/{call.ArgAt<string>(1)}", call.ArgAt<string>(2), 3));

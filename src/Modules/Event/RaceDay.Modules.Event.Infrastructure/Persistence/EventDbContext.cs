@@ -4,6 +4,7 @@ using RaceDay.Modules.Event.Domain.Disputes;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Packages;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Event.Domain.Reports;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Modules.Event.Domain.Complaints;
 using RaceDay.Modules.Event.Domain.Supplies;
@@ -31,6 +32,9 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventComplaint> Complaints => Set<EventComplaint>();
     public DbSet<EventSupplyItem> SupplyItems => Set<EventSupplyItem>();
     public DbSet<EventDispute> Disputes => Set<EventDispute>();
+    public DbSet<EventSuspension> Suspensions => Set<EventSuspension>();
+    public DbSet<EventSuspensionAppeal> SuspensionAppeals => Set<EventSuspensionAppeal>();
+    public DbSet<EventReport> Reports => Set<EventReport>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -68,6 +72,10 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .IsRequired();
 
             entity.Property(x => x.Description).HasMaxLength(4000);
+            entity.Ignore(x => x.EarliestStartTime);
+            entity.Property(x => x.KitPickupOpensAt).HasColumnType("timestamp without time zone");
+            entity.Property(x => x.KitPickupClosesAt).HasColumnType("timestamp without time zone");
+            entity.Property(x => x.KitPickupLocation).HasMaxLength(RaceEvent.KitPickupLocationMaxLength);
             entity.Property(x => x.RejectionReason).HasMaxLength(1000);
 
             entity.Property(x => x.PackagePurchaseId);
@@ -342,6 +350,9 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.Property(x => x.CheckedInAtUtc);
             entity.Property(x => x.CheckedInByUserId);
+            entity.Property(x => x.KitProxyName).HasMaxLength(EventRegistration.KitProxyNameMaxLength);
+            entity.Property(x => x.KitProxyIdNumber).HasMaxLength(30);
+            entity.Property(x => x.KitOutsideWindowReason).HasMaxLength(EventRegistration.KitReasonMaxLength);
             entity.Property(x => x.StartedAtUtc);
             entity.Property(x => x.FinishedAtUtc);
             entity.Property(x => x.ResultSeconds);
@@ -573,6 +584,59 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Ignore(x => x.DomainEvents);
         });
 
+        // Manager đình chỉ giải + kháng cáo của BTC
+        modelBuilder.Entity<EventSuspension>(entity =>
+        {
+            entity.ToTable("event_suspensions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.PreviousStatus).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.Reason).HasMaxLength(EventSuspension.MaxReasonLength).IsRequired();
+            entity.HasIndex(x => new { x.EventId, x.Status });
+            entity.HasOne<RaceEvent>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Appeals).WithOne().HasForeignKey(x => x.SuspensionId).OnDelete(DeleteBehavior.Cascade);
+            entity.Navigation(x => x.Appeals).UsePropertyAccessMode(PropertyAccessMode.Field);
+            entity.Ignore(x => x.PendingAppeal);
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<EventSuspensionAppeal>(entity =>
+        {
+            entity.ToTable("event_suspension_appeals");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Message).HasMaxLength(EventSuspensionAppeal.MaxMessageLength).IsRequired();
+            entity.Property(x => x.EvidenceLinksJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.DecisionNote).HasMaxLength(EventSuspension.MaxNoteLength);
+            entity.HasIndex(x => new { x.EventId, x.SubmittedAtUtc });
+            // Mỗi lần đình chỉ chỉ có một đơn đang chờ.
+            entity.HasIndex(x => x.SuspensionId).IsUnique().HasFilter("\"Status\" = 'Pending'")
+                .HasDatabaseName("IX_event_suspension_appeals_pending");
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        // Báo cáo vi phạm gửi Manager (BTC không thấy)
+        modelBuilder.Entity<EventReport>(entity =>
+        {
+            entity.ToTable("event_reports");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Category).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.ReporterName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.ReporterEmail).HasMaxLength(256).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(EventReport.MaxTitleLength).IsRequired();
+            entity.Property(x => x.Content).HasMaxLength(EventReport.MaxContentLength).IsRequired();
+            entity.Property(x => x.EvidenceLinksJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(x => x.ManagerNote).HasMaxLength(EventReport.MaxNoteLength);
+            entity.HasIndex(x => new { x.Status, x.CreatedAtUtc });
+            entity.HasIndex(x => new { x.EventId, x.ReporterUserId });
+            entity.HasOne<RaceEvent>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+            entity.Ignore(x => x.DomainEvents);
+        });
+
         // EventComplaint
         modelBuilder.Entity<EventComplaint>(entity =>
         {
@@ -593,6 +657,15 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.Property(x => x.ResponseContent)
                 .HasMaxLength(2000);
+
+            entity.Property(x => x.Source)
+                .HasConversion<string>()
+                .HasMaxLength(20)
+                .HasDefaultValue(ComplaintSource.Runner)
+                .HasSentinel(ComplaintSource.Runner);
+
+            entity.Property(x => x.BibNumber)
+                .HasMaxLength(EventComplaint.MaxBibLength);
 
             entity.Property(x => x.Status)
                 .HasConversion<string>()

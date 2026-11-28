@@ -35,9 +35,18 @@ public sealed class ReportPositionCommandHandler(
     IPositionEventPublisher events,
     IStaffCheckInStore checkIns,
     IStaffIncidentSink incidents,
+    IBroomWagonArrivalSink brooms,
     ILogger<ReportPositionCommandHandler> logger,
     TimeProvider clock) : IRequestHandler<ReportPositionCommand, PositionReceipt?>
 {
+    public const string BroomStationId = "duty:broom";
+
+    /// <summary>
+    /// Broom wagon "reached" a checkpoint within this distance (and with GPS at least this accurate). Much tighter than
+    /// the 500 m staff zone: runners just ahead of the broom must not be counted as behind it.
+    /// </summary>
+    public const double BroomArrivalRadiusMeters = 50;
+
     public async Task<PositionReceipt?> Handle(ReportPositionCommand request, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow();
@@ -60,9 +69,10 @@ public sealed class ReportPositionCommandHandler(
         var nearestEdge = double.PositiveInfinity;
         PositioningStaffAssignment? nearestAssignment = null;
         var assignments = reporting.Assignments;
+        IReadOnlyList<RaceCourseSnapshot>? routes = null;
         if (assignments.Any(assignment => assignment.Stations.Any(station => HasGeometry(station.Id))))
         {
-            var routes = await courses.ListAsync(request.EventId, cancellationToken);
+            routes = await courses.ListAsync(request.EventId, cancellationToken);
             foreach (var assignment in assignments)
             {
                 foreach (var station in assignment.Stations)
@@ -102,12 +112,50 @@ public sealed class ReportPositionCommandHandler(
                 request.EventId, request.UserId, capturedAt, ct), cancellationToken);
         }
 
+        string? broomCheckpoint = null;
+        var broom = assignments.FirstOrDefault(a => a.Stations.Any(station => station.Id == BroomStationId));
+        if (broom is not null && recorded.Accepted && accuracy <= BroomArrivalRadiusMeters
+            && reporting.AlertsStartAt is { } broomOpensAt && now >= broomOpensAt)
+        {
+            routes ??= await courses.ListAsync(request.EventId, cancellationToken);
+            var staffMember = new StaffIncidentStaff(request.EventId, request.UserId, broom.Name, broom.Role, StaffZones.Describe([broom]));
+            foreach (var (route, checkpoint) in NearbyCheckpoints(point, routes))
+            {
+                var label = await RecordBroomAsync(new BroomCheckpointProximity(
+                    staffMember, route.DistanceId, checkpoint.Id, new StaffIncidentPoint(lat, lng, accuracy), capturedAt), cancellationToken);
+                broomCheckpoint ??= label;
+            }
+        }
+
         return new PositionReceipt(nearestAssignment is null ? "unconfigured" : outside switch
         {
             true => "outside",
             false => "inside",
             null => "uncertain"
-        });
+        }, broomCheckpoint);
+    }
+
+    /// <summary>Course checkpoints (not the start) within <see cref="BroomArrivalRadiusMeters"/>, on every distance.</summary>
+    private static IEnumerable<(RaceCourseSnapshot Route, RaceCourseCheckpoint Checkpoint)> NearbyCheckpoints(
+        GeoPoint position, IReadOnlyList<RaceCourseSnapshot> routes)
+        => routes.SelectMany(route => route.Checkpoints
+            .Where(checkpoint => !string.Equals(checkpoint.Type, "start", StringComparison.OrdinalIgnoreCase)
+                && new GeoPoint(checkpoint.Lat, checkpoint.Lng).IsValid
+                && ActivityArea.DistanceToCheckpoint(position, new GeoPoint(checkpoint.Lat, checkpoint.Lng)) <= BroomArrivalRadiusMeters)
+            .Select(checkpoint => (route, checkpoint)));
+
+    /// <summary>Like the incident log, the broom sweep is secondary to the GPS report.</summary>
+    private async Task<string?> RecordBroomAsync(BroomCheckpointProximity proximity, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await brooms.RecordProximityAsync(proximity, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Could not record a broom wagon checkpoint arrival.");
+            return null;
+        }
     }
 
     /// <summary>The incident log is secondary: a database error must not make the GPS report fail.</summary>

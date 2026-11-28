@@ -859,9 +859,21 @@ namespace RaceDay.Modules.RaceMonitoring.Infrastructure.Persistence.Migrations
                     b.Property<double?>("AccuracyMeters")
                         .HasColumnType("double precision");
 
+                    b.Property<Guid?>("CheckpointId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Description")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid?>("DistanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DnfAppliedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DnfCount")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
@@ -909,6 +921,15 @@ namespace RaceDay.Modules.RaceMonitoring.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(500)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("OccurredAtUtc")
+                        .HasDatabaseName("IX_staff_incidents_broom_pending_dnf")
+                        .HasFilter("\"Kind\" = 'BroomCheckpoint' AND \"DnfAppliedAtUtc\" IS NULL");
+
+                    b.HasIndex("EventId", "CheckpointId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_staff_incidents_broom_checkpoint")
+                        .HasFilter("\"Kind\" = 'BroomCheckpoint'");
 
                     b.HasIndex("EventId", "OccurredAtUtc")
                         .IsDescending(false, true);

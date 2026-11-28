@@ -2,7 +2,8 @@ namespace RaceDay.Modules.Positioning.Contracts;
 
 public sealed record ReportPositionBody(double? Latitude, double? Longitude, double? AccuracyMeters, DateTimeOffset? CapturedAtUtc);
 
-public sealed record PositionReceipt(string ZoneStatus)
+/// <param name="BroomCheckpoint">Broom wagon only: label of the checkpoint this sample just reached ("đã tới checkpoint"), else null.</param>
+public sealed record PositionReceipt(string ZoneStatus, string? BroomCheckpoint = null)
 {
     /// <summary>Staff has not checked in by QR; the sample was not recorded.</summary>
     public static readonly PositionReceipt NotCheckedIn = new("not-checked-in");

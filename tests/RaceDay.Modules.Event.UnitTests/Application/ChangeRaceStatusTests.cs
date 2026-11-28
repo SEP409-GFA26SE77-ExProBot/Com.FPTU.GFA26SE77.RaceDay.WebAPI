@@ -151,6 +151,22 @@ public class ChangeRaceStatusTests
         Assert.Equal("dq", RegistrationDtoMapper.ToDto(_reg).RaceStatus);
     }
 
+    [Fact]
+    public async Task MyResults_OnlyAfterDistanceResultsArePublished()
+    {
+        _reg.Start(Now.AddHours(-1));
+        _reg.Finish(Now, 3600);
+        _registrations.ListByEventAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        _registrations.ListByUserAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        var handler = new GetMyLeaderboardResultsQueryHandler(_user, _registrations, _events);
+
+        Assert.Empty(await handler.Handle(new(), default));
+
+        _race.GetDistance(_reg.DistanceId).PublishResults(Now);
+        var item = Assert.Single(await handler.Handle(new(), default));
+        Assert.Equal(1, item.Rank);
+    }
+
     [Theory]
     [InlineData("finished", "Reason")]
     [InlineData("3", "Reason")]

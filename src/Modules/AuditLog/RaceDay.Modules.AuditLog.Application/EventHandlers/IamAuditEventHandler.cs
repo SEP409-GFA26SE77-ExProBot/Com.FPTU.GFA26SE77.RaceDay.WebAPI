@@ -66,6 +66,31 @@ public sealed class IamAuditEventHandler(
             RaceEventRejectedIntegrationEvent e => AuditEntry.Create(
                 "RaceEventRejected", "admin", "RaceEvent", e.RaceEventId.ToString(),
                 JsonSerializer.Serialize(new { e.Name, e.OrganizerUserId, e.Reason })),
+            RaceEventSuspendedIntegrationEvent e => AuditEntry.Create(
+                "RaceEventSuspended", e.SuspendedByUserId.ToString(), "RaceEvent", e.RaceEventId.ToString(),
+                JsonSerializer.Serialize(new { e.Name, e.OrganizerUserId, e.Reason })),
+            RaceEventSuspensionAppealedIntegrationEvent e => AuditEntry.Create(
+                "RaceEventSuspensionAppealed", e.OrganizerUserId.ToString(), "RaceEvent", e.RaceEventId.ToString(),
+                JsonSerializer.Serialize(new { e.Name, e.AppealId })),
+            RaceEventSuspensionAppealDecidedIntegrationEvent e => AuditEntry.Create(
+                e.Approved ? "RaceEventSuspensionLifted" : "RaceEventAppealDeclined",
+                e.DecidedByUserId.ToString(), "RaceEvent", e.RaceEventId.ToString(),
+                JsonSerializer.Serialize(new { e.Name, e.OrganizerUserId, e.AppealId, e.Note })),
+            EventReportSubmittedIntegrationEvent e => AuditEntry.Create(
+                "EventReportSubmitted", e.ReporterUserId.ToString(), "EventReport", e.ReportId.ToString(),
+                JsonSerializer.Serialize(new { e.RaceEventId, e.Name, e.Category })),
+            EventReportHandledIntegrationEvent e => AuditEntry.Create(
+                "EventReportHandled", e.ManagerUserId.ToString(), "EventReport", e.ReportId.ToString(),
+                JsonSerializer.Serialize(new { e.RaceEventId, e.Decision, e.Note })),
+            AuditRecordIntegrationEvent e => AuditEntry.Create(
+                e.Action, e.ActorUserId?.ToString() ?? "system", e.ResourceType, e.ResourceId, e.PayloadJson),
+            KitCollectedIntegrationEvent e => AuditEntry.Create(
+                "KitCollected", e.StaffUserId.ToString(), "Registration", e.RegistrationId.ToString(),
+                JsonSerializer.Serialize(new
+                {
+                    e.RaceEventId, e.BibNumber, e.CollectedAtUtc, e.ProxyName, e.ProxyIdNumberLast4,
+                    e.OutsideWindow, e.OutsideWindowReason
+                })),
             RegistrationCreatedIntegrationEvent e => AuditEntry.Create(
                 "RegistrationCreated", e.UserId.ToString(), "Registration", e.RegistrationId.ToString(),
                 JsonSerializer.Serialize(new { e.RaceEventId, e.UserId })),

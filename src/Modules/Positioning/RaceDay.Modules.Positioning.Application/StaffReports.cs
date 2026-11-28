@@ -127,27 +127,28 @@ public sealed class SubmitStaffReportCommandHandler(
     }
 }
 
-/// <summary>Organizer of the event or Admin. Returns null for anyone else.</summary>
+/// <summary>Staff notification feed for the organizer of the event or Admin. Returns null for anyone else.</summary>
+/// <param name="Group">Null for everything, Zone (left / returned) or Report.</param>
 public sealed record ListStaffIncidentsQuery(
     Guid EventId,
     Guid UserId,
     bool IsAdmin,
-    string? Kind,
+    string? Group,
     string? Search,
     int Page,
-    int PageSize) : IRequest<StaffIncidentPage?>;
+    int PageSize) : IRequest<StaffActivityPage?>;
 
 public sealed class ListStaffIncidentsQueryHandler(PositioningAccess access, IStaffIncidentQuery incidents)
-    : IRequestHandler<ListStaffIncidentsQuery, StaffIncidentPage?>
+    : IRequestHandler<ListStaffIncidentsQuery, StaffActivityPage?>
 {
-    public async Task<StaffIncidentPage?> Handle(ListStaffIncidentsQuery request, CancellationToken cancellationToken)
+    public async Task<StaffActivityPage?> Handle(ListStaffIncidentsQuery request, CancellationToken cancellationToken)
     {
         var race = await access.GetRaceAsync(request.EventId, cancellationToken);
         if (race is null || !request.IsAdmin && race.OrganizerUserId != request.UserId) return null;
 
-        var kind = string.IsNullOrWhiteSpace(request.Kind) ? null : request.Kind.Trim();
-        return await incidents.ListAsync(
-            new StaffIncidentFilter(request.EventId, kind, request.Search, request.Page, request.PageSize),
+        var group = string.IsNullOrWhiteSpace(request.Group) ? null : request.Group.Trim();
+        return await incidents.ListActivityAsync(
+            new StaffActivityFilter(request.EventId, group, request.Search, request.Page, request.PageSize),
             cancellationToken);
     }
 }

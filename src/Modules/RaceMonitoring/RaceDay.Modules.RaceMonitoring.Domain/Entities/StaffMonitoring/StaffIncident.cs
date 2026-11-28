@@ -30,6 +30,14 @@ public sealed class StaffIncident : AggregateRoot
     /// <summary>Out-of-zone only: when the staff member was back inside. Null while still outside.</summary>
     public DateTime? ReturnedAtUtc { get; private set; }
 
+    /// <summary>Broom only: event checkpoint (event.event_checkpoints) and its distance.</summary>
+    public Guid? CheckpointId { get; private set; }
+    public Guid? DistanceId { get; private set; }
+
+    /// <summary>Broom only: when runners behind the broom were set to DNF (after the grace period); null until then.</summary>
+    public DateTime? DnfAppliedAtUtc { get; private set; }
+    public int? DnfCount { get; private set; }
+
     private StaffIncident()
     {
     }
@@ -60,6 +68,48 @@ public sealed class StaffIncident : AggregateRoot
             StaffIncidentFieldLengths.PhotoUrl,
             "Đường dẫn ảnh quá dài.");
         return incident;
+    }
+
+    /// <summary>
+    /// The broom wagon reached a checkpoint (GPS within the checkpoint radius). <paramref name="checkpointLabel"/>
+    /// goes to <see cref="ZoneName"/> for display, e.g. "21K · CP2 (km 10)".
+    /// </summary>
+    public static StaffIncident BroomArrived(
+        StaffIncidentAuthor staff,
+        Guid distanceId,
+        Guid checkpointId,
+        string checkpointLabel,
+        StaffIncidentLocation location,
+        DateTime arrivedAtUtc)
+    {
+        ArgumentNullException.ThrowIfNull(location);
+        CoordinatorInvariants.RequiredId(distanceId, "Tham chiếu cự ly không hợp lệ.");
+        CoordinatorInvariants.RequiredId(checkpointId, "Tham chiếu checkpoint không hợp lệ.");
+        var incident = Create(staff with { ZoneName = checkpointLabel }, StaffIncidentKind.BroomCheckpoint, location, arrivedAtUtc);
+        incident.DistanceId = distanceId;
+        incident.CheckpointId = checkpointId;
+        return incident;
+    }
+
+    /// <summary>Records the DNF sweep once. BIBs are listed in <see cref="Description"/>, cut when too long.</summary>
+    public void MarkDnfApplied(DateTime appliedAtUtc, IReadOnlyCollection<string> dnfBibs)
+    {
+        if (Kind != StaffIncidentKind.BroomCheckpoint)
+        {
+            throw new DomainException("Chỉ áp dụng cho xe chốt đoàn.");
+        }
+
+        if (DnfAppliedAtUtc is not null)
+        {
+            return;
+        }
+
+        CoordinatorInvariants.RequiredTimestamp(appliedAtUtc, "Thời điểm không hợp lệ.");
+        DnfAppliedAtUtc = appliedAtUtc;
+        DnfCount = dnfBibs.Count;
+        Description = dnfBibs.Count == 0
+            ? null
+            : Truncate("BIB: " + string.Join(", ", dnfBibs), StaffIncidentFieldLengths.Description);
     }
 
     private static StaffIncident Create(

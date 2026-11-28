@@ -465,6 +465,9 @@ public sealed class ApproveRegistrationCommandHandler(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
             cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await EventAudit.PublishAsync(eventBus, EventAudit.BibAssigned, userId, "Registration", reg.Id,
+            new { reg.EventId, reg.DistanceId, reg.BibNumber, mode = string.IsNullOrWhiteSpace(request.BibNumber) ? "auto" : "manual" },
+            cancellationToken);
 
         try
         {

@@ -154,7 +154,9 @@ public enum ContingencyIncidentType
 public enum StaffIncidentKind
 {
     OutOfZone = 0,
-    Report = 1
+    Report = 1,
+    /// <summary>Xe chốt đoàn (Race-staff duty:broom) tới một checkpoint; VĐV chưa qua checkpoint đó bị chuyển DNF.</summary>
+    BroomCheckpoint = 2
 }
 
 public enum ContingencySeverity

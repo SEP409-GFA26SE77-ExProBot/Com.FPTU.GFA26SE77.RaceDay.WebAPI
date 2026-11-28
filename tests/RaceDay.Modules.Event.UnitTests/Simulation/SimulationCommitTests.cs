@@ -5,6 +5,7 @@ using RaceDay.Modules.Event.Contracts.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Application.Time;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.UnitTests.Simulation;
@@ -70,10 +71,9 @@ public class SimulationCommitTests
         Assert.True(SimulationOfficialStartResolver.TryResolve(true, "UTC", clocks, out var start, out _));
         Assert.Equal(new DateTime(2026, 11, 7, 6, 30, 0, DateTimeKind.Utc), start);
 
-        var shifted = TimeZoneInfo.GetSystemTimeZones()
-            .FirstOrDefault(zone => zone.BaseUtcOffset == TimeSpan.FromHours(7) && !zone.SupportsDaylightSavingTime);
-        Assert.NotNull(shifted);
-        Assert.True(SimulationOfficialStartResolver.TryResolve(true, shifted!.Id, clocks, out var local, out _));
+        // Name the zone the app uses. Searching the OS list for "UTC+7 without DST" finds nothing on Linux,
+        // where Asia/Ho_Chi_Minh reports SupportsDaylightSavingTime because of its historical rules.
+        Assert.True(SimulationOfficialStartResolver.TryResolve(true, RaceLocalTime.TimeZoneId, clocks, out var local, out _));
         Assert.Equal(new DateTime(2026, 11, 6, 23, 30, 0, DateTimeKind.Utc), local);
     }
 

@@ -2,10 +2,12 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Application.Time;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.UnitTests.Application;
@@ -227,6 +229,175 @@ public class CheckInWorkflowTests
         Assert.Equal(h.Registration.Id, result.RegistrationId);
         Assert.False(result.AlreadyCheckedIn);
         await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Staff_checks_in_by_id_number_ignoring_spaces_and_dots()
+    {
+        var h = new Harness();
+        h.Registrations.ListByEventAndIdNumberAsync(h.Race.Id, "079123456789", Arg.Any<CancellationToken>())
+            .Returns([h.Registration]);
+
+        var result = await h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, null, null, " 079 123.456-789 "), CancellationToken.None);
+
+        Assert.Equal(h.Registration.Id, result.RegistrationId);
+        Assert.False(result.AlreadyCheckedIn);
+        await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Id_number_check_in_refuses_to_guess_between_two_confirmed_registrations()
+    {
+        var h = new Harness();
+        var other = h.CreateRegistration();
+        other.MarkPaidPendingApproval();
+        other.Confirm("21K0002");
+        h.Registrations.ListByEventAndIdNumberAsync(h.Race.Id, "079123456789", Arg.Any<CancellationToken>())
+            .Returns([h.Registration, other]);
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, null, null, "079123456789"), CancellationToken.None));
+
+        Assert.Contains("BIB hoặc QR", error.Message);
+        await h.UnitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("12345")]
+    [InlineData("0791234567890123456789012345678")]
+    [Trait("Feature", "MF-06")]
+    public async Task Id_number_check_in_rejects_unknown_or_malformed_numbers(string idNumber)
+    {
+        var h = new Harness();
+        h.Registrations.ListByEventAndIdNumberAsync(h.Race.Id, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<EventRegistration>());
+
+        await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, null, null, idNumber), CancellationToken.None));
+        await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, null, null, "079999999999"), CancellationToken.None));
+        Assert.Null(h.Registration.CheckedInAtUtc);
+    }
+
+    private static DateTime VietnamNow(double addHours = 0)
+        => TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, RaceLocalTime.Zone).AddHours(addHours);
+
+    /// <summary>Staff (not organizer) actor with the kit window shifted so "now" is outside it.</summary>
+    private static Harness StaffOutsideWindow(out Guid staffId)
+    {
+        var h = new Harness();
+        staffId = Guid.NewGuid();
+        h.Current.UserId.Returns(staffId);
+        h.Staff.ExistsActiveStaffUserAsync(h.Race.Id, staffId, Arg.Any<CancellationToken>()).Returns(true);
+        h.Race.SetKitPickup(VietnamNow(2), VietnamNow(5), "Nhà văn hoá Thanh Niên");
+        return h;
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Staff_outside_kit_window_needs_a_reason()
+    {
+        var h = StaffOutsideWindow(out var staffId);
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, "21K0001", null), CancellationToken.None));
+        Assert.Equal(KitPickupPolicy.OutsideWindowCode, error.Code);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+
+        var result = await h.CheckIn.Handle(new CheckInRegistrationCommand(
+            h.Race.Id, "21K0001", null, OutsideWindowReason: "VĐV ở xa, BTC đồng ý"), CancellationToken.None);
+        Assert.True(result.OutsideWindow);
+        Assert.Equal("VĐV ở xa, BTC đồng ý", result.OutsideWindowReason);
+        Assert.Equal(staffId, h.Registration.CheckedInByUserId);
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Organizer_is_not_limited_by_the_kit_window()
+    {
+        var h = new Harness();
+        h.Race.SetKitPickup(VietnamNow(2), VietnamNow(5), null);
+
+        var result = await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, "21K0001", null), CancellationToken.None);
+
+        Assert.True(result.OutsideWindow);
+        Assert.Null(result.OutsideWindowReason);
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Inside_window_proxy_pickup_is_recorded_and_audited_without_the_full_id()
+    {
+        var h = new Harness();
+        var staffId = Guid.NewGuid();
+        h.Current.UserId.Returns(staffId);
+        h.Staff.ExistsActiveStaffUserAsync(h.Race.Id, staffId, Arg.Any<CancellationToken>()).Returns(true);
+        h.Race.SetKitPickup(VietnamNow(-1), VietnamNow(1), null);
+        var bus = Substitute.For<IEventBus>();
+        var handler = new CheckInRegistrationCommandHandler(h.Events, h.Registrations, h.Staff, h.Current, h.UnitOfWork, bus);
+
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new CheckInRegistrationCommand(
+            h.Race.Id, "21K0001", null, ProxyName: "Nguyễn Văn Nhận"), CancellationToken.None));
+        var result = await handler.Handle(new CheckInRegistrationCommand(
+            h.Race.Id, "21K0001", null, ProxyName: " Nguyễn Văn Nhận ", ProxyIdNumber: "079 123 456 789"), CancellationToken.None);
+
+        Assert.False(result.OutsideWindow);
+        Assert.Equal("Nguyễn Văn Nhận", result.ProxyName);
+        Assert.Equal("6789", result.ProxyIdNumberLast4);
+        Assert.Equal("079123456789", h.Registration.KitProxyIdNumber);
+        await bus.Received(1).PublishAsync(
+            Arg.Is<RaceDay.Modules.Event.Contracts.Events.KitCollectedIntegrationEvent>(e =>
+                e.RegistrationId == h.Registration.Id && e.ProxyIdNumberLast4 == "6789" && !e.OutsideWindow),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Offline_scan_keeps_its_capture_time_within_24_hours()
+    {
+        var h = new Harness();
+        var captured = DateTime.UtcNow.AddHours(-3);
+
+        await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, "21K0001", null, CapturedAtUtc: captured),
+            CancellationToken.None);
+        Assert.Equal(captured, h.Registration.CheckedInAtUtc);
+
+        var old = new Harness();
+        await old.CheckIn.Handle(new CheckInRegistrationCommand(old.Race.Id, "21K0001", null, CapturedAtUtc: DateTime.UtcNow.AddDays(-3)),
+            CancellationToken.None);
+        Assert.True(old.Registration.CheckedInAtUtc > DateTime.UtcNow.AddMinutes(-1));
+    }
+
+    [Fact]
+    public void Default_kit_window_is_three_hours_before_the_earliest_start_until_the_start()
+    {
+        var race = RaceEvent.CreateDraft(Guid.NewGuid(), "Kit", "Đà Nẵng", new DateOnly(2026, 12, 14),
+            new GeoPoint(16.05, 108.2), OrganizerInfo.Create("BTC", "org@raceday.vn", "0901234567"), 10);
+        Assert.Null(KitPickupPolicy.Resolve(race).OpensAtUtc); // no start time: nothing enforced
+
+        var tenK = EventDistance.Create(race.Id, "10K", 10, 10, 100_000, type: "10K");
+        var half = EventDistance.Create(race.Id, "21K", 21, 10, 100_000, type: "21K");
+        race.ReplaceDistances([tenK, half]);
+        typeof(EventDistance).GetProperty(nameof(EventDistance.StartAt))!.SetValue(tenK, new TimeOnly(5, 30));
+        typeof(EventDistance).GetProperty(nameof(EventDistance.StartAt))!.SetValue(half, new TimeOnly(4, 45));
+
+        var window = KitPickupPolicy.Resolve(race);
+        Assert.True(window.IsDefault);
+        // 04:45 Vietnam = 21:45 UTC the day before.
+        Assert.Equal(new DateTime(2026, 12, 13, 18, 45, 0, DateTimeKind.Utc), window.OpensAtUtc);
+        Assert.Equal(new DateTime(2026, 12, 13, 21, 45, 0, DateTimeKind.Utc), window.ClosesAtUtc);
+
+        race.SetKitPickup(new DateTime(2026, 12, 13, 8, 0, 0), new DateTime(2026, 12, 13, 20, 0, 0), " Công viên 23/9 ");
+        window = KitPickupPolicy.Resolve(race);
+        Assert.False(window.IsDefault);
+        Assert.Equal(new DateTime(2026, 12, 13, 1, 0, 0, DateTimeKind.Utc), window.OpensAtUtc);
+        Assert.Equal("Công viên 23/9", window.Location);
+
+        Assert.Throws<DomainException>(() => race.SetKitPickup(new DateTime(2026, 12, 13, 8, 0, 0), null, null));
+        Assert.Throws<DomainException>(() => race.SetKitPickup(new DateTime(2026, 12, 13, 9, 0, 0), new DateTime(2026, 12, 13, 8, 0, 0), null));
     }
 
     private sealed class Harness

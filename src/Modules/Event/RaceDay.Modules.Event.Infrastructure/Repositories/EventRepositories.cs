@@ -38,6 +38,34 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
             .OrderBy(x => x.EventDate)
             .ToListAsync(cancellationToken);
 
+    public async Task<(IReadOnlyList<RaceEvent> Items, int Total)> ListForManagerAsync(
+        RaceEventStatus? status,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var query = db.RaceEvents.AsNoTracking()
+            .Where(x => status == null ? x.Status != RaceEventStatus.Draft : x.Status == status);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(x => x.Name.ToLower().Contains(term)
+                                     || x.Location.ToLower().Contains(term)
+                                     || x.Organizer.Name.ToLower().Contains(term)
+                                     || x.Organizer.Email.ToLower().Contains(term));
+        }
+
+        var total = await query.CountAsync(cancellationToken);
+        var items = await query
+            .OrderByDescending(x => x.EventDate)
+            .ThenBy(x => x.Name)
+            .Skip((Math.Max(1, page) - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+        return (items, total);
+    }
+
     public async Task<IReadOnlyList<RaceEvent>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default)
         => await db.RaceEvents
             .Include(x => x.Distances)
@@ -364,6 +392,23 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         return await db.Registrations.FirstOrDefaultAsync(
             x => x.EventId == eventId && x.BibNumber == bib,
             cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<EventRegistration>> ListByEventAndIdNumberAsync(
+        Guid eventId,
+        string normalizedIdNumber,
+        CancellationToken cancellationToken = default)
+    {
+        // Một giải có ít đăng ký (vài nghìn) → lọc chính xác trong bộ nhớ sau khi lấy các dòng có IdNumber.
+        var rows = await db.Registrations
+            .Where(x => x.EventId == eventId && x.IdNumber != null && x.IdNumber != "")
+            .ToListAsync(cancellationToken);
+        return rows
+            .Where(x => string.Equals(Compact(x.IdNumber!), normalizedIdNumber, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        static string Compact(string value)
+            => new(value.Where(c => !char.IsWhiteSpace(c) && c is not ('.' or '-')).ToArray());
     }
 
     public async Task<EventRegistration?> GetConfirmedByEventAndUserAsync(

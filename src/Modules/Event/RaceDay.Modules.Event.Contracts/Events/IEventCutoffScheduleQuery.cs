@@ -23,11 +23,13 @@ public interface IEventCutoffScheduleQuery
         CancellationToken cancellationToken = default);
 }
 
+/// <param name="EventStartTime">Event start (Vietnam wall-clock); distances without their own StartAt start then.</param>
 public sealed record EventCutoffSchedule(
     Guid EventId,
     string EventName,
     DateOnly EventDate,
-    IReadOnlyList<EventCutoffDistance> Distances);
+    IReadOnlyList<EventCutoffDistance> Distances,
+    TimeOnly? EventStartTime = null);
 
 public sealed record EventCutoffDistance(
     Guid DistanceId,
@@ -36,13 +38,15 @@ public sealed record EventCutoffDistance(
     IReadOnlyList<EventCutoffCheckpoint> Checkpoints);
 
 /// <summary>Cutoff is the raw organizer value, usually "HH:mm" local time on race day.</summary>
+/// <param name="ExternalId">Map course checkpoint id (what GPS matching uses); null for checkpoints not drawn on the map.</param>
 public sealed record EventCutoffCheckpoint(
     Guid CheckpointId,
     string Name,
     double Km,
     int SortOrder,
     string Type,
-    string? Cutoff);
+    string? Cutoff,
+    string? ExternalId = null);
 
 public sealed record EventRaceRunner(
     Guid RegistrationId,
@@ -51,3 +55,21 @@ public sealed record EventRaceRunner(
     string RunnerName,
     string RaceStatus,
     DateTime? StartedAtUtc);
+
+/// <summary>
+/// Event-side write for the broom wagon sweep: sets runners still on course to DNF with a server reason and an audit
+/// row in race_status_changes. Only registrations of <c>eventId</c> that are Confirmed, Running and not finished change;
+/// others are skipped silently (already DNF, finished, …).
+/// </summary>
+public interface IBroomDnfWriter
+{
+    Task<IReadOnlyList<BroomDnfResult>> MarkDnfAsync(
+        Guid eventId,
+        IReadOnlyCollection<Guid> registrationIds,
+        string reason,
+        Guid actorUserId,
+        DateTime nowUtc,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record BroomDnfResult(Guid RegistrationId, string BibNumber);

@@ -8,6 +8,7 @@ namespace RaceDay.Modules.RaceMonitoring.Infrastructure.Persistence.Configuratio
 public sealed class StaffIncidentConfiguration : IEntityTypeConfiguration<StaffIncident>
 {
     public const string OpenExitIndex = "IX_staff_incidents_open_exit";
+    public const string BroomCheckpointIndex = "IX_staff_incidents_broom_checkpoint";
 
     public void Configure(EntityTypeBuilder<StaffIncident> builder)
     {
@@ -31,5 +32,16 @@ public sealed class StaffIncidentConfiguration : IEntityTypeConfiguration<StaffI
             .IsUnique()
             .HasFilter("\"Kind\" = 'OutOfZone' AND \"ReturnedAtUtc\" IS NULL")
             .HasDatabaseName(OpenExitIndex);
+
+        // The first broom wagon to reach a checkpoint wins; later samples near it are no-ops.
+        builder.HasIndex(x => new { x.EventId, x.CheckpointId })
+            .IsUnique()
+            .HasFilter("\"Kind\" = 'BroomCheckpoint'")
+            .HasDatabaseName(BroomCheckpointIndex);
+
+        // Broom arrivals waiting for the DNF sweep.
+        builder.HasIndex(x => x.OccurredAtUtc)
+            .HasFilter("\"Kind\" = 'BroomCheckpoint' AND \"DnfAppliedAtUtc\" IS NULL")
+            .HasDatabaseName("IX_staff_incidents_broom_pending_dnf");
     }
 }

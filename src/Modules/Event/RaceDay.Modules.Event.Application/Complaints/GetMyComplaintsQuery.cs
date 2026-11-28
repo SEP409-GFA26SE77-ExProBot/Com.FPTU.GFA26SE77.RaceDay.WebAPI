@@ -85,7 +85,9 @@ public sealed class GetMyComplaintsQueryHandler(
                 c.Status == Domain.Complaints.ComplaintStatus.Pending ? "Unprocessed" : "Processed",
                 c.ResponseContent,
                 c.CreatedAtUtc,
-                c.RepliedAtUtc));
+                c.RepliedAtUtc,
+                ComplaintSources.ToApi(c.Source),
+                c.BibNumber));
         }
 
         return new MyComplaintsPagedDto(resultItems, request.Page, request.PageSize, total);

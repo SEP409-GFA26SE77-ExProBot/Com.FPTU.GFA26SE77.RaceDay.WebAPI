@@ -189,7 +189,8 @@ public sealed class CorrectPhotoBibCommandHandler(
     IPhotoUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
     IEventStaffAccessQuery staffAccess,
-    IEventBibRosterQuery rosterQuery) : IRequestHandler<CorrectPhotoBibCommand, PhotoDetailDto>
+    IEventBibRosterQuery rosterQuery,
+    IEventBus? eventBus = null) : IRequestHandler<CorrectPhotoBibCommand, PhotoDetailDto>
 {
     public async Task<PhotoDetailDto> Handle(
         CorrectPhotoBibCommand request,
@@ -215,9 +216,12 @@ public sealed class CorrectPhotoBibCommandHandler(
                 $"BIB «{bib}» không có trong danh sách VĐV confirmed của giải.");
         }
 
+        var previousBibs = photo.Tags.Select(t => t.BibNormalized).ToArray();
         photo.CorrectBib(bib);
         photos.Update(photo);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await Disputes.PhotoAudit.PublishAsync(eventBus, "PhotoTagCorrected", userId, "Photo", photo.Id,
+            new { request.EventId, previousBibs, bib }, cancellationToken);
         return PhotoDtoMapper.ToDetail(photo);
     }
 }
@@ -241,7 +245,8 @@ public sealed class DiscardPhotoCommandHandler(
     IPhotoAssetRepository photos,
     IPhotoUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
-    IEventStaffAccessQuery staffAccess) : IRequestHandler<DiscardPhotoCommand, PhotoDetailDto>
+    IEventStaffAccessQuery staffAccess,
+    IEventBus? eventBus = null) : IRequestHandler<DiscardPhotoCommand, PhotoDetailDto>
 {
     public async Task<PhotoDetailDto> Handle(
         DiscardPhotoCommand request,
@@ -268,11 +273,14 @@ public sealed class DiscardPhotoCommandHandler(
             throw new DomainException("Chỉ reject ảnh đang review / pending / lỗi OCR.");
         }
 
+        var previousBibs = photo.Tags.Select(t => t.BibNormalized).ToArray();
         photo.Discard(string.IsNullOrWhiteSpace(request.Reason)
             ? "photographer_reject"
             : request.Reason!);
         photos.Update(photo);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await Disputes.PhotoAudit.PublishAsync(eventBus, "PhotoDiscarded", userId, "Photo", photo.Id,
+            new { request.EventId, previousBibs, reason = photo.DiscardReason }, cancellationToken);
         return PhotoDtoMapper.ToDetail(photo);
     }
 }

@@ -63,6 +63,8 @@ public sealed class PhotoDbContext(DbContextOptions<PhotoDbContext> options) : D
             entity.Property(x => x.Reason).HasMaxLength(1000).IsRequired();
             entity.Property(x => x.ReviewNote).HasMaxLength(1000);
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(16)
+                .HasDefaultValue(PhotoDisputeKind.WrongTag).HasSentinel(PhotoDisputeKind.WrongTag);
             entity.HasIndex(x => new { x.EventId, x.Status });
             entity.HasIndex(x => x.ReporterUserId);
             entity.Ignore(x => x.DomainEvents);
