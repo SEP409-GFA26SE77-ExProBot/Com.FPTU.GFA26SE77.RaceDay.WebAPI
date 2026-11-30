@@ -21,7 +21,8 @@ public class ChangeRaceStatusTests
     private readonly Guid _userId = Guid.NewGuid();
     private readonly RaceEvent _race;
     private readonly EventRegistration _reg;
-    private static readonly DateTime Now = new(2026, 11, 3, 8, 0, 0, DateTimeKind.Utc);
+    // 08:00 Vietnam time on race day: the distance's scheduled start (StartAt 08:00 is Vietnam wall-clock time).
+    private static readonly DateTime Now = new(2026, 11, 3, 1, 0, 0, DateTimeKind.Utc);
 
     public ChangeRaceStatusTests()
     {
@@ -39,9 +40,9 @@ public class ChangeRaceStatusTests
         _user.UserId.Returns(_userId);
     }
 
-    private ChangeRaceStatusCommandHandler Handler() => new(_events, _registrations, _staff, _changes, _uow, _user, new FixedClock());
+    private ChangeRaceStatusCommandHandler Handler(DateTime? now = null) => new(_events, _registrations, _staff, _changes, _uow, _user, new FixedClock(now ?? Now));
     private ChangeRaceStatusCommand Command(string status = "dq", string reason = "Rule violation") => new(_race.Id, _reg.Id, status, reason);
-    private sealed class FixedClock : TimeProvider { public override DateTimeOffset GetUtcNow() => Now; }
+    private sealed class FixedClock(DateTime now) : TimeProvider { public override DateTimeOffset GetUtcNow() => now; }
 
     private EventStaffMember Assign(EventStaffRole role, Guid? eventId = null, Guid? userId = null)
     {
@@ -124,6 +125,16 @@ public class ChangeRaceStatusTests
     }
 
     [Fact]
+    public async Task Dns_BeforeVietnamStartTime_IsRefused()
+    {
+        Assign(EventStaffRole.RaceStaff);
+        // 07:59 in Vietnam, one minute before the scheduled start.
+        await Assert.ThrowsAsync<DomainException>(() =>
+            Handler(Now.AddMinutes(-1)).Handle(Command("dns", "Absent"), default));
+        await _uow.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task DqAfterFinish_RemovesCertificateAndBothLeaderboards()
     {
         Assign(EventStaffRole.RaceStaff);
@@ -138,6 +149,22 @@ public class ChangeRaceStatusTests
             .Handle(new(_race.Id, _reg.DistanceId), default)).Items);
         Assert.Empty(await new GetMyLeaderboardResultsQueryHandler(_user, _registrations, _events).Handle(new(), default));
         Assert.Equal("dq", RegistrationDtoMapper.ToDto(_reg).RaceStatus);
+    }
+
+    [Fact]
+    public async Task MyResults_OnlyAfterDistanceResultsArePublished()
+    {
+        _reg.Start(Now.AddHours(-1));
+        _reg.Finish(Now, 3600);
+        _registrations.ListByEventAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        _registrations.ListByUserAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        var handler = new GetMyLeaderboardResultsQueryHandler(_user, _registrations, _events);
+
+        Assert.Empty(await handler.Handle(new(), default));
+
+        _race.GetDistance(_reg.DistanceId).PublishResults(Now);
+        var item = Assert.Single(await handler.Handle(new(), default));
+        Assert.Equal(1, item.Rank);
     }
 
     [Theory]

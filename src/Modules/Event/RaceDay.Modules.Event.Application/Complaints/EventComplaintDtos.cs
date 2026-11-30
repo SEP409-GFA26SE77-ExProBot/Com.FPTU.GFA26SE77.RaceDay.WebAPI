@@ -17,7 +17,10 @@ public sealed record EventComplaintDto(
     string ProcessingStatus,
     string? ResponseContent,
     DateTime CreatedAtUtc,
-    DateTime? RepliedAtUtc);
+    DateTime? RepliedAtUtc,
+    /// <summary>"runner" (khiếu nại VĐV) hoặc "race-staff" (Race-staff báo lỗi thời gian).</summary>
+    string Source = "runner",
+    string? BibNumber = null);
 
 public sealed record OrganizerComplaintsPagedDto(
     IReadOnlyList<EventComplaintDto> Items,
@@ -31,3 +34,12 @@ public sealed record MyComplaintsPagedDto(
     int Page,
     int PageSize,
     int TotalCount);
+
+public static class ComplaintSources
+{
+    public const string Runner = "runner";
+    public const string RaceStaff = "race-staff";
+
+    public static string ToApi(Domain.Complaints.ComplaintSource source)
+        => source == Domain.Complaints.ComplaintSource.RaceStaff ? RaceStaff : Runner;
+}

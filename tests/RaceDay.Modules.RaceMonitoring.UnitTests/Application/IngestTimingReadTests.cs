@@ -3,6 +3,8 @@ using NSubstitute;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.RaceMonitoring.Application.Abstractions;
 using RaceDay.Modules.RaceMonitoring.Application.CheckpointScans;
+using RaceDay.Modules.RaceMonitoring.Application.CutoffWarnings;
+using RaceDay.Modules.RaceMonitoring.Application.RaceEventLogs;
 using RaceDay.Modules.RaceMonitoring.Application.TimingReads;
 using RaceDay.Modules.RaceMonitoring.Domain;
 using RaceDay.Shared.Domain.Exceptions;
@@ -102,7 +104,7 @@ public class IngestTimingReadTests
             .Returns(new EventRegistrationRaceInfo(otherRegistration, EventId, DistanceId, "50002", "Confirmed"));
         var checkpoints = Substitute.For<IEventCheckpointQuery>();
         checkpoints.GetAsync(CheckpointId, Arg.Any<CancellationToken>())
-            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId));
+            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Checkpoint 1"));
         var scans = Substitute.For<ICheckpointScanRepository>();
         var logs = Substitute.For<IRaceEventLogRepository>();
         var unitOfWork = Substitute.For<IRaceMonitoringUnitOfWork>();
@@ -115,6 +117,8 @@ public class IngestTimingReadTests
             logs,
             unitOfWork,
             publisher,
+            new RaceEventLogChipStarts(checkpoints, logs),
+            Substitute.For<ICutoffWarningPassageResolver>(),
             NullLogger<CheckpointScanRecorder>.Instance);
         var handler = new IngestTimingReadCommandHandler(
             new TimingReadResolver(DemoOptions(), store),
@@ -213,7 +217,7 @@ public class IngestTimingReadTests
             .Returns(new EventRegistrationRaceInfo(RegistrationId, EventId, DistanceId, "50001", "Confirmed"));
         var checkpoints = Substitute.For<IEventCheckpointQuery>();
         checkpoints.GetAsync(CheckpointId, Arg.Any<CancellationToken>())
-            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId));
+            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Checkpoint 1"));
         var scans = Substitute.For<ICheckpointScanRepository>();
         var logs = Substitute.For<IRaceEventLogRepository>();
         var unitOfWork = Substitute.For<IRaceMonitoringUnitOfWork>();
@@ -226,6 +230,8 @@ public class IngestTimingReadTests
             logs,
             unitOfWork,
             publisher,
+            new RaceEventLogChipStarts(checkpoints, logs),
+            Substitute.For<ICutoffWarningPassageResolver>(),
             NullLogger<CheckpointScanRecorder>.Instance);
         var handler = new IngestTimingReadCommandHandler(
             new TimingReadResolver(DemoOptions(), new EmptyTagAssignments()),

@@ -4,6 +4,7 @@ using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
+using RaceDay.Shared.Application.Time;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
 
@@ -30,7 +31,8 @@ public sealed class FinishRegistrationCommandHandler(
     IEventRegistrationRepository registrations,
     IEventStaffMemberRepository staff,
     ICurrentUserAccessor currentUser,
-    IEventUnitOfWork unitOfWork) : IRequestHandler<FinishRegistrationCommand, FinishResultDto>
+    IEventUnitOfWork unitOfWork,
+    IEventBus? eventBus = null) : IRequestHandler<FinishRegistrationCommand, FinishResultDto>
 {
     public async Task<FinishResultDto> Handle(
         FinishRegistrationCommand request,
@@ -92,6 +94,12 @@ public sealed class FinishRegistrationCommandHandler(
 
         registrations.Update(reg);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        if (!alreadyFinished)
+        {
+            await EventAudit.PublishAsync(eventBus, EventAudit.ResultRecorded, userId, "Registration", reg.Id,
+                new { reg.EventId, reg.DistanceId, reg.BibNumber, reg.ResultSeconds, finishedAtUtc = reg.FinishedAtUtc, source = "finish-scan" },
+                cancellationToken);
+        }
 
         return new FinishResultDto(
             reg.Id,
@@ -112,6 +120,6 @@ public sealed class FinishRegistrationCommandHandler(
         var startAt = distance.StartAt ?? race.StartTime
             ?? throw new DomainException("Giải/cự ly chưa cấu hình giờ xuất phát.");
 
-        return DateTime.SpecifyKind(race.EventDate.ToDateTime(startAt), DateTimeKind.Utc);
+        return RaceLocalTime.ToUtc(race.EventDate, startAt);
     }
 }

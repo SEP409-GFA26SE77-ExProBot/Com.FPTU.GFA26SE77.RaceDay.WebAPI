@@ -39,6 +39,12 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>UTC khi staff/organizer quét QR check-in cổng.</summary>
     public DateTime? CheckedInAtUtc { get; private set; }
     public Guid? CheckedInByUserId { get; private set; }
+    /// <summary>Người nhận kit hộ (nếu có).</summary>
+    public string? KitProxyName { get; private set; }
+    /// <summary>CCCD / giấy tờ của người nhận hộ (đã bỏ khoảng trắng, dấu chấm, gạch nối).</summary>
+    public string? KitProxyIdNumber { get; private set; }
+    /// <summary>Lý do staff phát kit ngoài khung giờ nhận kit; null khi phát trong giờ.</summary>
+    public string? KitOutsideWindowReason { get; private set; }
     public DateTime? FinishedAtUtc { get; private set; }
     public long? ResultSeconds { get; private set; }
     /// <summary>
@@ -363,7 +369,49 @@ public sealed class EventRegistration : AggregateRoot
     /// Check-in cổng/kit. Chỉ Confirmed. Quét lại = idempotent (không đổi timestamp lần đầu).
     /// </summary>
     /// <returns>true nếu vừa check-in lần đầu; false nếu đã check-in trước đó.</returns>
-    public bool CheckIn(Guid staffUserId)
+    public const int KitProxyNameMaxLength = 150;
+    public const int KitReasonMaxLength = 500;
+
+    public bool CheckIn(Guid staffUserId) => CheckIn(staffUserId, DateTime.UtcNow);
+
+    /// <summary>
+    /// Ghi nhận phát BIB/kit một lần. Lần quét sau trả false và giữ nguyên thông tin lần đầu.
+    /// </summary>
+    /// <param name="proxyName">Người nhận hộ; cần đi kèm <paramref name="proxyIdNumber"/>.</param>
+    /// <param name="outsideWindowReason">Lý do khi phát ngoài khung giờ nhận kit.</param>
+    public bool CheckIn(Guid staffUserId, DateTime atUtc, string? proxyName = null, string? proxyIdNumber = null,
+        string? outsideWindowReason = null)
+    {
+        var name = string.IsNullOrWhiteSpace(proxyName) ? null : proxyName.Trim();
+        var id = string.IsNullOrWhiteSpace(proxyIdNumber) ? null : proxyIdNumber.Trim();
+        if ((name is null) != (id is null))
+        {
+            throw new DomainException("Nhận hộ cần đủ họ tên và số CCCD của người nhận.");
+        }
+
+        if (name?.Length > KitProxyNameMaxLength)
+        {
+            throw new DomainException($"Họ tên người nhận hộ tối đa {KitProxyNameMaxLength} ký tự.");
+        }
+
+        var reason = string.IsNullOrWhiteSpace(outsideWindowReason) ? null : outsideWindowReason.Trim();
+        if (reason?.Length > KitReasonMaxLength)
+        {
+            throw new DomainException($"Lý do tối đa {KitReasonMaxLength} ký tự.");
+        }
+
+        var firstTime = CheckInCore(staffUserId, atUtc);
+        if (firstTime)
+        {
+            KitProxyName = name;
+            KitProxyIdNumber = id;
+            KitOutsideWindowReason = reason;
+        }
+
+        return firstTime;
+    }
+
+    private bool CheckInCore(Guid staffUserId, DateTime atUtc)
     {
         if (Status != RegistrationStatus.Confirmed)
         {
@@ -385,7 +433,7 @@ public sealed class EventRegistration : AggregateRoot
             throw new DomainException("Thiếu người check-in.");
         }
 
-        CheckedInAtUtc = DateTime.UtcNow;
+        CheckedInAtUtc = atUtc.Kind == DateTimeKind.Utc ? atUtc : DateTime.SpecifyKind(atUtc, DateTimeKind.Utc);
         CheckedInByUserId = staffUserId;
         Touch();
         return true;
@@ -489,6 +537,35 @@ public sealed class EventRegistration : AggregateRoot
         }
 
         StartedAtUtc = startedAtUtc;
+        RaceStatus = RaceStatus.Running;
+        Touch();
+        return true;
+    }
+
+    /// <summary>
+    /// Chip start from a Start-type checkpoint (RFID mat or staff scan). Keeps the earliest crossing, so chip time
+    /// does not depend on the order reads are uploaded. Ignored after a result exists or for DNS/DNF/DQ.
+    /// </summary>
+    public bool RecordChipStart(DateTime crossedAtUtc)
+    {
+        if (Status != RegistrationStatus.Confirmed
+            || RaceStatus is not (RaceStatus.NotStarted or RaceStatus.Running)
+            || ResultSeconds.HasValue)
+        {
+            return false;
+        }
+
+        if (crossedAtUtc.Kind != DateTimeKind.Utc)
+        {
+            crossedAtUtc = DateTime.SpecifyKind(crossedAtUtc, DateTimeKind.Utc);
+        }
+
+        if (StartedAtUtc.HasValue && StartedAtUtc.Value <= crossedAtUtc)
+        {
+            return false;
+        }
+
+        StartedAtUtc = crossedAtUtc;
         RaceStatus = RaceStatus.Running;
         Touch();
         return true;

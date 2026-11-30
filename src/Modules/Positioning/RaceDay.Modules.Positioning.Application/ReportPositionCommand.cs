@@ -1,14 +1,18 @@
 using MediatR;
+using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Map.Contracts.Courses;
 using RaceDay.Modules.Positioning.Contracts;
+using RaceDay.Modules.RaceMonitoring.Contracts.StaffIncidents;
 using RaceDay.Modules.Positioning.Domain;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Positioning.Application;
 
 public sealed record PositionSample(GeoPoint Point, double AccuracyMeters, DateTimeOffset CapturedAtUtc);
-public sealed record PositionRecordResult(bool Accepted, bool BecameOutside);
+/// <param name="BecameInside">Inside now while the last known state was outside or unknown (first sample, or the
+/// state expired). An open out-of-zone row, if any, is closed then.</param>
+public sealed record PositionRecordResult(bool Accepted, bool BecameOutside, bool BecameInside = false);
 
 public interface IPositionTracker
 {
@@ -29,8 +33,20 @@ public sealed class ReportPositionCommandHandler(
     IEventCoursesReadQuery courses,
     IPositionTracker tracker,
     IPositionEventPublisher events,
+    IStaffCheckInStore checkIns,
+    IStaffIncidentSink incidents,
+    IBroomWagonArrivalSink brooms,
+    ILogger<ReportPositionCommandHandler> logger,
     TimeProvider clock) : IRequestHandler<ReportPositionCommand, PositionReceipt?>
 {
+    public const string BroomStationId = "duty:broom";
+
+    /// <summary>
+    /// Broom wagon "reached" a checkpoint within this distance (and with GPS at least this accurate). Much tighter than
+    /// the 500 m staff zone: runners just ahead of the broom must not be counted as behind it.
+    /// </summary>
+    public const double BroomArrivalRadiusMeters = 50;
+
     public async Task<PositionReceipt?> Handle(ReportPositionCommand request, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow();
@@ -44,14 +60,19 @@ public sealed class ReportPositionCommandHandler(
 
         var reporting = await access.GetReportingAccessAsync(request.EventId, request.UserId, cancellationToken);
         if (reporting is null) return null;
+        if (!reporting.IsOrganizer && await checkIns.GetAsync(request.EventId, request.UserId, cancellationToken) is null)
+        {
+            return PositionReceipt.NotCheckedIn;
+        }
 
         var point = new GeoPoint(lat, lng);
         var nearestEdge = double.PositiveInfinity;
         PositioningStaffAssignment? nearestAssignment = null;
         var assignments = reporting.Assignments;
+        IReadOnlyList<RaceCourseSnapshot>? routes = null;
         if (assignments.Any(assignment => assignment.Stations.Any(station => HasGeometry(station.Id))))
         {
-            var routes = await courses.ListAsync(request.EventId, cancellationToken);
+            routes = await courses.ListAsync(request.EventId, cancellationToken);
             foreach (var assignment in assignments)
             {
                 foreach (var station in assignment.Stations)
@@ -79,7 +100,31 @@ public sealed class ReportPositionCommandHandler(
         }
         if (recorded.BecameOutside && nearestAssignment is not null)
         {
-            events.Publish(new PositionAlert(request.EventId, nearestAssignment.Id, nearestAssignment.Name, nearestAssignment.Role, now));
+            events.Publish(new PositionAlert(request.EventId, request.UserId, nearestAssignment.Id, nearestAssignment.Name, nearestAssignment.Role, now));
+            var staffMember = new StaffIncidentStaff(request.EventId, request.UserId, nearestAssignment.Name,
+                nearestAssignment.Role, StaffZones.Describe([nearestAssignment]));
+            await RecordIncidentAsync(ct => incidents.RecordLeftZoneAsync(
+                staffMember, new StaffIncidentPoint(lat, lng, accuracy), capturedAt, ct), cancellationToken);
+        }
+        else if (recorded.BecameInside)
+        {
+            await RecordIncidentAsync(ct => incidents.RecordReturnedAsync(
+                request.EventId, request.UserId, capturedAt, ct), cancellationToken);
+        }
+
+        string? broomCheckpoint = null;
+        var broom = assignments.FirstOrDefault(a => a.Stations.Any(station => station.Id == BroomStationId));
+        if (broom is not null && recorded.Accepted && accuracy <= BroomArrivalRadiusMeters
+            && reporting.AlertsStartAt is { } broomOpensAt && now >= broomOpensAt)
+        {
+            routes ??= await courses.ListAsync(request.EventId, cancellationToken);
+            var staffMember = new StaffIncidentStaff(request.EventId, request.UserId, broom.Name, broom.Role, StaffZones.Describe([broom]));
+            foreach (var (route, checkpoint) in NearbyCheckpoints(point, routes))
+            {
+                var label = await RecordBroomAsync(new BroomCheckpointProximity(
+                    staffMember, route.DistanceId, checkpoint.Id, new StaffIncidentPoint(lat, lng, accuracy), capturedAt), cancellationToken);
+                broomCheckpoint ??= label;
+            }
         }
 
         return new PositionReceipt(nearestAssignment is null ? "unconfigured" : outside switch
@@ -87,7 +132,43 @@ public sealed class ReportPositionCommandHandler(
             true => "outside",
             false => "inside",
             null => "uncertain"
-        });
+        }, broomCheckpoint);
+    }
+
+    /// <summary>Course checkpoints (not the start) within <see cref="BroomArrivalRadiusMeters"/>, on every distance.</summary>
+    private static IEnumerable<(RaceCourseSnapshot Route, RaceCourseCheckpoint Checkpoint)> NearbyCheckpoints(
+        GeoPoint position, IReadOnlyList<RaceCourseSnapshot> routes)
+        => routes.SelectMany(route => route.Checkpoints
+            .Where(checkpoint => !string.Equals(checkpoint.Type, "start", StringComparison.OrdinalIgnoreCase)
+                && new GeoPoint(checkpoint.Lat, checkpoint.Lng).IsValid
+                && ActivityArea.DistanceToCheckpoint(position, new GeoPoint(checkpoint.Lat, checkpoint.Lng)) <= BroomArrivalRadiusMeters)
+            .Select(checkpoint => (route, checkpoint)));
+
+    /// <summary>Like the incident log, the broom sweep is secondary to the GPS report.</summary>
+    private async Task<string?> RecordBroomAsync(BroomCheckpointProximity proximity, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await brooms.RecordProximityAsync(proximity, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Could not record a broom wagon checkpoint arrival.");
+            return null;
+        }
+    }
+
+    /// <summary>The incident log is secondary: a database error must not make the GPS report fail.</summary>
+    private async Task RecordIncidentAsync(Func<CancellationToken, Task> record, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await record(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Could not record a staff zone change.");
+        }
     }
 
     private static bool HasGeometry(string stationId) => stationId == "duty:float" || stationId.StartsWith("map:", StringComparison.Ordinal);

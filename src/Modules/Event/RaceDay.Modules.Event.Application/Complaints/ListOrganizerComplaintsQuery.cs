@@ -104,7 +104,9 @@ public sealed class ListOrganizerComplaintsQueryHandler(
                 c.Status == Domain.Complaints.ComplaintStatus.Pending ? "Unprocessed" : "Processed",
                 c.ResponseContent,
                 c.CreatedAtUtc,
-                c.RepliedAtUtc));
+                c.RepliedAtUtc,
+                ComplaintSources.ToApi(c.Source),
+                c.BibNumber));
         }
 
         return new OrganizerComplaintsPagedDto(resultItems, request.Page, request.PageSize, total, pending);

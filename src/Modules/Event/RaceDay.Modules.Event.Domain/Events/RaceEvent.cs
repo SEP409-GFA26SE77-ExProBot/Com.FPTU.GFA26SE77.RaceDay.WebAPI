@@ -39,6 +39,14 @@ public sealed class RaceEvent : AggregateRoot
     public DateTime? RegistrationOpensAtUtc { get; private set; }
     /// <summary>Lịch đóng ĐK (UTC). Không được sau PackageExpiresAtUtc.</summary>
     public DateTime? RegistrationClosesAtUtc { get; private set; }
+    /// <summary>
+    /// Giờ mở nhận race kit — giờ Việt Nam không offset, như EventDate/StartTime. Null (cả hai) = mặc định
+    /// 3 giờ trước giờ xuất phát sớm nhất → giờ xuất phát (xem KitPickupPolicy).
+    /// </summary>
+    public DateTime? KitPickupOpensAt { get; private set; }
+    /// <summary>Giờ đóng nhận race kit (giờ Việt Nam).</summary>
+    public DateTime? KitPickupClosesAt { get; private set; }
+    public string? KitPickupLocation { get; private set; }
     /// <summary>Legacy — không còn dùng để cấp BIB. SoT = dải trên từng EventDistance.</summary>
     public string? BibPrefix { get; private set; }
     /// <summary>Legacy — không còn dùng để cấp BIB.</summary>
@@ -277,6 +285,97 @@ public sealed class RaceEvent : AggregateRoot
         ReviewedAtUtc = DateTime.UtcNow;
         Touch();
         Raise(new RaceEventRejectedDomainEvent(Id, Name, OrganizerUserId, RejectionReason));
+    }
+
+    /// <summary>
+    /// Manager đình chỉ giải (vi phạm / sự cố). Sau đó các guard Suspended hiện có chặn mở/nhận đăng ký.
+    /// Không xoá đăng ký, thanh toán hay kết quả. Trả về trạng thái trước khi đình chỉ (khôi phục khi gỡ).
+    /// </summary>
+    public RaceEventStatus SuspendByManager(string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new DomainException("Lý do đình chỉ không được để trống.");
+        }
+
+        if (Status == RaceEventStatus.Suspended)
+        {
+            throw new DomainException("Giải đã bị đình chỉ.");
+        }
+
+        if (Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed))
+        {
+            throw new DomainException("Chỉ đình chỉ được giải đã duyệt, đang mở hoặc đã đóng đăng ký.");
+        }
+
+        var previous = Status;
+        Status = RaceEventStatus.Suspended;
+        Touch();
+        return previous;
+    }
+
+    /// <summary>Gỡ đình chỉ (Manager chấp nhận kháng cáo): khôi phục trạng thái trước khi đình chỉ.</summary>
+    public void LiftSuspension(RaceEventStatus restoreTo, DateTime utcNow)
+    {
+        if (Status != RaceEventStatus.Suspended)
+        {
+            throw new DomainException("Giải không ở trạng thái bị đình chỉ.");
+        }
+
+        if (restoreTo is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed))
+        {
+            throw new DomainException("Trạng thái khôi phục không hợp lệ.");
+        }
+
+        if (IsPackageExpired(utcNow))
+        {
+            throw new DomainException("Gói tổ chức của giải đã hết hạn nên không thể gỡ đình chỉ.");
+        }
+
+        Status = restoreTo;
+        Touch();
+    }
+
+    public const int KitPickupLocationMaxLength = 300;
+
+    /// <summary>BTC đặt khung giờ / địa điểm nhận kit. Bỏ trống cả hai mốc giờ = dùng mặc định.</summary>
+    public void SetKitPickup(DateTime? opensAt, DateTime? closesAt, string? location)
+    {
+        if (Status is RaceEventStatus.Completed or RaceEventStatus.Cancelled or RaceEventStatus.Suspended)
+        {
+            throw new DomainException("Giải đã kết thúc, bị huỷ hoặc bị đình chỉ: không sửa được giờ nhận kit.");
+        }
+
+        if (opensAt.HasValue != closesAt.HasValue)
+        {
+            throw new DomainException("Cần nhập cả giờ mở và giờ đóng nhận kit, hoặc bỏ trống cả hai để dùng mặc định.");
+        }
+
+        if (opensAt >= closesAt)
+        {
+            throw new DomainException("Giờ đóng nhận kit phải sau giờ mở.");
+        }
+
+        var trimmed = string.IsNullOrWhiteSpace(location) ? null : location.Trim();
+        if (trimmed?.Length > KitPickupLocationMaxLength)
+        {
+            throw new DomainException($"Địa điểm nhận kit tối đa {KitPickupLocationMaxLength} ký tự.");
+        }
+
+        KitPickupOpensAt = opensAt is { } open ? DateTime.SpecifyKind(open, DateTimeKind.Unspecified) : null;
+        KitPickupClosesAt = closesAt is { } close ? DateTime.SpecifyKind(close, DateTimeKind.Unspecified) : null;
+        KitPickupLocation = trimmed;
+        Touch();
+    }
+
+    /// <summary>Giờ xuất phát sớm nhất (giờ Việt Nam): StartAt sớm nhất của các cự ly, không có thì StartTime của giải.</summary>
+    public TimeOnly? EarliestStartTime
+    {
+        get
+        {
+            var starts = _distances.Where(d => d.StartAt.HasValue).Select(d => d.StartAt!.Value).ToList();
+            return starts.Count > 0 ? starts.Min() : StartTime;
+        }
     }
 
     public void OpenRegistration()

@@ -51,7 +51,8 @@ public sealed class ReplaceEventDistanceBibConfigsCommandValidator
 public sealed class ReplaceEventDistanceBibConfigsCommandHandler(
     IRaceEventRepository events,
     ICurrentUserAccessor currentUser,
-    IEventUnitOfWork unitOfWork)
+    IEventUnitOfWork unitOfWork,
+    IEventBus eventBus)
     : IRequestHandler<ReplaceEventDistanceBibConfigsCommand, RaceEventDto>
 {
     public async Task<RaceEventDto> Handle(
@@ -74,6 +75,12 @@ public sealed class ReplaceEventDistanceBibConfigsCommandHandler(
 
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await EventAudit.PublishAsync(eventBus, EventAudit.BibConfigUpdated, userId, "RaceEvent", race.Id,
+            new
+            {
+                distances = request.Distances.Select(d => new { d.DistanceId, d.BibPrefix, d.BibRangeStart, d.BibRangeEnd })
+            },
+            cancellationToken);
 
         var refreshed = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giải sau khi lưu BIB.");

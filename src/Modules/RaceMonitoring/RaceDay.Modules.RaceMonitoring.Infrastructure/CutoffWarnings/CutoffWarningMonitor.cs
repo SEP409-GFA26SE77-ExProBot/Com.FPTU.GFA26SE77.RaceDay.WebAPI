@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using RaceDay.Modules.RaceMonitoring.Application.BroomWagon;
 using RaceDay.Modules.RaceMonitoring.Application.CutoffWarnings;
 
 namespace RaceDay.Modules.RaceMonitoring.Infrastructure.CutoffWarnings;
@@ -51,6 +52,10 @@ public sealed class CutoffWarningMonitor(
                 var sender = scope.ServiceProvider.GetRequiredService<ISender>();
                 await sender.Send(
                     new DetectCutoffWarningsCommand(clock.GetUtcNow().UtcDateTime, settings),
+                    stoppingToken);
+                // Broom wagon sweep: same grace period, so late RFID uploads land before runners are set to DNF.
+                await sender.Send(
+                    new ApplyBroomDnfCommand(clock.GetUtcNow().UtcDateTime, settings.GracePeriod),
                     stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

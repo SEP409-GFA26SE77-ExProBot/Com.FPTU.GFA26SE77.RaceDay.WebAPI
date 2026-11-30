@@ -223,8 +223,9 @@ public static class PhotoModule
 
         runner.MapPost("/photos/{photoId:guid}/disputes", async (
             Guid photoId, CreateDisputeBody body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new CreatePhotoDisputeCommand(photoId, body.Reason), ct)))
-            .WithSummary("Runner khiếu nại ảnh → RunnerReported");
+            Results.Ok(await mediator.Send(new CreatePhotoDisputeCommand(photoId, body.Reason, body.Kind), ct)))
+            .WithSummary("Runner khiếu nại ảnh (kind: wrong-tag | removal) → RunnerReported")
+            .WithDescription("Body { reason, kind? }. removal = yêu cầu gỡ ảnh: photographer duyệt thì ảnh bị ẩn hoàn toàn khỏi tìm kiếm.");
 
         runner.MapGet("/me/disputes", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListMyDisputesQuery(), ct)))
@@ -310,7 +311,8 @@ public static class PhotoModule
     private sealed record CorrectBibBody(string Bib);
     private sealed record DiscardPhotoBody(string? Reason);
     private sealed record RejectDisputeBody(string Reason);
-    private sealed record CreateDisputeBody(string Reason);
+    /// <param name="Kind">"wrong-tag" (mặc định: ảnh gắn sai BIB) hoặc "removal" (yêu cầu gỡ ảnh).</param>
+    private sealed record CreateDisputeBody(string Reason, string? Kind = null);
     private sealed record PublishPhotosBody(
         IReadOnlyList<Guid>? PhotoIds = null,
         bool AllReady = false);

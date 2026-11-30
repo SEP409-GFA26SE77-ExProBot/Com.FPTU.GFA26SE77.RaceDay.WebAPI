@@ -1,5 +1,12 @@
 namespace RaceDay.Modules.Photo.Domain;
 
+/// <summary>WrongTag: ảnh bị gắn sai BIB (photographer sửa BIB). Removal: VĐV yêu cầu gỡ ảnh (duyệt = ẩn cả ảnh).</summary>
+public enum PhotoDisputeKind
+{
+    WrongTag = 0,
+    Removal = 1
+}
+
 public enum PhotoStatus
 {
     Pending = 0,

@@ -39,7 +39,8 @@ public sealed class CheckpointScanRecorder(
     IRaceEventLogPublisher publisher,
     RaceEventLogChipStarts chipStarts,
     ICutoffWarningPassageResolver cutoffWarnings,
-    ILogger<CheckpointScanRecorder> logger) : ICheckpointScanRecorder
+    ILogger<CheckpointScanRecorder> logger,
+    IRegistrationChipStartRecorder? chipStartRecorder = null) : ICheckpointScanRecorder
 {
     public const string AcceptedOutcome = "Accepted";
     public const string DuplicateOutcome = "Duplicate";
@@ -151,6 +152,20 @@ public sealed class CheckpointScanRecorder(
         {
             // The scan is already saved. The monitor tick closes the warning on its next pass.
             logger.LogWarning(ex, "Chưa đóng được cảnh báo cut-off cho lượt quét {ScanId}.", raw.Id);
+        }
+
+        if (chipStartRecorder is not null
+            && string.Equals(checkpoint.Type, RaceEventLogChipStarts.StartCheckpointType, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                // Chip time = finish − lần qua Start sớm nhất của chính VĐV.
+                await chipStartRecorder.RecordAsync(raw.RegistrationId, scan.EventId, occurredAtUtc, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Chưa ghi được giờ xuất phát chip cho lượt quét {ScanId}.", raw.Id);
+            }
         }
 
         logger.LogInformation(

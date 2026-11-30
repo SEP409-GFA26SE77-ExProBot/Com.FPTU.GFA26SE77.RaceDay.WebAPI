@@ -54,6 +54,8 @@ internal static class RegistrationAutoApproval
         await eventBus.PublishAsync(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
             cancellationToken);
+        await EventAudit.PublishAsync(eventBus, EventAudit.BibAssigned, null, "Registration", reg.Id,
+            new { reg.EventId, reg.DistanceId, reg.BibNumber, mode = "auto-approval" }, cancellationToken);
 
         try
         {
