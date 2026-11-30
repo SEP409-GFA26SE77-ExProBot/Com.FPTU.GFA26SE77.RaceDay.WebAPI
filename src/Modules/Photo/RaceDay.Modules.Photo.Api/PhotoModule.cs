@@ -92,7 +92,7 @@ public static class PhotoModule
             Guid eventId, int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(
                 new ListPhotographerPhotosQuery(eventId, "queue", page ?? 1, pageSize ?? 50), ct)))
-            .WithSummary("Hàng OCR còn chạy (pending/queued/processing — không gồm failed)");
+            .WithSummary("Hàng OCR còn chạy (queued/processing — không gồm pending/failed)");
 
         pho.MapGet("/events/{eventId:guid}/photos/matched", async (
             Guid eventId, int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>

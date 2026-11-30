@@ -40,7 +40,7 @@ public sealed class ListPhotographerPhotosQueryHandler(
             case "queue":
                 statuses =
                 [
-                    PhotoStatus.Pending, PhotoStatus.Queued, PhotoStatus.Processing
+                    PhotoStatus.Queued, PhotoStatus.Processing
                 ];
                 break;
             case "matched":
