@@ -191,55 +191,55 @@ public sealed class CheckInRegistrationCommandHandler(
             throw new DomainException("Cần BIB, số CCCD hoặc qrPayload.");
         }
 
+        Guid qrEvent, qrUser;
+        string? qrBib, sig;
         try
         {
             using var doc = JsonDocument.Parse(qrPayload);
             var root = doc.RootElement;
-            if (root.TryGetProperty("event_id", out var eventEl))
-            {
-                var qrEvent = eventEl.ValueKind == JsonValueKind.String
-                    ? Guid.TryParse(eventEl.GetString(), out var g1) ? g1 : Guid.Empty
-                    : eventEl.TryGetGuid(out var g2) ? g2 : Guid.Empty;
-                if (qrEvent != Guid.Empty && qrEvent != eventId)
-                {
-                    throw new DomainException("QR không thuộc giải đang check-in.");
-                }
-            }
-
-            if (root.TryGetProperty("bib", out var bibEl))
-            {
-                var fromQr = bibEl.GetString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(fromQr))
-                {
-                    return await registrations.GetByEventAndBibAsync(eventId, fromQr, cancellationToken)
-                        ?? throw new DomainException($"Không tìm thấy BIB {fromQr} trên giải này.");
-                }
-            }
-
-            // Định danh bổ sung: user_id trên QR vé RaceDay
-            if (root.TryGetProperty("user_id", out var userEl))
-            {
-                var userId = userEl.ValueKind == JsonValueKind.String
-                    ? Guid.TryParse(userEl.GetString(), out var u1) ? u1 : Guid.Empty
-                    : userEl.TryGetGuid(out var u2) ? u2 : Guid.Empty;
-                if (userId != Guid.Empty)
-                {
-                    return await registrations.GetConfirmedByEventAndUserAsync(eventId, userId, cancellationToken)
-                        ?? throw new DomainException("Không tìm thấy VĐV confirmed khớp QR (user_id).");
-                }
-            }
-        }
-        catch (DomainException)
-        {
-            throw;
+            qrEvent = ReadGuid(root, "event_id");
+            qrUser = ReadGuid(root, "user_id");
+            qrBib = ReadString(root, "bib");
+            sig = ReadString(root, "sig");
         }
         catch (Exception)
         {
             throw new DomainException("qrPayload không hợp lệ.");
         }
 
-        throw new DomainException("QR thiếu số BIB / user_id.");
+        if (qrEvent != Guid.Empty && qrEvent != eventId)
+        {
+            throw new DomainException("QR không thuộc giải đang check-in.");
+        }
+
+        // QR vé phải có chữ ký HMAC (TicketQr) — chặn QR tự tạo từ số BIB.
+        if (qrEvent == Guid.Empty || qrUser == Guid.Empty || string.IsNullOrWhiteSpace(qrBib)
+            || !TicketQr.IsValid(qrEvent, qrBib, qrUser, sig))
+        {
+            throw new DomainException(InvalidTicketQr);
+        }
+
+        var reg = await registrations.GetByEventAndBibAsync(eventId, qrBib, cancellationToken)
+            ?? throw new DomainException($"Không tìm thấy BIB {qrBib} trên giải này.");
+        if (reg.UserId != qrUser)
+        {
+            throw new DomainException(InvalidTicketQr);
+        }
+
+        return reg;
     }
+
+    public const string InvalidTicketQr =
+        "QR vé không hợp lệ hoặc đã bị chỉnh sửa. Nhập BIB hoặc CCCD để check-in.";
+
+    private static Guid ReadGuid(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var el)) return Guid.Empty;
+        return el.ValueKind == JsonValueKind.String && Guid.TryParse(el.GetString(), out var g) ? g : Guid.Empty;
+    }
+
+    private static string? ReadString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString()?.Trim() : null;
 
     /// <summary>Bỏ khoảng trắng / dấu chấm / gạch nối staff gõ thêm; null khi trống.</summary>
     internal static string? NormalizeIdNumber(string? idNumber)

@@ -217,18 +217,67 @@ public class CheckInWorkflowTests
 
     [Fact]
     [Trait("Feature", "MF-06")]
-    public async Task Qr_With_User_Id_Can_Resolve_Confirmed_Registration()
+    public async Task Signed_Ticket_Qr_Checks_In()
     {
         var h = new Harness();
-        h.Registrations.GetConfirmedByEventAndUserAsync(h.Race.Id, h.Registration.UserId, Arg.Any<CancellationToken>())
-            .Returns(h.Registration);
-        var qr = JsonSerializer.Serialize(new { event_id = h.Race.Id, user_id = h.Registration.UserId });
+        var bib = h.Registration.BibNumber!;
+        h.Registrations.GetByEventAndBibAsync(h.Race.Id, bib, Arg.Any<CancellationToken>()).Returns(h.Registration);
+        var qr = JsonSerializer.Serialize(TicketQr.Payload(h.Registration, h.Distance));
 
         var result = await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, null, qr), CancellationToken.None);
 
         Assert.Equal(h.Registration.Id, result.RegistrationId);
         Assert.False(result.AlreadyCheckedIn);
         await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    public static TheoryData<string> BadTicketQrs => new()
+    {
+        "unsigned",
+        "wrong-sig",
+        "other-bib",
+        "other-user",
+    };
+
+    [Theory]
+    [MemberData(nameof(BadTicketQrs))]
+    [Trait("Feature", "MF-06")]
+    public async Task Unsigned_Or_Tampered_Ticket_Qr_Is_Rejected(string variant)
+    {
+        var h = new Harness();
+        var bib = h.Registration.BibNumber!;
+        h.Registrations.GetByEventAndBibAsync(h.Race.Id, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(h.Registration);
+        var sig = TicketQr.Sign(h.Race.Id, bib, h.Registration.UserId);
+        object payload = variant switch
+        {
+            "unsigned" => new { user_id = h.Registration.UserId, bib, event_id = h.Race.Id },
+            "wrong-sig" => new { user_id = h.Registration.UserId, bib, event_id = h.Race.Id, sig = new string('0', sig.Length) },
+            "other-bib" => new { user_id = h.Registration.UserId, bib = bib + "9", event_id = h.Race.Id, sig },
+            _ => new { user_id = Guid.NewGuid(), bib, event_id = h.Race.Id, sig },
+        };
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, null, JsonSerializer.Serialize(payload)), CancellationToken.None));
+
+        Assert.Equal(CheckInRegistrationCommandHandler.InvalidTicketQr, error.Message);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+    }
+
+    [Fact]
+    [Trait("Feature", "MF-06")]
+    public async Task Signed_Qr_Whose_Bib_Now_Belongs_To_Another_Runner_Is_Rejected()
+    {
+        var h = new Harness();
+        var bib = h.Registration.BibNumber!;
+        var other = h.CreateRegistration();
+        other.Confirm(bib);
+        h.Registrations.GetByEventAndBibAsync(h.Race.Id, bib, Arg.Any<CancellationToken>()).Returns(other);
+        var qr = JsonSerializer.Serialize(TicketQr.Payload(h.Registration, h.Distance));
+
+        await Assert.ThrowsAsync<DomainException>(() =>
+            h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, null, qr), CancellationToken.None));
+        Assert.Null(other.CheckedInAtUtc);
     }
 
     [Fact]
