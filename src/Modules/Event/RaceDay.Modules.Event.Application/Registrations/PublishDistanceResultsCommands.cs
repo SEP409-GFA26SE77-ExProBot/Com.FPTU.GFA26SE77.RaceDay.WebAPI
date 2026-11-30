@@ -100,7 +100,8 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
     IRaceEventRepository events,
     IEventRegistrationRepository registrations,
     IEventUnitOfWork unitOfWork,
-    ICurrentUserAccessor currentUser)
+    ICurrentUserAccessor currentUser,
+    IEventBus eventBus)
     : IRequestHandler<SetDistanceResultsPublishedCommand, DistanceResultsPublishStatusDto>
 {
     public async Task<DistanceResultsPublishStatusDto> Handle(
@@ -125,6 +126,10 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
 
         var finished = await GetDistanceResultsPublishStatusQueryHandler.CountFinishedAsync(
             registrations, request.EventId, request.DistanceId, cancellationToken);
+        await EventAudit.PublishAsync(eventBus,
+            request.Published ? EventAudit.ResultsPublished : EventAudit.ResultsUnpublished,
+            currentUser.UserId!.Value, "EventDistance", distance.Id,
+            new { request.EventId, distanceName = distance.Name, finished }, cancellationToken);
         return GetDistanceResultsPublishStatusQueryHandler.ToDto(distance, finished);
     }
 }

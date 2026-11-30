@@ -43,6 +43,8 @@ public static class DependencyInjection
         services.AddScoped<IEventStaffMemberRepository, EventStaffMemberRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
         services.AddScoped<IEventDisputeRepository, EventDisputeRepository>();
+        services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
+        services.AddScoped<IEventReportRepository, EventReportRepository>();
         services.AddScoped<IRecentJoinedEventQuery, RaceDay.Modules.Event.Infrastructure.Events.RecentJoinedEventQuery>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<PackagePricingService>();
@@ -73,10 +75,16 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Events.EventSosOpsAccessQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventRegistrationRaceQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventRegistrationRaceQuery>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IBroomDnfWriter,
+            RaceDay.Modules.Event.Infrastructure.Events.BroomDnfWriter>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IRegistrationChipStartRecorder,
+            RaceDay.Modules.Event.Infrastructure.Events.RegistrationChipStartRecorder>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventStaffAssignmentQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventStaffAssignmentQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventCheckpointQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventCheckpointQuery>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventCheckpointSync,
+            RaceDay.Modules.Event.Application.Events.Checkpoints.EventCheckpointSync>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventCutoffScheduleQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventCutoffScheduleQuery>();
         services.AddSingleton<RaceDay.Modules.Event.Contracts.Simulation.ISimulationDemoGate,

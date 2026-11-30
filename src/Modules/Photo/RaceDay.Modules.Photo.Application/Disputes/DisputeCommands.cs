@@ -4,7 +4,9 @@ using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Photo.Application.Abstractions;
 using RaceDay.Modules.Photo.Application.Photos;
 using RaceDay.Modules.Photo.Domain;
+using System.Text.Json;
 using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Application.Messaging;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Photo.Application.Disputes;
@@ -18,7 +20,9 @@ public sealed record PhotoDisputeDto(
     string Status,
     string? ReviewNote,
     DateTime CreatedAtUtc,
-    DateTime? ReviewedAtUtc);
+    DateTime? ReviewedAtUtc,
+    /// <summary>"wrong-tag" (gắn sai BIB) hoặc "removal" (yêu cầu gỡ ảnh).</summary>
+    string Kind = "wrong-tag");
 
 public static class DisputeDtoMapper
 {
@@ -30,6 +34,15 @@ public static class DisputeDtoMapper
         _ => s.ToString().ToLowerInvariant()
     };
 
+    public static string ToApi(PhotoDisputeKind k) => k == PhotoDisputeKind.Removal ? "removal" : "wrong-tag";
+
+    public static PhotoDisputeKind ParseKind(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "" or "wrong-tag" or "wrongtag" => PhotoDisputeKind.WrongTag,
+        "removal" => PhotoDisputeKind.Removal,
+        _ => throw new DomainException("Loại khiếu nại ảnh phải là wrong-tag hoặc removal.")
+    };
+
     public static PhotoDisputeDto ToDto(PhotoDispute d) => new(
         d.Id,
         d.PhotoId,
@@ -39,12 +52,27 @@ public static class DisputeDtoMapper
         ToApi(d.Status),
         d.ReviewNote,
         d.CreatedAtUtc,
-        d.ReviewedAtUtc);
+        d.ReviewedAtUtc,
+        ToApi(d.Kind));
 }
 
+internal static class PhotoAudit
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static Task PublishAsync(IEventBus? bus, string action, Guid actorUserId, string resourceType, Guid resourceId,
+        object details, CancellationToken cancellationToken)
+        => bus is null
+            ? Task.CompletedTask
+            : bus.PublishAsync(new AuditRecordIntegrationEvent(action, actorUserId, resourceType, resourceId.ToString(),
+                JsonSerializer.Serialize(details, Json)), cancellationToken);
+}
+
+/// <param name="Kind">"wrong-tag" (mặc định) hoặc "removal".</param>
 public sealed record CreatePhotoDisputeCommand(
     Guid PhotoId,
-    string Reason) : IRequest<PhotoDisputeDto>;
+    string Reason,
+    string? Kind = null) : IRequest<PhotoDisputeDto>;
 
 public sealed class CreatePhotoDisputeCommandValidator : AbstractValidator<CreatePhotoDisputeCommand>
 {
@@ -72,7 +100,7 @@ public sealed class CreatePhotoDisputeCommandHandler(
         photo.MarkRunnerReported();
         photos.Update(photo);
 
-        var dispute = PhotoDispute.Open(photo.Id, photo.EventId, userId, request.Reason);
+        var dispute = PhotoDispute.Open(photo.Id, photo.EventId, userId, request.Reason, DisputeDtoMapper.ParseKind(request.Kind));
         await disputes.AddAsync(dispute, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return DisputeDtoMapper.ToDto(dispute);
@@ -146,7 +174,8 @@ public sealed class ApproveDisputeCommandHandler(
     IPhotoAssetRepository photos,
     IPhotoUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
-    IEventStaffAccessQuery staffAccess) : IRequestHandler<ApproveDisputeCommand, PhotoDisputeDto>
+    IEventStaffAccessQuery staffAccess,
+    IEventBus? eventBus = null) : IRequestHandler<ApproveDisputeCommand, PhotoDisputeDto>
 {
     public async Task<PhotoDisputeDto> Handle(
         ApproveDisputeCommand request,
@@ -167,18 +196,29 @@ public sealed class ApproveDisputeCommandHandler(
         disputes.Update(d);
 
         var photo = await photos.GetByIdWithTagsAsync(d.PhotoId, cancellationToken);
-        if (photo is not null)
+        var bibs = photo?.Tags.Select(t => t.BibNormalized).ToArray() ?? [];
+        if (photo is not null && photo.Status == PhotoStatus.RunnerReported)
         {
-            // Approve dispute: keep in review queue for bib correction
-            if (photo.Status == PhotoStatus.RunnerReported)
+            if (d.Kind == PhotoDisputeKind.Removal)
             {
+                // Removal request approved: hide the whole photo.
+                photo.RemoveAtRunnerRequest();
+            }
+            else
+            {
+                // Wrong tag: keep in review queue for bib correction
                 photo.ApplyOcrNeedsReview(
                     photo.Tags.Select(t => (t.BibNormalized, t.Confidence, t.BboxJson)).ToList());
-                photos.Update(photo);
             }
+
+            photos.Update(photo);
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await PhotoAudit.PublishAsync(eventBus,
+            d.Kind == PhotoDisputeKind.Removal ? "PhotoRemovedOnRequest" : "PhotoDisputeApproved",
+            userId, "Photo", d.PhotoId,
+            new { d.EventId, disputeId = d.Id, kind = DisputeDtoMapper.ToApi(d.Kind), d.ReporterUserId, bibs }, cancellationToken);
         return DisputeDtoMapper.ToDto(d);
     }
 }
@@ -199,7 +239,8 @@ public sealed class RejectDisputeCommandHandler(
     IPhotoAssetRepository photos,
     IPhotoUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
-    IEventStaffAccessQuery staffAccess) : IRequestHandler<RejectDisputeCommand, PhotoDisputeDto>
+    IEventStaffAccessQuery staffAccess,
+    IEventBus? eventBus = null) : IRequestHandler<RejectDisputeCommand, PhotoDisputeDto>
 {
     public async Task<PhotoDisputeDto> Handle(
         RejectDisputeCommand request,
@@ -227,6 +268,9 @@ public sealed class RejectDisputeCommandHandler(
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await PhotoAudit.PublishAsync(eventBus, "PhotoDisputeRejected", userId, "Photo", d.PhotoId,
+            new { d.EventId, disputeId = d.Id, kind = DisputeDtoMapper.ToApi(d.Kind), d.ReporterUserId, note = d.ReviewNote },
+            cancellationToken);
         return DisputeDtoMapper.ToDto(d);
     }
 }

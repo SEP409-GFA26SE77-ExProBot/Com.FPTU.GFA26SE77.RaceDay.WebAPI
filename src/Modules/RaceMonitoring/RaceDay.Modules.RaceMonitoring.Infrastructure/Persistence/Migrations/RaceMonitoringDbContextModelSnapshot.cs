@@ -601,6 +601,47 @@ namespace RaceDay.Modules.RaceMonitoring.Infrastructure.Persistence.Migrations
                     b.ToTable("race_event_logs", "race_monitoring");
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.RaceMonitoring.Domain.RfidTagAssignment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AssignedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("AssignedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RegistrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TagId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("TagScheme")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId", "RegistrationId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_rfid_tag_assignments_Event_Registration");
+
+                    b.HasIndex("EventId", "TagScheme", "TagId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_rfid_tag_assignments_Event_Tag");
+
+                    b.ToTable("rfid_tag_assignments", "race_monitoring");
+                });
+
             modelBuilder.Entity("RaceDay.Modules.RaceMonitoring.Domain.RunnerLocation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -808,6 +849,97 @@ namespace RaceDay.Modules.RaceMonitoring.Infrastructure.Persistence.Migrations
                     b.HasIndex("RegistrationId", "ChangedAtUtc");
 
                     b.ToTable("runner_status_histories", "race_monitoring");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.RaceMonitoring.Domain.StaffMonitoring.StaffIncident", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<double?>("AccuracyMeters")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid?>("CheckpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid?>("DistanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DnfAppliedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DnfCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("IncidentType")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PhotoUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime?>("ReturnedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("StaffName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ZoneName")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAtUtc")
+                        .HasDatabaseName("IX_staff_incidents_broom_pending_dnf")
+                        .HasFilter("\"Kind\" = 'BroomCheckpoint' AND \"DnfAppliedAtUtc\" IS NULL");
+
+                    b.HasIndex("EventId", "CheckpointId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_staff_incidents_broom_checkpoint")
+                        .HasFilter("\"Kind\" = 'BroomCheckpoint'");
+
+                    b.HasIndex("EventId", "OccurredAtUtc")
+                        .IsDescending(false, true);
+
+                    b.HasIndex("EventId", "UserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_staff_incidents_open_exit")
+                        .HasFilter("\"Kind\" = 'OutOfZone' AND \"ReturnedAtUtc\" IS NULL");
+
+                    b.ToTable("staff_incidents", "race_monitoring");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.RaceMonitoring.Domain.AidStations.AidStationInventory", b =>

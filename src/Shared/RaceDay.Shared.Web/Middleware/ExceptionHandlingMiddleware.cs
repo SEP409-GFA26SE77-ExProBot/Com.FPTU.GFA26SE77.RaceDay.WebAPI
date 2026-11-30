@@ -28,7 +28,7 @@ public sealed class ExceptionHandlingMiddleware(
         catch (DomainException ex)
         {
             logger.LogWarning(ex, "Domain rule violation");
-            await WriteAsync(context, HttpStatusCode.BadRequest, ex.Message);
+            await WriteAsync(context, HttpStatusCode.BadRequest, ex.Message, ex.Code);
         }
         catch (BadHttpRequestException ex)
         {
@@ -73,11 +73,13 @@ public sealed class ExceptionHandlingMiddleware(
         => ex.GetType().Name.Contains("DbUpdate", StringComparison.Ordinal)
            || (ex.InnerException?.GetType().Name.Contains("Postgres", StringComparison.Ordinal) ?? false);
 
-    private static Task WriteAsync(HttpContext context, HttpStatusCode statusCode, string message)
+    private static Task WriteAsync(HttpContext context, HttpStatusCode statusCode, string message, string? code = null)
     {
         context.Response.ContentType = "application/json";
         context.Response.StatusCode = (int)statusCode;
-        var payload = JsonSerializer.Serialize(new { error = message });
+        var payload = code is null
+            ? JsonSerializer.Serialize(new { error = message })
+            : JsonSerializer.Serialize(new { error = message, code });
         return context.Response.WriteAsync(payload);
     }
 }

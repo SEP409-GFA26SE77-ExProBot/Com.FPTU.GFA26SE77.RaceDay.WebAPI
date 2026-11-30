@@ -24,7 +24,7 @@ public sealed class EventCutoffScheduleQuery(EventDbContext db) : IEventCutoffSc
     {
         var events = await db.RaceEvents.AsNoTracking()
             .Where(x => x.EventDate >= fromDate && x.EventDate <= toDate && !NotRaced.Contains(x.Status))
-            .Select(x => new { x.Id, x.Name, x.EventDate })
+            .Select(x => new { x.Id, x.Name, x.EventDate, x.StartTime })
             .ToListAsync(cancellationToken);
         if (events.Count == 0)
         {
@@ -39,7 +39,7 @@ public sealed class EventCutoffScheduleQuery(EventDbContext db) : IEventCutoffSc
         var distanceIds = distances.Select(x => x.Id).ToArray();
         var checkpoints = await db.Checkpoints.AsNoTracking()
             .Where(x => distanceIds.Contains(x.DistanceId))
-            .Select(x => new { x.Id, x.DistanceId, x.Name, x.Km, x.SortOrder, x.Type, x.Cutoff })
+            .Select(x => new { x.Id, x.DistanceId, x.Name, x.Km, x.SortOrder, x.Type, x.Cutoff, x.ExternalId })
             .ToListAsync(cancellationToken);
 
         var checkpointsByDistance = checkpoints.ToLookup(x => x.DistanceId);
@@ -63,9 +63,11 @@ public sealed class EventCutoffScheduleQuery(EventDbContext db) : IEventCutoffSc
                                 c.Km,
                                 c.SortOrder,
                                 c.Type.ToString(),
-                                c.Cutoff))
+                                c.Cutoff,
+                                c.ExternalId))
                             .ToArray()))
-                    .ToArray()))
+                    .ToArray(),
+                e.StartTime))
             .ToArray();
     }
 

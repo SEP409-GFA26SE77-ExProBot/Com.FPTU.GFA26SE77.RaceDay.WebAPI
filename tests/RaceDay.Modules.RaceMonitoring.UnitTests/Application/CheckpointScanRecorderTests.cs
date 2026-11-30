@@ -171,14 +171,49 @@ public class CheckpointScanRecorderTests
     private static readonly Guid CheckpointId = Guid.Parse("33333333-3333-3333-3333-333333333333");
     private static readonly Guid DistanceId = Guid.Parse("44444444-4444-4444-4444-444444444444");
 
-    private static HarnessState Harness(string status = "Confirmed", Guid? checkpointDistanceId = null)
+    [Theory]
+    [InlineData("Start", 1)]
+    [InlineData("start", 1)]
+    [InlineData("Water", 0)]
+    [InlineData(null, 0)]
+    public async Task Start_checkpoint_scan_records_the_runner_chip_start(string? checkpointType, int expectedCalls)
+    {
+        var chipStarts = Substitute.For<IRegistrationChipStartRecorder>();
+        var harness = Harness(checkpointType: checkpointType, chipStartRecorder: chipStarts);
+        harness.UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(1);
+        var scan = Sample(ScanMethod.RFID);
+
+        var result = await harness.Recorder.RecordAsync(scan, CancellationToken.None);
+
+        Assert.Equal(CheckpointScanRecorder.AcceptedOutcome, result.Outcome);
+        await chipStarts.Received(expectedCalls)
+            .RecordAsync(RegistrationId, EventId, scan.ScannedAtUtc, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Chip_start_failure_does_not_fail_the_saved_scan()
+    {
+        var chipStarts = Substitute.For<IRegistrationChipStartRecorder>();
+        chipStarts.RecordAsync(default, default, default, default)
+            .ReturnsForAnyArgs<Task<bool>>(_ => throw new InvalidOperationException("db down"));
+        var harness = Harness(checkpointType: "Start", chipStartRecorder: chipStarts);
+        harness.UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(1);
+
+        var result = await harness.Recorder.RecordAsync(Sample(ScanMethod.RFID), CancellationToken.None);
+
+        Assert.Equal(CheckpointScanRecorder.AcceptedOutcome, result.Outcome);
+    }
+
+    private static HarnessState Harness(string status = "Confirmed", Guid? checkpointDistanceId = null,
+        string? checkpointType = null, IRegistrationChipStartRecorder? chipStartRecorder = null)
     {
         var registrations = Substitute.For<IEventRegistrationRaceQuery>();
         registrations.GetByIdAsync(RegistrationId, Arg.Any<CancellationToken>())
             .Returns(new EventRegistrationRaceInfo(RegistrationId, EventId, DistanceId, "1024", status, "Nguyễn Văn A"));
         var checkpoints = Substitute.For<IEventCheckpointQuery>();
         checkpoints.GetAsync(CheckpointId, Arg.Any<CancellationToken>())
-            .Returns(new EventCheckpointInfo(CheckpointId, EventId, checkpointDistanceId ?? DistanceId, "Checkpoint 1 (KM 5)"));
+            .Returns(new EventCheckpointInfo(CheckpointId, EventId, checkpointDistanceId ?? DistanceId, "Checkpoint 1 (KM 5)",
+                Type: checkpointType));
         var scans = Substitute.For<ICheckpointScanRepository>();
         var logs = Substitute.For<IRaceEventLogRepository>();
         var unitOfWork = Substitute.For<IRaceMonitoringUnitOfWork>();
@@ -190,8 +225,10 @@ public class CheckpointScanRecorderTests
             logs,
             unitOfWork,
             publisher,
+            new RaceEventLogChipStarts(checkpoints, logs),
             Substitute.For<ICutoffWarningPassageResolver>(),
-            NullLogger<CheckpointScanRecorder>.Instance);
+            NullLogger<CheckpointScanRecorder>.Instance,
+            chipStartRecorder);
         return new HarnessState(recorder, scans, logs, unitOfWork, publisher);
     }
 

@@ -16,7 +16,14 @@ public sealed record MyLeaderboardItemDto(
     string TotalTime,
     string Pace);
 
-public sealed record GetMyLeaderboardResultsQuery : IRequest<IReadOnlyList<MyLeaderboardItemDto>>;
+/// <summary>
+/// Kết quả của Runner đang đăng nhập. EventId / DistanceId / Gender là bộ lọc tuỳ chọn:
+/// có Gender (Male/Female) thì Rank là hạng trong giới tính đó, giống tab đang xem trên bảng xếp hạng.
+/// </summary>
+public sealed record GetMyLeaderboardResultsQuery(
+    Guid? EventId = null,
+    Guid? DistanceId = null,
+    string? Gender = null) : IRequest<IReadOnlyList<MyLeaderboardItemDto>>;
 
 public sealed class GetMyLeaderboardResultsQueryHandler(
    ICurrentUserAccessor currentUser,
@@ -40,6 +47,9 @@ public sealed class GetMyLeaderboardResultsQueryHandler(
         // 2. Chỉ lấy các lượt đăng ký đã hoàn thành (Finished)
         var finishedRegistrations = myRegistrations
             .Where(r => r.Status == RegistrationStatus.Finished && r.RaceStatus == RaceStatus.Finished && r.ResultSeconds.HasValue)
+            .Where(r => request.EventId is null || r.EventId == request.EventId)
+            .Where(r => request.DistanceId is null || r.DistanceId == request.DistanceId)
+            .Where(r => LeaderboardRanking.MatchesGender(r.Gender, request.Gender))
             .ToList();
 
         var results = new List<MyLeaderboardItemDto>();
@@ -52,19 +62,15 @@ public sealed class GetMyLeaderboardResultsQueryHandler(
 
             var distance = race.GetDistance(myReg.DistanceId);
 
+            // Chỉ trả kết quả khi BTC đã công bố kết quả của cự ly (giống bảng xếp hạng công khai)
+            if (!distance.ResultsPublished) continue;
+
             // 3. Lấy tất cả VĐV cùng cự ly của giải đó để tính Thứ hạng (Rank)
             var allEventRegistrations = await registrations.ListByEventAsync(myReg.EventId, cancellationToken);
 
-            var sameDistanceFinishedRunners = allEventRegistrations
-                .Where(r => r.DistanceId == myReg.DistanceId
-                         && r.Status == RegistrationStatus.Finished
-                         && r.RaceStatus == RaceStatus.Finished
-                         && r.ResultSeconds.HasValue)
-                .OrderBy(r => r.ResultSeconds)
-                .ToList();
-
-            // Tính Rank của runner trong cự ly này
-            int rank = sameDistanceFinishedRunners.FindIndex(r => r.Id == myReg.Id) + 1;
+            // Cùng luật với bảng xếp hạng công khai (chip time, đồng hạng, lọc giới tính nếu có)
+            int rank = LeaderboardRanking.Rank(allEventRegistrations, myReg.DistanceId, request.Gender)
+                .FirstOrDefault(r => r.Registration.Id == myReg.Id)?.Rank ?? 0;
 
             // Format Total Time (HH:mm:ss)
             var ts = TimeSpan.FromSeconds(myReg.ResultSeconds!.Value);

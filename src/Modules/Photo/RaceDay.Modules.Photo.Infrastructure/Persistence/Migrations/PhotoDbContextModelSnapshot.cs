@@ -107,6 +107,13 @@ namespace RaceDay.Modules.Photo.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("WrongTag");
+
                     b.Property<Guid>("PhotoId")
                         .HasColumnType("uuid");
 

@@ -13,6 +13,13 @@ public interface IRaceEventRepository
     Task<IReadOnlyList<RaceEvent>> ListByStatusAsync(RaceEventStatus status, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListPublicAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
+    /// <summary>Manager list: every status except Draft (or one status), newest event date first. Search = name, location, organizer name/email.</summary>
+    Task<(IReadOnlyList<RaceEvent> Items, int Total)> ListForManagerAsync(
+        RaceEventStatus? status,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
     Task AddAsync(RaceEvent raceEvent, CancellationToken cancellationToken = default);
     void Update(RaceEvent raceEvent);
     /// <summary>
@@ -43,6 +50,12 @@ public interface IRaceEventRepository
     /// Atomic -1 RegisteredCount (floor 0). Dùng khi nhả hold / refund đồng bộ count.
     /// </summary>
     Task ReleaseDistanceSlotAsync(Guid distanceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Marks checkpoints just added to a tracked distance as new rows. Needed because their Guid key is set
+    /// client-side, so change detection alone would treat them as existing rows.
+    /// </summary>
+    void AddCheckpoints(IEnumerable<EventCheckpoint> checkpoints);
 }
 
 public interface IEventRegistrationRepository
@@ -66,6 +79,11 @@ public interface IEventRegistrationRepository
         Guid distanceId,
         Guid userId,
         CancellationToken cancellationToken = default);
+    /// <summary>Đăng ký trên giải có IdNumber (CCCD/giấy tờ) khớp, đã bỏ khoảng trắng/dấu, không phân biệt hoa thường.</summary>
+    Task<IReadOnlyList<EventRegistration>> ListByEventAndIdNumberAsync(
+        Guid eventId,
+        string normalizedIdNumber,
+        CancellationToken cancellationToken = default);
     Task<EventRegistration?> GetConfirmedByEventAndUserAsync(
         Guid eventId,
         Guid userId,
@@ -85,6 +103,11 @@ public interface IRegistrationCheckpointPassageRepository
         Guid checkpointId,
         CancellationToken cancellationToken = default);
     Task AddAsync(RegistrationCheckpointPassage passage, CancellationToken cancellationToken = default);
+
+    /// <summary>Checkpoints among <paramref name="checkpointIds"/> that have at least one stored passage.</summary>
+    Task<IReadOnlyCollection<Guid>> ListCheckpointIdsWithPassagesAsync(
+        IReadOnlyCollection<Guid> checkpointIds,
+        CancellationToken cancellationToken = default);
 }
 
 public interface IEventPackagePurchaseRepository

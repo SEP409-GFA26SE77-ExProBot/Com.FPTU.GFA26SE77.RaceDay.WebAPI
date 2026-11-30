@@ -13,6 +13,13 @@ public enum ComplaintStatus
     Rejected = 2
 }
 
+/// <summary>Who sent it: a runner (complaint) or a Race-staff of the event (timing error report).</summary>
+public enum ComplaintSource
+{
+    Runner = 0,
+    RaceStaff = 1
+}
+
 public sealed class EventComplaint : AggregateRoot
 {
     public Guid EventId { get; private set; }
@@ -26,6 +33,11 @@ public sealed class EventComplaint : AggregateRoot
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime? RepliedAtUtc { get; private set; }
     public Guid? RepliedByUserId { get; private set; }
+    public ComplaintSource Source { get; private set; } = ComplaintSource.Runner;
+    /// <summary>Race-staff timing reports: BIB of the runner whose time looks wrong (optional).</summary>
+    public string? BibNumber { get; private set; }
+
+    public const int MaxBibLength = 20;
 
     private EventComplaint() { }
 
@@ -76,6 +88,31 @@ public sealed class EventComplaint : AggregateRoot
             Status = ComplaintStatus.Pending,
             CreatedAtUtc = DateTime.UtcNow
         };
+    }
+
+    /// <summary>
+    /// Race-staff báo lỗi thời gian / kết quả cho BTC qua luồng khiếu nại sẵn có. Không bắt buộc link minh chứng
+    /// (staff thường mô tả từ hiện trường); BIB tuỳ chọn.
+    /// </summary>
+    public static EventComplaint CreateTimingReport(
+        Guid eventId,
+        Guid distanceId,
+        Guid staffUserId,
+        string? bibNumber,
+        string title,
+        string content,
+        IEnumerable<string>? evidenceLinks)
+    {
+        var complaint = Create(eventId, distanceId, staffUserId, title, content, evidenceLinks);
+        var bib = string.IsNullOrWhiteSpace(bibNumber) ? null : bibNumber.Trim();
+        if (bib is { Length: > MaxBibLength })
+        {
+            throw new DomainException($"BIB tối đa {MaxBibLength} ký tự.");
+        }
+
+        complaint.Source = ComplaintSource.RaceStaff;
+        complaint.BibNumber = bib;
+        return complaint;
     }
 
     public void Reply(Guid organizerUserId, string responseContent, ComplaintStatus decision)
