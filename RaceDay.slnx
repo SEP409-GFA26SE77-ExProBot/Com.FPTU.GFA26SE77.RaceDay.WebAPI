@@ -3,6 +3,7 @@
   <Folder Name="/src/Gateways/">
     <Project Path="src/Gateways/RaceDay.ApiGateway/RaceDay.ApiGateway.csproj" />
     <Project Path="src/Gateways/RaceDay.RfidGateway/RaceDay.RfidGateway.csproj" />
+    <Project Path="src/Gateways/RaceDay.RfidGateway.WinForms/RaceDay.RfidGateway.WinForms.csproj" />
   </Folder>
   <Folder Name="/src/Hosts/">
     <Project Path="src/Hosts/RaceDay.Api/RaceDay.Api.csproj" />

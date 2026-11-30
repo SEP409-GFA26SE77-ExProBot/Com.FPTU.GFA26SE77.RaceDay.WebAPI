@@ -104,7 +104,7 @@ public class IngestTimingReadTests
             .Returns(new EventRegistrationRaceInfo(otherRegistration, EventId, DistanceId, "50002", "Confirmed"));
         var checkpoints = Substitute.For<IEventCheckpointQuery>();
         checkpoints.GetAsync(CheckpointId, Arg.Any<CancellationToken>())
-            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Checkpoint 1"));
+            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Checkpoint"));
         var scans = Substitute.For<ICheckpointScanRepository>();
         var logs = Substitute.For<IRaceEventLogRepository>();
         var unitOfWork = Substitute.For<IRaceMonitoringUnitOfWork>();
@@ -217,7 +217,7 @@ public class IngestTimingReadTests
             .Returns(new EventRegistrationRaceInfo(RegistrationId, EventId, DistanceId, "50001", "Confirmed"));
         var checkpoints = Substitute.For<IEventCheckpointQuery>();
         checkpoints.GetAsync(CheckpointId, Arg.Any<CancellationToken>())
-            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Checkpoint 1"));
+            .Returns(new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Checkpoint"));
         var scans = Substitute.For<ICheckpointScanRepository>();
         var logs = Substitute.For<IRaceEventLogRepository>();
         var unitOfWork = Substitute.For<IRaceMonitoringUnitOfWork>();

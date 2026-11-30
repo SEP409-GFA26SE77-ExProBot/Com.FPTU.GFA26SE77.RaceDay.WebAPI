@@ -31,6 +31,7 @@ public static class DependencyInjection
         services.AddScoped<ICheckpointScanRepository, CheckpointScanRepository>();
         services.AddScoped<IRaceEventLogRepository, RaceEventLogRepository>();
         services.AddScoped<IRfidTagAssignmentRepository, RfidTagAssignmentRepository>();
+        services.AddScoped<IRfidReaderRepository, RfidReaderRepository>();
         services.AddScoped<ICheckpointScanRecorder, CheckpointScanRecorder>();
         services.AddScoped<RaceEventLogChipStarts>();
         services.AddSingleton<SimulationRunAnchorCache>();

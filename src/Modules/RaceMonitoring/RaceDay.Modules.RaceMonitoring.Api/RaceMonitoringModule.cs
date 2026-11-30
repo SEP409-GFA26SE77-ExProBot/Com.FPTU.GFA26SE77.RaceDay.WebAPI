@@ -34,6 +34,7 @@ public static class RaceMonitoringModule
         services.AddSingleton(gateway);
         services.AddSingleton<RfidReadRequestBoard>();
         services.AddScoped<ITimingReadResolver, TimingReadResolver>();
+        services.AddScoped<RfidGatewayAccess>();
         return services;
     }
 
@@ -46,31 +47,7 @@ public static class RaceMonitoringModule
         api.MapGet("/health", () => Results.Ok(new { module = "race-monitoring", status = "ready" }))
             .WithSummary("RaceMonitoring module health");
 
-        api.MapPost("/timing-reads", async (
-            TimingReadRequest body,
-            HttpRequest http,
-            RfidGatewayOptions gateway,
-            IMediator mediator,
-            CancellationToken ct) =>
-        {
-            var provided = http.Headers.TryGetValue(RfidGatewayAuthenticator.HeaderName, out var header)
-                ? header.ToString()
-                : null;
-            if (!RfidGatewayAuthenticator.IsValid(provided, gateway.ServiceKey))
-            {
-                return Results.Unauthorized();
-            }
-
-            return Results.Ok(await mediator.Send(new IngestTimingReadCommand(body), ct));
-        })
-            .AllowAnonymous()
-            .WithSummary("Nhận TimingRead từ RFID Gateway")
-            .WithDescription(
-                "Header X-Service-Key. Body: { readId, readerId, tagScheme, tagId, observedAtUtc, timestampSource }. "
-                + "Tra reader → event/checkpoint và tag → registration trong phạm vi giải, "
-                + "rồi ghi một lượt checkpoint qua CheckpointScanRecorder. "
-                + "Cùng readId trả outcome Duplicate và không tạo dòng timeline thứ hai. "
-                + "Không ghi passage chính thức và không gọi nghiệp vụ Start/Finish.");
+        api.MapTimingReadEndpoint();
 
         var ops = api.MapGroup("")
             .RequireAuthorization(AuthPolicies.OrganizerOrRaceStaff)
