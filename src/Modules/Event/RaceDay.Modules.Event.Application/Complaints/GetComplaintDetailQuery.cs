@@ -34,6 +34,7 @@ public sealed class GetComplaintDetailQueryHandler(
             race.Distances.FirstOrDefault(x => x.Id == complaint.DistanceId)?.Name ?? "N/A",
             complaint.UserId, complaint.Title, complaint.Content, complaint.GetEvidenceLinks(),
             complaint.Status.ToString(), complaint.Status == ComplaintStatus.Pending ? "Unprocessed" : "Processed",
-            complaint.ResponseContent, complaint.CreatedAtUtc, complaint.RepliedAtUtc);
+            complaint.ResponseContent, complaint.CreatedAtUtc, complaint.RepliedAtUtc,
+            ComplaintSources.ToApi(complaint.Source), complaint.BibNumber);
     }
 }

@@ -13,6 +13,13 @@ public interface IRaceEventRepository
     Task<IReadOnlyList<RaceEvent>> ListByStatusAsync(RaceEventStatus status, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListPublicAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
+    /// <summary>Manager list: every status except Draft (or one status), newest event date first. Search = name, location, organizer name/email.</summary>
+    Task<(IReadOnlyList<RaceEvent> Items, int Total)> ListForManagerAsync(
+        RaceEventStatus? status,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
     Task AddAsync(RaceEvent raceEvent, CancellationToken cancellationToken = default);
     void Update(RaceEvent raceEvent);
     /// <summary>
@@ -71,6 +78,11 @@ public interface IEventRegistrationRepository
         Guid eventId,
         Guid distanceId,
         Guid userId,
+        CancellationToken cancellationToken = default);
+    /// <summary>Đăng ký trên giải có IdNumber (CCCD/giấy tờ) khớp, đã bỏ khoảng trắng/dấu, không phân biệt hoa thường.</summary>
+    Task<IReadOnlyList<EventRegistration>> ListByEventAndIdNumberAsync(
+        Guid eventId,
+        string normalizedIdNumber,
         CancellationToken cancellationToken = default);
     Task<EventRegistration?> GetConfirmedByEventAndUserAsync(
         Guid eventId,

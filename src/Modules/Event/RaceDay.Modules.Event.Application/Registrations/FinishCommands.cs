@@ -31,7 +31,8 @@ public sealed class FinishRegistrationCommandHandler(
     IEventRegistrationRepository registrations,
     IEventStaffMemberRepository staff,
     ICurrentUserAccessor currentUser,
-    IEventUnitOfWork unitOfWork) : IRequestHandler<FinishRegistrationCommand, FinishResultDto>
+    IEventUnitOfWork unitOfWork,
+    IEventBus? eventBus = null) : IRequestHandler<FinishRegistrationCommand, FinishResultDto>
 {
     public async Task<FinishResultDto> Handle(
         FinishRegistrationCommand request,
@@ -93,6 +94,12 @@ public sealed class FinishRegistrationCommandHandler(
 
         registrations.Update(reg);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        if (!alreadyFinished)
+        {
+            await EventAudit.PublishAsync(eventBus, EventAudit.ResultRecorded, userId, "Registration", reg.Id,
+                new { reg.EventId, reg.DistanceId, reg.BibNumber, reg.ResultSeconds, finishedAtUtc = reg.FinishedAtUtc, source = "finish-scan" },
+                cancellationToken);
+        }
 
         return new FinishResultDto(
             reg.Id,

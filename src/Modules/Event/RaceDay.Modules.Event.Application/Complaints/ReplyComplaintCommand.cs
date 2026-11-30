@@ -79,6 +79,8 @@ public sealed class ReplyComplaintCommandHandler(
             "processed", // Giao diện cần trạng thái xử lý
             complaint.ResponseContent,
             complaint.CreatedAtUtc,
-            complaint.RepliedAtUtc);
+            complaint.RepliedAtUtc,
+            ComplaintSources.ToApi(complaint.Source),
+            complaint.BibNumber);
     }
 }

@@ -40,6 +40,9 @@ public static class DependencyInjection
         services.AddScoped<StaffIncidentStore>();
         services.AddScoped<IStaffIncidentSink>(sp => sp.GetRequiredService<StaffIncidentStore>());
         services.AddScoped<IStaffIncidentQuery>(sp => sp.GetRequiredService<StaffIncidentStore>());
+        services.AddScoped<RaceDay.Modules.RaceMonitoring.Application.BroomWagon.IBroomArrivalRepository>(
+            sp => sp.GetRequiredService<StaffIncidentStore>());
+        services.AddScoped<IBroomWagonArrivalSink, RaceDay.Modules.RaceMonitoring.Application.BroomWagon.BroomWagonArrivalSink>();
         services.AddSingleton<InMemoryRaceEventLogBroker>();
         services.AddSingleton<IRaceEventLogBroker>(sp => sp.GetRequiredService<InMemoryRaceEventLogBroker>());
         services.AddSingleton<IRaceEventLogPublisher>(sp => sp.GetRequiredService<InMemoryRaceEventLogBroker>());

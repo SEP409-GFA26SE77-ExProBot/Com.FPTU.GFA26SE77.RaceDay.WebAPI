@@ -74,6 +74,23 @@ public class RaceEventWorkflowTests
     }
 
     [Fact]
+    public void Manager_suspend_requires_reason_and_blocks_registration()
+    {
+        var race = DraftWithDistance();
+        Assert.Throws<DomainException>(() => race.SuspendByManager("Vi phạm")); // Draft cannot be suspended
+
+        race.SubmitForApproval();
+        race.Approve();
+        race.OpenRegistration();
+        Assert.Throws<DomainException>(() => race.SuspendByManager("  "));
+
+        race.SuspendByManager("Vi phạm quy định nền tảng");
+        Assert.Equal(RaceEventStatus.Suspended, race.Status);
+        Assert.Throws<DomainException>(() => race.EnsureAcceptsRegistration());
+        Assert.Throws<DomainException>(() => race.SuspendByManager("Lần hai"));
+    }
+
+    [Fact]
     public void Reject_Requires_Reason_And_Blocks_Registration()
     {
         var race = DraftWithDistance();

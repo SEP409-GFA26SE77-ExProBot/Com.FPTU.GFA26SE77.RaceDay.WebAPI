@@ -9,6 +9,7 @@ public sealed class PhotoDispute : Entity
     public Guid EventId { get; private set; }
     public Guid ReporterUserId { get; private set; }
     public string Reason { get; private set; } = string.Empty;
+    public PhotoDisputeKind Kind { get; private set; } = PhotoDisputeKind.WrongTag;
     public PhotoDisputeStatus Status { get; private set; }
     public Guid? ReviewerUserId { get; private set; }
     public string? ReviewNote { get; private set; }
@@ -23,8 +24,14 @@ public sealed class PhotoDispute : Entity
         Guid photoId,
         Guid eventId,
         Guid reporterUserId,
-        string reason)
+        string reason,
+        PhotoDisputeKind kind = PhotoDisputeKind.WrongTag)
     {
+        if (!Enum.IsDefined(kind))
+        {
+            throw new DomainException("Loại khiếu nại ảnh không hợp lệ.");
+        }
+
         if (string.IsNullOrWhiteSpace(reason))
         {
             throw new DomainException("Lý do khiếu nại không được để trống.");
@@ -36,6 +43,7 @@ public sealed class PhotoDispute : Entity
             EventId = eventId,
             ReporterUserId = reporterUserId,
             Reason = reason.Trim(),
+            Kind = kind,
             Status = PhotoDisputeStatus.Open,
             CreatedAtUtc = DateTime.UtcNow
         };

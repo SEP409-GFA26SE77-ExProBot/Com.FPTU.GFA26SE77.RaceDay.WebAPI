@@ -89,19 +89,129 @@ Staff and Photographers share GPS (Positioning module) only after checking in wi
 - UI: UserWeb organizer "Quản lý nhân sự" → "QR check-in nhân sự" (`StaffCheckInQrDialog`); StaffMobile drawer Check-in toggle → `StaffCheckInScanScreen`.
 - Test data: `deploy/sql/seed_staff_checkin_outzone.sql` (re-run to move the start to now + 30 min).
 
-## Staff incidents: out-of-zone log & staff reports (added 2026-11-27)
+## Staff incidents: out-of-zone log & staff reports (added 2026-11-27, feed 2026-11-28)
 
-Organizer page "Sự cố nhân viên" (UserWeb `organizer/events/[id]/staff-incidents`) lists who left their zone and the incidents staff reported from StaffMobile (drawer → "Báo cáo"). Collect, store and display only; no handling workflow.
+Organizer page "Thông báo" (UserWeb `organizer/events/[id]/notifications`; the old `/staff-incidents` URL redirects) is a read-only notification feed: who did what, when — left the zone, came back, sent a report from StaffMobile (drawer → "Báo cáo"). View only; organizers follow up over their own chat apps. There is no handling workflow and none is planned.
 
 - Table `race_monitoring.staff_incidents` (entity `Domain/Entities/StaffMonitoring/StaffIncident.cs`), `Kind` = `OutOfZone` | `Report`. Name, role and zone labels are snapshots; no cross-schema foreign keys. Report types reuse `ContingencyIncidentType`; `StaffIncidentTypes.All` (Contracts) must match it (unit test).
 - Positioning → RaceMonitoring through `IStaffIncidentSink` / `IStaffIncidentQuery` (RaceMonitoring.Contracts, implemented by `StaffIncidentStore` in Infrastructure).
 - Out-of-zone rows are written only on zone changes, never per GPS sample: `CachedPositionTracker` reports `BecameOutside` / `BecameInside` (inside while the last known state was outside or unknown, e.g. after the 2-minute Redis entry expired). Exit → insert; return → `ExecuteUpdate` sets `ReturnedAtUtc`. Unique filtered index `IX_staff_incidents_open_exit` (EventId, UserId where open) makes a repeated exit a no-op. Only inside the alert window (1 h before start). A failed write is logged and never fails `POST /positions`.
-- Endpoints (group `/api/v1/positioning/events/{eventId}`): `POST /reports` multipart (`incidentType`, `description` ≤ 1000, `latitude`/`longitude`/`accuracyMeters` optional, `photo` ≤ 5 MB JPG/PNG/WEBP/HEIC → `IFileStorage` folder `staff-reports`); active Staff/Photographer only, from 1 h before start, no QR check-in needed. `GET /staff-incidents?kind=&search=&page=&pageSize=` for the event organizer or Admin, newest first, with `outOfZoneCount`, `reportCount`, `currentlyOutsideCount`.
-- UserWeb polls the list every 30 s while the tab is visible (no SSE).
+- Endpoints (group `/api/v1/positioning/events/{eventId}`): `POST /reports` multipart (`incidentType`, `description` ≤ 1000, `latitude`/`longitude`/`accuracyMeters` optional, `photo` ≤ 5 MB JPG/PNG/WEBP/HEIC → `IFileStorage` folder `staff-reports`); active Staff/Photographer only, from 1 h before start, no QR check-in needed. `GET /staff-incidents?group=&search=&page=&pageSize=` for the event organizer or Admin returns the feed (`StaffIncidentStore.ListActivityAsync`, one UNION ALL query): newest first, `type` = `LeftZone` | `ReturnedToZone` | `Report`, so one out-of-zone row gives two notifications (the return entry has no location; return GPS is not stored). `group` = `Zone` | `Report` | empty. Also `zoneCount`, `reportCount`, `currentlyOutsideCount`, `serverNowUtc`.
+- UserWeb polls the feed every 30 s while the tab is visible (no SSE) and marks entries newer than the organizer's last visit as "Mới" (per browser, localStorage).
 - Limit: if a staff member stops sharing GPS while outside, the row stays open ("Đang ở ngoài") until their next inside sample.
-- Tests: `PositioningTests` (exit/return logging, report validation and window, list access), `RaceMonitoring.UnitTests/Domain/StaffIncidentTests.cs`. `StaffIncidentStore` (Postgres-specific filtered index, ILike) has no automated test.
+- Tests: `PositioningTests` (exit/return logging, report validation and window, list access), `RaceMonitoring.UnitTests/Domain/StaffIncidentTests.cs`. `StaffIncidentStore` (Postgres-specific filtered index, ILike, UNION ALL feed) has no automated test in the repo; the feed was checked by hand against PostgreSQL 16 on 2026-11-28.
+
+## Ranking, chip time, CCCD check-in (added 2026-11-28)
+
+- **Ranking** (`Event.Application/Registrations/LeaderboardRanking.cs`) is the only place that orders results: public leaderboard + PDF, `leaderboards/mine`, rank returned by manual result edits. Categories = distance + gender only (Male/Female; stored `Nam`/`Nữ`/`M`/`F` match too). Equal `ResultSeconds` share the rank (1, 2, 2, 4); inside a tie: earlier finish crossing, then BIB, then Id. `GET /event/leaderboards/mine` accepts optional `eventId`, `distanceId`, `gender`; with gender the rank is the gender rank. It returns only distances whose results the organizer has published (`EventDistance.ResultsPublished`), like the public leaderboard.
+- **Chip time everywhere**: `ResultSeconds` = finish − the runner's own start. A scan at a `Start`-type checkpoint (RFID or staff) calls `IRegistrationChipStartRecorder` (Event.Contracts) from `CheckpointScanRecorder`, which keeps the earliest crossing in `StartedAtUtc` (`EventRegistration.RecordChipStart`; ignored once a result exists or for DNS/DNF/DQ). `/finish` falls back to the official start only when no start crossing exists. Simulation runners all start at sim time 0, so chip = gun there.
+- **CCCD check-in**: `POST /event/check-in` body `{ eventId, bib? | idNumber? | qrPayload? }` (priority in that order). `idNumber` ignores spaces, dots and dashes; two Confirmed registrations with the same number → 400 (use BIB/QR). admin-fe scanner and StaffMobile have a BIB/CCCD toggle; CCCD needs network (nothing stores CCCD offline).
+- **Broom wagon** = Race-staff with duty station `duty:broom` ("Xe chốt đoàn", picked in UserWeb Quản lý nhân sự). No zone, so never out-of-zone; admin-fe Race-staff map shows them with an amber "XC" marker. Checkpoint arrival + automatic DNF: see "Broom wagon sweep" below. The old `BroomWagon` / `BroomWagonCheckpointLog` / `ContingencyPlan` entities are still unused.
+
+## Roles (since 2026-11-29)
+
+- **Admin** = monitor only: user accounts (Iam), audit log, platform dashboard. No event actions.
+- **Manager** approves/rejects events, runs package catalog, suspends events, decides suspension appeals and handles runner reports (all under `/api/v1/event/manager`, policy `ManagerOnly`).
+- **Organizer** role is assigned automatically when the package is paid (`PackagePaymentCompletedEventHandler` → draft event → `RaceEventCreated` → `OrganizerRoleRequired` → IAM). Nobody approves organizers.
+
+## Suspension & appeal (added 2026-11-29)
+
+- `POST /event/manager/{eventId}/suspend` `{ reason }`: Approved / RegistrationOpen / Closed → Suspended (hidden from public lists, no new registrations; registrations, payments, results untouched) and stores a row in `event.event_suspensions` with the previous status. Audit `RaceEventSuspended`.
+- `GET /event/manager/events?status=&search=&page=` (every non-draft event): `canSuspend`, `suspendedByManager`, `appealCount`, `hasPendingAppeal`. admin-fe Manager → "Giải chạy" shows "Chi tiết" when an appeal exists.
+- Organizer: `GET /event/organizer/{eventId}/suspension` → `kind` = `manager` | `package-expired` | null, reason, `canAppeal`, appeal history; `POST /event/organizer/{eventId}/suspension/appeals` `{ message ≤ 2000, evidenceLinks? ≤ 5 }`. One pending appeal per suspension (filtered unique index `IX_event_suspension_appeals_pending`); after a decline the organizer may appeal again. UserWeb: banner in `OrganizerShell` on suspended events → `organizer/events/[id]/appeal`.
+- Manager: `GET /event/manager/{eventId}/suspension` (current + history), `POST /event/manager/suspension-appeals/{appealId}/approve` `{ note? }` (lifts: restores the previous status; refused if the package has expired) and `/decline` `{ note }`. **Approving an appeal is the only way to lift a suspension.** Audits `RaceEventSuspensionAppealed`, `RaceEventSuspensionLifted`, `RaceEventAppealDeclined`.
+- Package-expiry locks (`PackageExpiryLockHostedService`) create no suspension row, so they cannot be appealed.
+
+## Runner reports to Manager (added 2026-11-29)
+
+- Table `event.event_reports`. Only a runner with a Confirmed/Finished registration of the event can send (`POST /event/{eventId}/reports` `{ category: safety|fraud|misinformation|organization|other, title ≤ 200, content ≤ 2000, evidenceLinks? ≤ 5 }`), at most 3 open reports per runner and event. `GET /event/{eventId}/reports/mine` → `canReport` + own reports (no reporter fields).
+- Only Manager sees them: `GET /event/manager/reports?status=open|resolved|dismissed|all&eventId=&search=` and `POST /event/manager/reports/{id}/handle` `{ decision: resolved|dismissed, note }`. Organizers never see reports (unlike complaints). Audits `EventReportSubmitted`, `EventReportHandled`.
+
+## Race-staff timing reports (added 2026-11-29)
+
+- Reuse complaints: `POST /event/{eventId}/timing-reports` `{ distanceId, bibNumber?, title, content, evidenceLinks? (0–5) }`, active Race-staff of the event only. Stored in `event_complaints` with `Source = RaceStaff` (+ `BibNumber`); runner complaints keep `Source = Runner` and still need 1–5 links. Complaint DTOs carry `source` (`runner` | `race-staff`) and `bibNumber`; the organizer replies on the existing complaints page. Staff read their own through `GET /event/complaints/mine?eventId=`.
+
+## Broom wagon sweep (added 2026-11-29)
+
+- `ReportPositionCommandHandler` (Positioning): for a `duty:broom` sample with accuracy ≤ 50 m, inside the race-day window, every map course checkpoint (not `start`) within 50 m (`BroomArrivalRadiusMeters`, much tighter than the 500 m staff zone) goes to `IBroomWagonArrivalSink` (RaceMonitoring.Contracts). The receipt carries `broomCheckpoint` (label) when a new arrival was recorded.
+- `BroomWagonArrivalSink` maps the course checkpoint to the event checkpoint (`EventCutoffCheckpoint.ExternalId`), ignores samples before the distance start (distance `StartAt`, else event `StartTime`) and stores one row per (event, checkpoint) in `race_monitoring.staff_incidents` with `Kind = BroomCheckpoint` (`ZoneName` = "21K · CP2 (km 10)", unique filtered index `IX_staff_incidents_broom_checkpoint`). The organizer "Thông báo" feed shows it as type `BroomArrived` (group `Broom`).
+- The cut-off monitor tick also sends `ApplyBroomDnfCommand`: after the same grace period (120 s), runners of that distance with race status Running and no passage at that checkpoint or any later one become DNF through `IBroomDnfWriter` (Event.Contracts → `BroomDnfWriter`, writes `race_status_changes` with the broom staff as actor and reason "Xe chốt đoàn qua CP… lúc HH:mm…"). `DnfCount` + BIB list go back to the feed row. Runners not marked Running (no start read) are not touched.
+- Limits: when two distances share a checkpoint location the broom triggers both; DNF cannot be undone (domain rule), so a late scan after the sweep does not bring the runner back.
+
+## Audit additions (added 2026-11-29)
+
+- `AuditRecordIntegrationEvent` (Shared.Application.Messaging) = generic audit row (action, actor or "system", resource, JSON payload), written by AuditLog as is.
+- Event: `BibAssigned` (manual/auto/auto-approval), `BibConfigUpdated`, `ResultRecorded` (finish scan), `ResultCreated` / `ResultUpdated` / `ResultDeleted` (previous + new seconds), `ResultsPublished` / `ResultsUnpublished`.
+- Photo: `PhotoTagCorrected` (previous BIBs), `PhotoDiscarded`, `PhotoDisputeApproved`, `PhotoDisputeRejected`, `PhotoRemovedOnRequest`.
+
+## Photo removal requests (added 2026-11-29)
+
+- `photo.photo_disputes.Kind` = `WrongTag` (default, existing flow) | `Removal`. Runner: `POST /photo/photos/{id}/disputes` `{ reason, kind: "removal" }`; the photo goes to RunnerReported (hidden) like any dispute. The event's photographer approves → `PhotoAsset.RemoveAtRunnerRequest()` (Discarded, unpublished, tags cleared, file kept in storage) or rejects → photo restored. DTOs carry `kind` (`wrong-tag` | `removal`).
+
+## Kit pickup (added 2026-11-28)
+
+- Check-in = BIB/kit handed over, recorded once. Window per event: `RaceEvent.KitPickupOpensAt/ClosesAt` (Vietnam wall-clock, `timestamp without time zone`) + `KitPickupLocation`; both null = default `KitPickupPolicy`: earliest start (distance `StartAt`, else event `StartTime`) − 3 h → start. No start time = nothing enforced.
+- `POST /event/check-in` outside the window: active staff get 400 `{ error, code: "KIT_OUTSIDE_WINDOW" }` and must resend with `outsideWindowReason`; organizer/Admin are not limited (the flag is still returned). `DomainException(message, code)` → middleware adds `code` to the JSON.
+- Proxy pickup: `proxyName` + `proxyIdNumber` (both or neither) stored on the registration; responses and audit carry only the last 4 digits. Result also returns shirt type/size/colour so staff hand over the right shirt.
+- Offline replays send `capturedAtUtc` (accepted within 24 h) so the window is judged at scan time; if it still falls outside, admin-fe/StaffMobile resend with reason "Phát kit lúc mất mạng, đồng bộ sau". CCCD lookup and proxy pickup need network.
+- Audit `KitCollected` (staff, time, proxy name + last 4, outside flag, reason). Endpoints: `GET /event/{id}/kit-pickup` (organizer, Admin, active staff), `PUT /event/organizer/{id}/kit-pickup` `{ opensAt, closesAt, location }` (yyyy-MM-ddTHH:mm Vietnam time). UserWeb: card "Nhận race kit" on Cấu hình BIB. Migration `20261128084454_AddKitPickup`.
 
 ## Known pre-existing issues (as of 2026-11-23)
 
 - `Event.IntegrationTests`: 27 failures because Postgres-specific migrations run on SQLite. Not caused by the cut-off work.
 - Build warning MSB3277 (EF Core Relational 10.0.4 vs 10.0.12) from the RaceMonitoring Api project.
+
+## Open work & gaps (as of 2026-11-29)
+
+Checked against the registration document (FA26SE081, section c "Functional Requirements" and d "Non-Functional") and the 2026-11-29 session. "Not found" means no code for it in this repo; frontend notes are in admin-fe / UserWeb `CLAUDE.md`.
+
+### Missing compared with the registration document
+
+| Requirement | State |
+| --- | --- |
+| Race-staff import CSV timing data; Organizer reviews manual/CSV imports | Not found. Results come only from finish scans, RFID, simulation and one-by-one `LeaderboardCommands` (create/update/delete). |
+| Recover a lost QR after identity check (same BIB) | Not found. Check-in by BIB or CCCD lookup covers "runner has no QR" at the kit desk only. |
+| Escalate BIB replacement to the Organizer, keep the registration, audit the change | Not found (no request/approve flow; `BibAssigned` audit only covers approval). |
+| Photo-use consent at registration | Not found. Registration stores `LiabilityAccepted`; UserWeb also asks for payment terms. |
+| Photographer retries failed OCR jobs | No retry endpoint; `PhotoOcrWorker` marks jobs Failed. |
+| Runner reports a missing photo tag | Disputes need a matched (searchable) photo, so a photo without the runner's BIB cannot be reported. |
+| Manager suspends accounts | Lock/unlock/delete users are `AdminOnly` (`/api/v1/iam/admin`). Team decision so far: Admin does account CRUD; confirm who suspends accounts. |
+| Manager reviews flagged public content | Runner reports (`event_reports`) cover events only; no flagging of photos or other public content. |
+| Admin statistics for a selected month (monthly revenue, events created that month) | `AdminDashboardQuery` has no month parameter. |
+| Runner event feedback | `POST /event/disputes` (`EventDispute`) stores it; nobody reads or answers it. |
+| Late payment handling (document: decide before week 2) | Not handled, see proposals. |
+| Daily DB + photo-metadata backup, restore demo; GitHub Actions CI/CD | Nothing in `deploy/`, no `.github/workflows`. |
+| Load test (100 users, BIB search < 2 s), OCR evaluation report | Not in repo (deliverables, not code). |
+
+Out of scope by team decision: SOS/emergency coordination (the `Emergency` module is still in the solution), contingency plans, Wear OS watch app.
+
+### Proposals waiting for a decision
+
+- **Late PayOS payment** (paid after the slot hold expired; `PaymentCompletedEventHandler` returns early, money received with no record): A) if the distance still has capacity, reinstate the registration and continue approval/BIB; B) otherwise create a system-error refund for Manager approval (Finance flow exists). Always audit `LatePaymentReceived`. Set the PayOS link expiry equal to `SlotHeldUntilUtc`.
+- **Ticket QR**: unsigned JSON `{ user_id, bib, event_id, distance }` from `RegistrationEmailTemplates.BuildQrJson`; check-in requires `event_id` to match, finds by `bib`, else `user_id`; `distance` is unused. Ticket code `RD-{eventId:N}-{bib}-{userId:N}` (≤ 80 chars) is shown separately. The email QR image is rendered by api.qrserver.com (a third party sees the payload). Proposal: HMAC-signed payload like the staff check-in QR and server-side QR rendering.
+- **Broom wagon per distance**: station `duty:broom:{distanceId}` so checkpoints shared by two distances do not DNF the other distance.
+- **Suspension message**: guards on a Manager-suspended event still say "Gói tổ chức đã hết hạn"; use a suspension-specific message.
+- **Admin and cut-off API**: `OrganizerOrRaceStaff` still lets Admin call `/race-monitoring/cutoff-warnings*` although admin-fe removed the page.
+- **Who decided**: suspension/appeal/report DTOs carry times only; showing Manager names needs an Iam user lookup contract.
+
+### Known limits of the 2026-11-29 features
+
+- Broom DNF cannot be undone (domain rule); a scan uploaded after the sweep does not bring the runner back. Runners never marked Running (no start read) are not touched.
+- Any logged-in user can file a wrong-tag or removal dispute on any searchable photo (no check that their BIB is on it).
+- StaffMobile changes (kit pickup, broom toast) were not run through `flutter analyze` / `flutter test`.
+- runner_mobile has no photo removal request or event report (UserWeb only).
+- Postgres-only queries (ILIKE with escape, filtered unique indexes) in `StaffIncidentStore`, `EventReportRepository`, `EventSuspensionRepository` were checked by hand against Postgres 16; no automated test.
+
+### Next tasks (suggested order)
+
+1. Decide and build late payment handling (A + B).
+2. CSV timing import with organizer review.
+3. Lost-QR recovery and BIB replacement request → organizer approval → audit.
+4. Signed ticket QR.
+5. Photo-use consent at registration; missing-tag report for photos.
+6. OCR retry endpoint + photographer button.
+7. Admin dashboard month filter (revenue, events created).
+8. Decide account suspension owner (Admin vs Manager) and content flagging.
+9. Backup/restore script, GitHub Actions CI.
+10. runner_mobile parity (photo removal, event report), `flutter analyze/test` for StaffMobile.
+11. Load test, OCR evaluation, system/user documentation.

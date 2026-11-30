@@ -72,24 +72,8 @@ public sealed class GetDistanceLeaderboardQueryHandler(
 
         var allRegistrations = await registrations.ListByEventAsync(request.EventId, cancellationToken);
 
-        // Khởi tạo query lọc VĐV hoàn thành
-        var finishedRunnersQuery = allRegistrations
-            .Where(r => r.DistanceId == request.DistanceId
-                     && r.Status == RegistrationStatus.Finished
-                     && r.RaceStatus == RaceStatus.Finished
-                     && r.ResultSeconds.HasValue);
-
-        // Lọc thêm theo giới tính nếu có truyền lên (bỏ qua nếu truyền "All" hoặc để trống)
-        if (!string.IsNullOrWhiteSpace(request.Gender) && !request.Gender.Equals("All", StringComparison.OrdinalIgnoreCase))
-        {
-            finishedRunnersQuery = finishedRunnersQuery.Where(r =>
-                string.Equals(r.Gender, request.Gender, StringComparison.OrdinalIgnoreCase));
-        }
-
-        // Sắp xếp theo thành tích
-        var finishedRunners = finishedRunnersQuery
-            .OrderBy(r => r.ResultSeconds)
-            .ToList();
+        // Cự ly + giới tính ("All"/trống = không lọc), chip time, đồng hạng khi bằng giờ — xem LeaderboardRanking.
+        var finishedRunners = LeaderboardRanking.Rank(allRegistrations, request.DistanceId, request.Gender);
 
         // Phân trang
         int totalCount = finishedRunners.Count;
@@ -101,9 +85,8 @@ public sealed class GetDistanceLeaderboardQueryHandler(
             .ToList();
 
         var leaderboard = new List<LeaderboardItemDto>();
-        int rank = ((request.Page - 1) * request.PageSize) + 1;
 
-        foreach (var r in pagedRunners)
+        foreach (var (r, rank) in pagedRunners)
         {
             var ts = TimeSpan.FromSeconds(r.ResultSeconds!.Value);
             var totalTimeStr = $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}";
@@ -117,7 +100,7 @@ public sealed class GetDistanceLeaderboardQueryHandler(
             }
 
             leaderboard.Add(new LeaderboardItemDto(
-                Rank: rank++,
+                Rank: rank,
                 EventName: race.Name,
                 DistanceName: distance.Name,
                 Bib: r.BibNumber ?? string.Empty,

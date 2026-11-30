@@ -188,6 +188,27 @@ public sealed class PhotoAsset : AggregateRoot
         Touch();
     }
 
+    /// <summary>
+    /// Photographer chấp nhận yêu cầu gỡ ảnh của VĐV: ẩn cả ảnh (bỏ publish, xoá tag, Discarded). File gốc vẫn giữ
+    /// trong storage để đối chiếu; ảnh không còn trong tìm kiếm công khai.
+    /// </summary>
+    public void RemoveAtRunnerRequest()
+    {
+        if (Status != PhotoStatus.RunnerReported)
+        {
+            throw new DomainException("Ảnh không ở trạng thái chờ xử lý yêu cầu gỡ.");
+        }
+
+        _tags.Clear();
+        Status = PhotoStatus.Discarded;
+        DiscardReason = RemovalReason;
+        IsPublished = false;
+        PublishedAtUtc = null;
+        Touch();
+    }
+
+    public const string RemovalReason = "runner_removal_request";
+
     public bool IsSearchable =>
         IsPublished
         && Status is PhotoStatus.Matched or PhotoStatus.ManualCorrected;

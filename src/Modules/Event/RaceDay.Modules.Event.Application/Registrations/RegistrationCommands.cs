@@ -89,13 +89,7 @@ public static class RegistrationDtoMapper
         if (!string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed)
         {
             ticketCode = $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}"[..Math.Min(80, $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}".Length)];
-            qr = new
-            {
-                user_id = r.UserId,
-                bib = r.BibNumber,
-                event_id = r.EventId,
-                distance = distance?.DistanceKm ?? 0
-            };
+            qr = TicketQr.Payload(r, distance);
         }
 
         return new RegistrationDto(
@@ -465,6 +459,9 @@ public sealed class ApproveRegistrationCommandHandler(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
             cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await EventAudit.PublishAsync(eventBus, EventAudit.BibAssigned, userId, "Registration", reg.Id,
+            new { reg.EventId, reg.DistanceId, reg.BibNumber, mode = string.IsNullOrWhiteSpace(request.BibNumber) ? "auto" : "manual" },
+            cancellationToken);
 
         try
         {

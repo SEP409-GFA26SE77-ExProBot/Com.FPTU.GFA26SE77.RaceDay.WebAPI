@@ -114,19 +114,20 @@ public static class PositioningModule
         .WithDescription("incidentType: Weather | CourseHazard | Medical | Security | Logistics | Other. Ảnh ≤ 5 MB (JPG, PNG, WEBP, HEIC). "
             + "Mở từ 1 giờ trước giờ xuất phát; không cần check-in QR.");
 
-        events.MapGet("/staff-incidents", async (Guid eventId, string? kind, string? search, int? page, int? pageSize,
+        events.MapGet("/staff-incidents", async (Guid eventId, string? group, string? search, int? page, int? pageSize,
             ICurrentUserAccessor user, HttpContext context, ISender sender, CancellationToken ct) =>
         {
             if (user.UserId is not Guid userId) return Results.Forbid();
             context.Response.Headers.CacheControl = "no-store";
-            var incidents = await sender.Send(new ListStaffIncidentsQuery(eventId, userId, user.IsAdmin, kind, search,
-                page ?? 1, pageSize ?? 20), ct);
-            return incidents is null ? Results.Forbid() : Results.Ok(incidents);
+            var feed = await sender.Send(new ListStaffIncidentsQuery(eventId, userId, user.IsAdmin, group, search,
+                page ?? 1, pageSize ?? 30), ct);
+            return feed is null ? Results.Forbid() : Results.Ok(feed);
         })
-        .Produces<StaffIncidentPage>()
-        .WithSummary("BTC/Admin xem sự cố nhân viên: lượt ra ngoài vùng hoạt động và báo cáo sự cố.")
-        .WithDescription("kind: OutOfZone | Report (bỏ trống = cả hai). search: tên, vai trò, vùng, mô tả. "
-            + "Trả kèm outOfZoneCount, reportCount, currentlyOutsideCount của cả giải.");
+        .Produces<StaffActivityPage>()
+        .WithSummary("BTC/Admin xem thông báo nhân sự: ai làm gì, lúc nào (chỉ xem, không có xử lý).")
+        .WithDescription("Mới nhất trước. type: LeftZone (rời vùng) | ReturnedToZone (quay lại vùng) | Report (báo cáo sự cố). "
+            + "Một lượt ra vùng cho 2 thông báo riêng. group: Zone | Report (bỏ trống = tất cả). search: tên, vai trò, vùng, mô tả. "
+            + "Trả kèm zoneCount, reportCount, currentlyOutsideCount của cả giải và serverNowUtc.");
 
         events.MapGet("/alerts", (Guid eventId, ICurrentUserAccessor user, PositioningAccess access,
             PositionEventStream stream, IServiceScopeFactory scopes, HttpContext context, CancellationToken ct) =>
