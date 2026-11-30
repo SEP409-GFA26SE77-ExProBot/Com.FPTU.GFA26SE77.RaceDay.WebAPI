@@ -160,3 +160,58 @@ Organizer page "Thông báo" (UserWeb `organizer/events/[id]/notifications`; the
 
 - `Event.IntegrationTests`: 27 failures because Postgres-specific migrations run on SQLite. Not caused by the cut-off work.
 - Build warning MSB3277 (EF Core Relational 10.0.4 vs 10.0.12) from the RaceMonitoring Api project.
+
+## Open work & gaps (as of 2026-11-29)
+
+Checked against the registration document (FA26SE081, section c "Functional Requirements" and d "Non-Functional") and the 2026-11-29 session. "Not found" means no code for it in this repo; frontend notes are in admin-fe / UserWeb `CLAUDE.md`.
+
+### Missing compared with the registration document
+
+| Requirement | State |
+| --- | --- |
+| Race-staff import CSV timing data; Organizer reviews manual/CSV imports | Not found. Results come only from finish scans, RFID, simulation and one-by-one `LeaderboardCommands` (create/update/delete). |
+| Recover a lost QR after identity check (same BIB) | Not found. Check-in by BIB or CCCD lookup covers "runner has no QR" at the kit desk only. |
+| Escalate BIB replacement to the Organizer, keep the registration, audit the change | Not found (no request/approve flow; `BibAssigned` audit only covers approval). |
+| Photo-use consent at registration | Not found. Registration stores `LiabilityAccepted`; UserWeb also asks for payment terms. |
+| Photographer retries failed OCR jobs | No retry endpoint; `PhotoOcrWorker` marks jobs Failed. |
+| Runner reports a missing photo tag | Disputes need a matched (searchable) photo, so a photo without the runner's BIB cannot be reported. |
+| Manager suspends accounts | Lock/unlock/delete users are `AdminOnly` (`/api/v1/iam/admin`). Team decision so far: Admin does account CRUD; confirm who suspends accounts. |
+| Manager reviews flagged public content | Runner reports (`event_reports`) cover events only; no flagging of photos or other public content. |
+| Admin statistics for a selected month (monthly revenue, events created that month) | `AdminDashboardQuery` has no month parameter. |
+| Runner event feedback | `POST /event/disputes` (`EventDispute`) stores it; nobody reads or answers it. |
+| Late payment handling (document: decide before week 2) | Not handled, see proposals. |
+| Daily DB + photo-metadata backup, restore demo; GitHub Actions CI/CD | Nothing in `deploy/`, no `.github/workflows`. |
+| Load test (100 users, BIB search < 2 s), OCR evaluation report | Not in repo (deliverables, not code). |
+
+Out of scope by team decision: SOS/emergency coordination (the `Emergency` module is still in the solution), contingency plans, Wear OS watch app.
+
+### Proposals waiting for a decision
+
+- **Late PayOS payment** (paid after the slot hold expired; `PaymentCompletedEventHandler` returns early, money received with no record): A) if the distance still has capacity, reinstate the registration and continue approval/BIB; B) otherwise create a system-error refund for Manager approval (Finance flow exists). Always audit `LatePaymentReceived`. Set the PayOS link expiry equal to `SlotHeldUntilUtc`.
+- **Ticket QR**: unsigned JSON `{ user_id, bib, event_id, distance }` from `RegistrationEmailTemplates.BuildQrJson`; check-in requires `event_id` to match, finds by `bib`, else `user_id`; `distance` is unused. Ticket code `RD-{eventId:N}-{bib}-{userId:N}` (≤ 80 chars) is shown separately. The email QR image is rendered by api.qrserver.com (a third party sees the payload). Proposal: HMAC-signed payload like the staff check-in QR and server-side QR rendering.
+- **Broom wagon per distance**: station `duty:broom:{distanceId}` so checkpoints shared by two distances do not DNF the other distance.
+- **Suspension message**: guards on a Manager-suspended event still say "Gói tổ chức đã hết hạn"; use a suspension-specific message.
+- **Admin and cut-off API**: `OrganizerOrRaceStaff` still lets Admin call `/race-monitoring/cutoff-warnings*` although admin-fe removed the page.
+- **Who decided**: suspension/appeal/report DTOs carry times only; showing Manager names needs an Iam user lookup contract.
+
+### Known limits of the 2026-11-29 features
+
+- Broom DNF cannot be undone (domain rule); a scan uploaded after the sweep does not bring the runner back. Runners never marked Running (no start read) are not touched.
+- Any logged-in user can file a wrong-tag or removal dispute on any searchable photo (no check that their BIB is on it).
+- StaffMobile changes (kit pickup, broom toast) were not run through `flutter analyze` / `flutter test`.
+- runner_mobile has no photo removal request or event report (UserWeb only).
+- Postgres-only queries (ILIKE with escape, filtered unique indexes) in `StaffIncidentStore`, `EventReportRepository`, `EventSuspensionRepository` were checked by hand against Postgres 16; no automated test.
+
+### Next tasks (suggested order)
+
+1. Decide and build late payment handling (A + B).
+2. CSV timing import with organizer review.
+3. Lost-QR recovery and BIB replacement request → organizer approval → audit.
+4. Signed ticket QR.
+5. Photo-use consent at registration; missing-tag report for photos.
+6. OCR retry endpoint + photographer button.
+7. Admin dashboard month filter (revenue, events created).
+8. Decide account suspension owner (Admin vs Manager) and content flagging.
+9. Backup/restore script, GitHub Actions CI.
+10. runner_mobile parity (photo removal, event report), `flutter analyze/test` for StaffMobile.
+11. Load test, OCR evaluation, system/user documentation.
