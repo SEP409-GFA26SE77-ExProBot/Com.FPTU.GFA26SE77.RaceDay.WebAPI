@@ -172,6 +172,10 @@ public class DashboardTests
         Assert.Equal(4, scope.Count);
         Assert.Contains(cancelled.Id, scope);
         Assert.DoesNotContain(foreignReg.Id, scope);
+        var details = await new OrganizerRegistrationScopeQuery(db).ReadDetailsAsync(owner, [cancelled.Id, foreignReg.Id], default);
+        Assert.Equal(cancelled.Id, Assert.Single(details).RegistrationId);
+        Assert.Equal(cancelled.FullName, details[0].RegistrantName);
+        Assert.Equal(race.Name, details[0].EventName);
     }
 
     [Fact]
