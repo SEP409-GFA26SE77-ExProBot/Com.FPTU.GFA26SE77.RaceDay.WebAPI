@@ -601,6 +601,62 @@ namespace RaceDay.Modules.RaceMonitoring.Infrastructure.Persistence.Migrations
                     b.ToTable("race_event_logs", "race_monitoring");
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.RaceMonitoring.Domain.RfidReader", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CheckpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DistanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("PairedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("PairingCodeHash")
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("ReaderId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<byte[]>("ServiceKeyHash")
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId");
+
+                    b.HasIndex("PairingCodeHash")
+                        .IsUnique()
+                        .HasDatabaseName("IX_rfid_readers_PairingCodeHash")
+                        .HasFilter("\"PairingCodeHash\" IS NOT NULL");
+
+                    b.HasIndex("ReaderId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_rfid_readers_ReaderId");
+
+                    b.ToTable("rfid_readers", "race_monitoring");
+                });
+
             modelBuilder.Entity("RaceDay.Modules.RaceMonitoring.Domain.RfidTagAssignment", b =>
                 {
                     b.Property<Guid>("Id")

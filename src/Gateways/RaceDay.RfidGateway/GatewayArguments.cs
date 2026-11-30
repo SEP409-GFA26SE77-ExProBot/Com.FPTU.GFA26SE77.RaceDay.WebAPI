@@ -8,7 +8,9 @@ public sealed record GatewayArguments(
     Guid? ReadId,
     int Repeat,
     int? Polls,
-    bool Help)
+    bool Help,
+    string? ConfigPath,
+    bool Setup)
 {
     public const string Ypd202 = "ypd202";
     public const string Test = "test";
@@ -21,6 +23,8 @@ public sealed record GatewayArguments(
         var repeat = 1;
         int? polls = null;
         var help = false;
+        string? configPath = null;
+        var setup = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -30,6 +34,18 @@ public sealed record GatewayArguments(
                 case "--help":
                 case "-h":
                     help = true;
+                    break;
+                case "--config":
+                    var configValue = Next(args, ref i, arg);
+                    if (string.IsNullOrWhiteSpace(configValue) || configValue.StartsWith('-'))
+                    {
+                        throw new ArgumentException("Thiếu đường dẫn cho --config.");
+                    }
+
+                    configPath = configValue;
+                    break;
+                case "--setup":
+                    setup = true;
                     break;
                 case "--source":
                     source = Next(args, ref i, arg).Trim().ToLowerInvariant();
@@ -61,7 +77,7 @@ public sealed record GatewayArguments(
             throw new ArgumentException("--source chỉ nhận ypd202 hoặc test.");
         }
 
-        if (source == Test && tags.Count == 0 && !help)
+        if (source == Test && tags.Count == 0 && !help && !setup)
         {
             throw new ArgumentException("Nguồn test cần ít nhất một --tag.");
         }
@@ -71,7 +87,7 @@ public sealed record GatewayArguments(
             throw new ArgumentException("--read-id chỉ dùng với đúng một --tag.");
         }
 
-        return new GatewayArguments(source, tags, readId, repeat, polls, help);
+        return new GatewayArguments(source, tags, readId, repeat, polls, help, configPath, setup);
     }
 
     public IReadOnlyList<TimingRead> BuildTestReads(string readerId, DateTime? observedAtUtc = null)
@@ -111,13 +127,20 @@ public sealed record GatewayArguments(
         """
         RaceDay RFID Gateway
 
-          --source ypd202 [--polls N]
+          --source ypd202 [--polls N] [--config FILE]
           --source test --tag EPC [--read-id GUID] [--repeat N]
+          --config FILE
+          --setup [--config FILE]
+          --help
 
         Mặc định đọc YPD-202 cho đến khi Ctrl+C.
         Nguồn test gửi TimingRead qua vòng lặp Phase 1, cửa sổ lọc bằng 0.
         Nguồn ypd202 kéo yêu cầu gán thẻ; khi không có yêu cầu thì gửi TimingRead như Phase 1.
         Sau khi xác nhận gán, đầu đọc chờ lệnh bắt đầu quét checkpoint.
+
+        --config nạp một file JSON sau appsettings.json. Đường dẫn tương đối tìm cạnh EXE, rồi tới thư mục hiện tại.
+        --setup mở wizard trên console cho file đã chọn và không chạy inventory.
+        ServiceKey không được in ra màn hình. Enter trong wizard giữ giá trị hiện tại.
         """;
 
     private static string NormalizeEpc(string tag)

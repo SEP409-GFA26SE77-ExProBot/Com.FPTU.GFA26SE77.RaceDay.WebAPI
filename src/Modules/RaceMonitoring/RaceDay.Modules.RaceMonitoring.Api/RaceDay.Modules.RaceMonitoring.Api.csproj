@@ -8,6 +8,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RaceDay.Modules.RaceMonitoring.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\RaceDay.Modules.RaceMonitoring.Application\RaceDay.Modules.RaceMonitoring.Application.csproj" />
     <ProjectReference Include="..\RaceDay.Modules.RaceMonitoring.Infrastructure\RaceDay.Modules.RaceMonitoring.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\Shared\RaceDay.Shared.Web\RaceDay.Shared.Web.csproj" />

@@ -16,6 +16,11 @@ public static class RfidGatewayAuthenticator
 
         var expectedBytes = Encoding.UTF8.GetBytes(expected);
         var providedBytes = Encoding.UTF8.GetBytes(provided);
+        if (expectedBytes.Length != providedBytes.Length)
+        {
+            return false;
+        }
+
         return CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
     }
 }

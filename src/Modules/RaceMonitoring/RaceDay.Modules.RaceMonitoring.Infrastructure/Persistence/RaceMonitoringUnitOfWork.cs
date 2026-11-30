@@ -50,6 +50,11 @@ public sealed class RaceMonitoringUnitOfWork(RaceMonitoringDbContext dbContext) 
             DetachAdded<RfidTagAssignment>();
             throw new RfidConflictException("EPC hoặc đăng ký đã được gán trong giải này.");
         }
+        catch (DbUpdateException ex) when (IsDuplicateRfidReader(ex))
+        {
+            DetachAdded<RfidReader>();
+            throw new DomainException("Không cấp được mã ghép. Hãy thử lại.");
+        }
     }
 
     private void DetachAddedEmergencyResponses()
@@ -109,6 +114,12 @@ public sealed class RaceMonitoringUnitOfWork(RaceMonitoringDbContext dbContext) 
 
     private static bool IsDuplicateSourceSos(DbUpdateException ex) =>
         Contains(ex, "IX_emergency_responses_SourceSosAlertId");
+
+    private static bool IsDuplicateRfidReader(DbUpdateException ex) =>
+        IsUniqueViolation(ex, RfidReaderConfiguration.ReaderIdIndex)
+        || IsUniqueViolation(ex, RfidReaderConfiguration.PairingCodeHashIndex)
+        || Contains(ex, RfidReaderConfiguration.ReaderIdIndex)
+        || Contains(ex, RfidReaderConfiguration.PairingCodeHashIndex);
 
     private static bool IsDuplicateRfidAssignment(DbUpdateException ex) =>
         IsUniqueViolation(ex, RfidTagAssignmentConfiguration.TagIndex)

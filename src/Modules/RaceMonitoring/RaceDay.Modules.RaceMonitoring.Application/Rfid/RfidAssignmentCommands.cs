@@ -19,7 +19,13 @@ public sealed record RfidAssignmentDto(
     DateTime AssignedAtUtc,
     bool Created);
 
-public sealed record RfidReaderDto(string ReaderId, Guid EventId, Guid CheckpointId, string Mode);
+public sealed record RfidReaderDto(
+    string ReaderId,
+    Guid EventId,
+    Guid CheckpointId,
+    string Mode,
+    Guid? DistanceId,
+    string Status);
 
 public sealed record CreateRfidReadRequestCommand(Guid EventId, Guid RegistrationId, string? ReaderId)
     : IRequest<RfidReadRequestDto>;
@@ -39,7 +45,8 @@ public sealed class CreateRfidReadRequestCommandHandler(
     RfidGatewayOptions options,
     IEventOrganizerAccessQuery access,
     IEventRegistrationRaceQuery registrations,
-    ICurrentUserAccessor currentUser)
+    ICurrentUserAccessor currentUser,
+    IRfidReaderRepository? readers = null)
     : IRequestHandler<CreateRfidReadRequestCommand, RfidReadRequestDto>
 {
     public async Task<RfidReadRequestDto> Handle(
@@ -50,7 +57,8 @@ public sealed class CreateRfidReadRequestCommandHandler(
             request.EventId, access, currentUser, cancellationToken);
         var registration = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken);
         RfidRegistrationRules.EnsureAssignable(registration, request.EventId);
-        RfidReaderCatalog.Require(options, request.ReaderId!, request.EventId);
+        await RfidReaderCatalog.RequireAsync(
+            options, readers, request.ReaderId!, request.EventId, cancellationToken);
         return board.Create(request.EventId, request.RegistrationId, request.ReaderId!, userId);
     }
 }
@@ -163,7 +171,8 @@ public sealed class ConfirmRfidAssignmentCommandHandler(
     IRaceMonitoringUnitOfWork unitOfWork,
     IEventOrganizerAccessQuery access,
     IEventRegistrationRaceQuery registrations,
-    ICurrentUserAccessor currentUser) : IRequestHandler<ConfirmRfidAssignmentCommand, RfidAssignmentDto>
+    ICurrentUserAccessor currentUser,
+    IRfidReaderRepository? readers = null) : IRequestHandler<ConfirmRfidAssignmentCommand, RfidAssignmentDto>
 {
     public async Task<RfidAssignmentDto> Handle(
         ConfirmRfidAssignmentCommand request,
@@ -176,7 +185,8 @@ public sealed class ConfirmRfidAssignmentCommandHandler(
         board.EnsureConfirmable(request.RequestId, normalized);
         var registration = await registrations.GetByIdAsync(snapshot.RegistrationId, cancellationToken);
         RfidRegistrationRules.EnsureAssignable(registration, snapshot.EventId);
-        RfidReaderCatalog.Require(options, snapshot.ReaderId, snapshot.EventId);
+        await RfidReaderCatalog.RequireAsync(
+            options, readers, snapshot.ReaderId, snapshot.EventId, cancellationToken);
 
         var byTag = await assignments.FindByTagAsync(
             snapshot.EventId, RfidTagAssignment.EpcScheme, normalized, cancellationToken);
@@ -294,20 +304,37 @@ public sealed class ListRfidReadersQueryHandler(
     RfidReadRequestBoard board,
     RfidGatewayOptions options,
     IEventOrganizerAccessQuery access,
-    ICurrentUserAccessor currentUser) : IRequestHandler<ListRfidReadersQuery, IReadOnlyList<RfidReaderDto>>
+    ICurrentUserAccessor currentUser,
+    IRfidReaderRepository? readers = null) : IRequestHandler<ListRfidReadersQuery, IReadOnlyList<RfidReaderDto>>
 {
     public async Task<IReadOnlyList<RfidReaderDto>> Handle(
         ListRfidReadersQuery request,
         CancellationToken cancellationToken)
     {
         await RfidOrganizerAccess.RequireOwnerAsync(request.EventId, access, currentUser, cancellationToken);
-        return RfidReaderCatalog.ForEvent(options, request.EventId)
+        var registry = readers is null
+            ? []
+            : await readers.ListByEventAsync(request.EventId, cancellationToken);
+        var taken = readers is null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : (await readers.ListReaderIdsAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var registered = registry.Select(row => new RfidReaderDto(
+            row.ReaderId,
+            row.EventId,
+            row.CheckpointId,
+            board.ModeOf(row.ReaderId),
+            row.DistanceId,
+            RfidReaderCatalog.StatusName(row.Status)));
+        var configured = RfidReaderCatalog.ForEvent(options, request.EventId)
+            .Where(reader => !taken.Contains(reader.ReaderId.Trim()))
             .Select(reader => new RfidReaderDto(
                 reader.ReaderId.Trim(),
                 reader.EventId,
                 reader.CheckpointId,
-                board.ModeOf(reader.ReaderId)))
-            .ToArray();
+                board.ModeOf(reader.ReaderId),
+                null,
+                "configured"));
+        return registered.Concat(configured).ToArray();
     }
 }
 
@@ -325,13 +352,15 @@ public sealed class StartRfidCheckpointScanCommandHandler(
     RfidReadRequestBoard board,
     RfidGatewayOptions options,
     IEventOrganizerAccessQuery access,
-    ICurrentUserAccessor currentUser) : IRequestHandler<StartRfidCheckpointScanCommand, RfidReaderModeDto>
+    ICurrentUserAccessor currentUser,
+    IRfidReaderRepository? readers = null) : IRequestHandler<StartRfidCheckpointScanCommand, RfidReaderModeDto>
 {
     public async Task<RfidReaderModeDto> Handle(
         StartRfidCheckpointScanCommand request,
         CancellationToken cancellationToken)
     {
-        var reader = RfidReaderCatalog.RequireSingle(options, request.ReaderId!);
+        var reader = await RfidReaderCatalog.RequireSingleAsync(
+            options, readers, request.ReaderId!, cancellationToken);
         await RfidOrganizerAccess.RequireOwnerAsync(reader.EventId, access, currentUser, cancellationToken);
         board.StartCheckpointScan(reader.ReaderId);
         return new RfidReaderModeDto(reader.ReaderId.Trim(), reader.EventId, board.ModeOf(reader.ReaderId));
@@ -420,6 +449,85 @@ internal static class RfidReaderCatalog
 
         return matches[0];
     }
+
+    public static async Task<RfidReaderBinding> RequireAsync(
+        RfidGatewayOptions options,
+        IRfidReaderRepository? readers,
+        string readerId,
+        Guid eventId,
+        CancellationToken cancellationToken)
+    {
+        var row = await FindRegistryAsync(readers, readerId, cancellationToken);
+        if (row is not null)
+        {
+            EnsurePaired(row, eventId);
+            return ToBinding(row);
+        }
+
+        return Require(options, readerId, eventId);
+    }
+
+    public static async Task<RfidReaderBinding> RequireSingleAsync(
+        RfidGatewayOptions options,
+        IRfidReaderRepository? readers,
+        string readerId,
+        CancellationToken cancellationToken)
+    {
+        var row = await FindRegistryAsync(readers, readerId, cancellationToken);
+        if (row is not null)
+        {
+            EnsurePaired(row, expectedEventId: null);
+            return ToBinding(row);
+        }
+
+        return RequireSingle(options, readerId);
+    }
+
+    public static string StatusName(RfidReaderStatus status) => status switch
+    {
+        RfidReaderStatus.Pending => "pending",
+        RfidReaderStatus.Paired => "paired",
+        RfidReaderStatus.Revoked => "revoked",
+        _ => "pending"
+    };
+
+    private static async Task<RfidReader?> FindRegistryAsync(
+        IRfidReaderRepository? readers,
+        string readerId,
+        CancellationToken cancellationToken)
+    {
+        if (readers is null || string.IsNullOrWhiteSpace(readerId))
+        {
+            return null;
+        }
+
+        return await readers.FindByReaderIdAsync(readerId.Trim(), cancellationToken);
+    }
+
+    private static void EnsurePaired(RfidReader row, Guid? expectedEventId)
+    {
+        if (row.Status == RfidReaderStatus.Revoked)
+        {
+            throw new DomainException("Đầu đọc đã bị thu hồi.");
+        }
+
+        if (row.Status != RfidReaderStatus.Paired)
+        {
+            throw new DomainException("Đầu đọc chưa được ghép.");
+        }
+
+        if (expectedEventId is Guid eventId && row.EventId != eventId)
+        {
+            throw new DomainException("Đầu đọc chưa được gán cho giải này.");
+        }
+    }
+
+    private static RfidReaderBinding ToBinding(RfidReader row) => new()
+    {
+        ReaderId = row.ReaderId,
+        EventId = row.EventId,
+        CheckpointId = row.CheckpointId
+    };
 
     public static IReadOnlyList<RfidReaderBinding> ForEvent(RfidGatewayOptions options, Guid eventId) =>
         options.Readers
