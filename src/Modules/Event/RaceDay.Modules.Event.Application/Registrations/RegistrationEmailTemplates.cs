@@ -248,13 +248,7 @@ internal static class RegistrationEmailTemplates
 
     public static string BuildQrJson(EventRegistration reg, EventDistance? distance)
     {
-        return JsonSerializer.Serialize(new
-        {
-            user_id = reg.UserId,
-            bib = reg.BibNumber,
-            event_id = reg.EventId,
-            distance = distance?.DistanceKm ?? 0
-        });
+        return JsonSerializer.Serialize(TicketQr.Payload(reg, distance));
     }
 
     public static string BuildTicketCode(EventRegistration reg)
