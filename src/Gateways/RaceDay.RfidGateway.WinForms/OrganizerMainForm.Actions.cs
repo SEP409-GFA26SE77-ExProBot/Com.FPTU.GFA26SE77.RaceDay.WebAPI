@@ -335,7 +335,13 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        GatewayPairingWorkflow.PrepareDraft(draft, BaseUrl(), host, port);
+        GatewayPairingWorkflow.PrepareDraft(
+            draft,
+            GatewayConfigEditor.ResolveEndpointSaveBaseUrl(
+                GatewayConfigLoader.ReadString(draft, "Api", "BaseUrl"),
+                BaseUrl()),
+            host,
+            port);
         var failure = GatewayConfigStore.TrySave(path, draft);
         if (failure is not null)
         {
@@ -1017,6 +1023,7 @@ public sealed partial class OrganizerMainForm
         catch (InvalidOperationException ex)
         {
             _draft = null;
+            ApplyGatewayUrlLabel();
             ShowStatus(ex.Message, false);
             return;
         }
@@ -1028,22 +1035,39 @@ public sealed partial class OrganizerMainForm
     {
         if (_draft is null)
         {
+            ApplyGatewayUrlLabel();
             return;
         }
 
         _host.Text = GatewayConfigLoader.ReadString(_draft, "Reader", "Host") ?? "";
         _port.Text = (GatewayConfigLoader.ReadOptionalInt(_draft, "Reader", "Port") ?? GatewayConfigRules.DefaultPort).ToString();
-        var url = GatewayConfigLoader.ReadString(_draft, "Api", "BaseUrl");
-        if (GatewayConfigRules.IsValidBaseUrl(url) && string.IsNullOrWhiteSpace(_token))
-        {
-            _baseUrl.Text = url!;
-        }
-
         ApplyKeyLabel();
     }
 
-    private void ApplyKeyLabel() =>
+    private void ApplyKeyLabel()
+    {
         _keyState.Text = "ServiceKey: " + GatewayConfigRules.MaskServiceKey(ServiceKey());
+        ApplyGatewayUrlLabel();
+    }
+
+    private void ApplyGatewayUrlLabel()
+    {
+        var path = SelectedPath();
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            _gatewayUrl.Text = GatewayConfigEditor.DescribeMissingFileUrl();
+            return;
+        }
+
+        if (_draft is null)
+        {
+            _gatewayUrl.Text = GatewayConfigEditor.DescribeUnreadableUrl();
+            return;
+        }
+
+        _gatewayUrl.Text = GatewayConfigEditor.DescribeNextRunUrl(
+            GatewayConfigLoader.ReadString(_draft, "Api", "BaseUrl"));
+    }
 
     private void BindReaders()
     {
@@ -1185,6 +1209,7 @@ public sealed partial class OrganizerMainForm
         _profiles.Enabled = !_gatewayRunning;
         _browse.Enabled = !_gatewayRunning && !busy;
         _createProfile.Enabled = !_gatewayRunning && !busy;
+        _editProfile.Enabled = !_gatewayRunning && !busy;
         _probeReader.Enabled = discovery;
         _findReader.Enabled = discovery && _modeAp.Checked;
         _refreshAdapters.Enabled = !_gatewayRunning && _modeAp.Checked;

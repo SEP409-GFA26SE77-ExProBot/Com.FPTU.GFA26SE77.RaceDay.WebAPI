@@ -33,6 +33,59 @@ public sealed partial class OrganizerMainForm
         ShowStatus("Đã tạo cấu hình. Chưa ghép. Hãy nhập hoặc tìm IP, rồi bấm Lưu IP/cổng và ghép đầu đọc.", true);
     }
 
+    private void EditProfile()
+    {
+        if (_gatewayRunning)
+        {
+            ShowStatus("Gateway đang chạy. Dừng Gateway trước khi sửa cấu hình.", false);
+            return;
+        }
+
+        var path = RequireProfilePath();
+        if (path is null)
+        {
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            ShowStatus("File cấu hình chưa có. Hãy tạo cấu hình trước khi sửa.", false);
+            return;
+        }
+
+        GatewayConfigEditSession session;
+        try
+        {
+            session = GatewayConfigEditor.Open(path);
+        }
+        catch (InvalidOperationException ex)
+        {
+            ShowStatus(ex.Message, false);
+            return;
+        }
+
+        var input = ConfigEditDialog.Ask(this, session);
+        var result = GatewayConfigEditor.TryApplyFromEntry(
+            session,
+            input?.BaseUrl,
+            input?.Host,
+            input?.PortText,
+            cancelled: input is null,
+            urlChangeAccepted: input?.UrlChangeAccepted ?? false);
+        if (!result.Saved)
+        {
+            ShowStatus(result.Message, false);
+            return;
+        }
+
+        _probeOk = null;
+        _probedReaderId = null;
+        _readerLink.Text = "Đầu đọc: Chưa kiểm tra";
+        LoadDraftIntoFields();
+        BindReaders();
+        ShowStatus(result.Message, true);
+    }
+
     private async Task FindReaderAsync()
     {
         if (!ReaderDiscoveryGate.OffersSearch(_modeAp.Checked))

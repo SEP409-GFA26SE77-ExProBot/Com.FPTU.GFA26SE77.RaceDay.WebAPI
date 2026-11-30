@@ -17,7 +17,7 @@ public sealed partial class OrganizerMainForm
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        grid.Controls.Add(Mk("URL WebAPI"), 0, 0);
+        grid.Controls.Add(Mk("URL đăng nhập"), 0, 0);
         grid.Controls.Add(_baseUrl, 1, 0);
         grid.SetColumnSpan(_baseUrl, 3);
         grid.Controls.Add(_probeApi, 4, 0);
@@ -49,9 +49,10 @@ public sealed partial class OrganizerMainForm
         AddRow(form, 1, "Cự ly", _distances);
         AddRow(form, 2, "Checkpoint", _checkpoints);
         AddRow(form, 3, "File cấu hình", _profiles);
-        var fileButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        var fileButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = true };
         fileButtons.Controls.Add(_browse);
         fileButtons.Controls.Add(_createProfile);
+        fileButtons.Controls.Add(_editProfile);
         form.Controls.Add(fileButtons, 3, 3);
         form.Controls.Add(Mk("Mạng"), 0, 4);
         var mode = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
@@ -87,6 +88,8 @@ public sealed partial class OrganizerMainForm
         links.Controls.Add(_keyState);
         form.Controls.Add(links, 0, 10);
         form.SetColumnSpan(links, 4);
+        form.Controls.Add(_gatewayUrl, 0, 11);
+        form.SetColumnSpan(_gatewayUrl, 4);
         split.Panel1.Controls.Add(form);
         split.Panel2.Controls.Add(_readers);
         page.Controls.Add(split);

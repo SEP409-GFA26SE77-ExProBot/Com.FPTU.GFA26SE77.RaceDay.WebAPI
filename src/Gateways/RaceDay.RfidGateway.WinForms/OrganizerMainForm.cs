@@ -68,6 +68,13 @@ public sealed partial class OrganizerMainForm : Form
     private readonly Button _revoke = new() { Text = "Thu hồi", AutoSize = true };
     private readonly Button _browse = new() { Text = "Chọn file…", AutoSize = true };
     private readonly Button _createProfile = new() { Text = "Tạo cấu hình", AutoSize = true };
+    private readonly Button _editProfile = new() { Text = "Chỉnh sửa cấu hình…", AutoSize = true };
+    private readonly Label _gatewayUrl = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(980, 0),
+        Text = "URL Gateway (lần chạy sau): (chưa có file)"
+    };
     private readonly Button _findReader = new() { Text = "Tìm đầu đọc", AutoSize = true };
     private readonly Button _refreshAdapters = new() { Text = "Làm mới", AutoSize = true };
     private readonly RadioButton _modeAp = new() { Text = "AP — đầu đọc phát Wi-Fi", AutoSize = true, Checked = true };
@@ -182,6 +189,7 @@ public sealed partial class OrganizerMainForm : Form
         _revoke.Click += async (_, _) => await RunAction(RevokeAsync);
         _browse.Click += (_, _) => BrowseProfile();
         _createProfile.Click += (_, _) => CreateProfile();
+        _editProfile.Click += (_, _) => EditProfile();
         _findReader.Click += async (_, _) =>
         {
             if (!ReaderDiscoveryGate.OffersSearch(_modeAp.Checked))
