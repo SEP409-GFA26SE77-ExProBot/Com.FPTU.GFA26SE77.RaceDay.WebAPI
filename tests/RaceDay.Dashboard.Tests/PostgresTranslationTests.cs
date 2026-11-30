@@ -16,6 +16,20 @@ namespace RaceDay.Dashboard.Tests;
 public class PostgresTranslationTests
 {
     [Fact]
+    public async Task TransactionHistory_TranslatesUnionAndPaginationWithNpgsql()
+    {
+        var capture = new CaptureCommands();
+        await using var payment = new PaymentDbContext(new DbContextOptionsBuilder<PaymentDbContext>()
+            .UseNpgsql("Host=localhost;Database=translation_only;Username=unused;Password=unused")
+            .AddInterceptors(new SuppressConnection(), capture).Options);
+        await new PaymentHistoryQuery(payment).ReadAsync([Guid.NewGuid()], DateTime.UtcNow.AddDays(-1), DateTime.UtcNow, 2, 10, default);
+        Assert.Equal(2, capture.Commands.Count);
+        Assert.All(capture.Commands, sql => Assert.Contains("UNION ALL", sql));
+        Assert.Contains("LIMIT", capture.Commands[1]);
+        Assert.Contains("OFFSET", capture.Commands[1]);
+    }
+
+    [Fact]
     public async Task DailyAggregates_TranslateWithNpgsql_IncludingVietnamDateBuckets()
     {
         var capture = new CaptureCommands();
@@ -52,6 +66,11 @@ public class PostgresTranslationTests
         {
             Commands.Add(command.CommandText);
             var table = new DataTable();
+            if (command.CommandText.StartsWith("SELECT count(*)", StringComparison.OrdinalIgnoreCase))
+            {
+                table.Columns.Add("count", typeof(int));
+                table.Rows.Add(0);
+            }
             if (command.CommandText.StartsWith("SELECT EXISTS", StringComparison.Ordinal))
             {
                 table.Columns.Add("exists", typeof(bool));

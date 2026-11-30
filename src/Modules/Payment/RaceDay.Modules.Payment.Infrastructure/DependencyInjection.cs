@@ -20,6 +20,8 @@ public static class DependencyInjection
 
         services.AddScoped<RaceDay.Modules.Payment.Contracts.Payments.IPaymentRevenueQuery,
             RaceDay.Modules.Payment.Infrastructure.Finance.PaymentRevenueQuery>();
+        services.AddScoped<RaceDay.Modules.Payment.Contracts.Payments.IPaymentHistoryQuery,
+            RaceDay.Modules.Payment.Infrastructure.Finance.PaymentHistoryQuery>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
         services.AddScoped<IPaymentUnitOfWork, PaymentUnitOfWork>();
         services.AddScoped<RaceDay.Modules.Payment.Contracts.Payments.IPaymentFinancePort,
