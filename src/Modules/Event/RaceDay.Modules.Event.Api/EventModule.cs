@@ -35,6 +35,8 @@ public static class EventModule
         // MediatR đăng ký tập trung ở Host (Program.cs)
         services.AddValidatorsFromAssembly(typeof(CreateRaceEventCommand).Assembly);
         services.AddEventInfrastructure(configuration);
+        var ticketQrSecret = configuration["Event:TicketQrSecret"];
+        TicketQr.Configure(string.IsNullOrWhiteSpace(ticketQrSecret) ? configuration["Jwt:SigningKey"] : ticketQrSecret);
         return services;
     }
 
