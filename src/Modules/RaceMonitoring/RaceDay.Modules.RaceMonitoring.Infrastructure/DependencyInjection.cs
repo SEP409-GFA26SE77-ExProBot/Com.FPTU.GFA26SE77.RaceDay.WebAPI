@@ -31,6 +31,7 @@ public static class DependencyInjection
         services.AddScoped<ICheckpointScanRepository, CheckpointScanRepository>();
         services.AddScoped<IRaceEventLogRepository, RaceEventLogRepository>();
         services.AddScoped<IRfidTagAssignmentRepository, RfidTagAssignmentRepository>();
+        services.AddScoped<IRfidReaderRepository, RfidReaderRepository>();
         services.AddScoped<ICheckpointScanRecorder, CheckpointScanRecorder>();
         services.AddScoped<RaceEventLogChipStarts>();
         services.AddSingleton<SimulationRunAnchorCache>();
@@ -42,6 +43,9 @@ public static class DependencyInjection
         services.AddScoped<RaceDay.Modules.RaceMonitoring.Application.BroomWagon.IBroomArrivalRepository>(
             sp => sp.GetRequiredService<StaffIncidentStore>());
         services.AddScoped<IBroomWagonArrivalSink, RaceDay.Modules.RaceMonitoring.Application.BroomWagon.BroomWagonArrivalSink>();
+        services.AddScoped<OpsNotificationStore>();
+        services.AddScoped<RaceDay.Modules.RaceMonitoring.Contracts.Notifications.IOpsNotificationSink>(sp => sp.GetRequiredService<OpsNotificationStore>());
+        services.AddScoped<RaceDay.Modules.RaceMonitoring.Application.Notifications.IOpsNotificationRepository>(sp => sp.GetRequiredService<OpsNotificationStore>());
         services.AddSingleton<InMemoryRaceEventLogBroker>();
         services.AddSingleton<IRaceEventLogBroker>(sp => sp.GetRequiredService<InMemoryRaceEventLogBroker>());
         services.AddSingleton<IRaceEventLogPublisher>(sp => sp.GetRequiredService<InMemoryRaceEventLogBroker>());

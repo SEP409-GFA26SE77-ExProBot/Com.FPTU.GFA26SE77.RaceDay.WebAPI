@@ -19,7 +19,8 @@ public static class Ypd202ReaderControlLoop
         TimeSpan pollInterval,
         int? maxPolls,
         CancellationToken cancellationToken,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Action<bool>? readerConnected = null)
     {
         var write = log ?? Console.WriteLine;
         var lastSent = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -77,6 +78,7 @@ public static class Ypd202ReaderControlLoop
                 session = outcome.Session;
                 if (!outcome.Success)
                 {
+                    readerConnected?.Invoke(false);
                     if (maxPolls is not null)
                     {
                         throw outcome.Error ?? new IOException("Không đọc được đầu đọc YPD-202.");
@@ -88,6 +90,7 @@ public static class Ypd202ReaderControlLoop
                     continue;
                 }
 
+                readerConnected?.Invoke(true);
                 polls++;
                 var observations = Unique(outcome.Result!);
                 if (command == "assign")
@@ -186,6 +189,7 @@ public static class Ypd202ReaderControlLoop
         finally
         {
             session?.Dispose();
+            readerConnected?.Invoke(false);
         }
 
         return new ReaderControlRunResult(sent, suppressed, assignments, held);
@@ -240,6 +244,7 @@ public static class Ypd202ReaderControlLoop
         Func<CancellationToken, Task<IYpd202Session>> connect,
         CancellationToken cancellationToken)
     {
+        var createdHere = session is null;
         try
         {
             session ??= await connect(cancellationToken);
@@ -248,6 +253,11 @@ public static class Ypd202ReaderControlLoop
         }
         catch (OperationCanceledException)
         {
+            if (createdHere)
+            {
+                session?.Dispose();
+            }
+
             throw;
         }
         catch (Exception ex)

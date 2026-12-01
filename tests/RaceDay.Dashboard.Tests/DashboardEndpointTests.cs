@@ -21,7 +21,7 @@ namespace RaceDay.Dashboard.Tests;
 public class DashboardEndpointTests
 {
     [Fact]
-    public async Task AllFiveRoutes_BindParameters_AndRequireExpectedPolicies()
+    public async Task DashboardRoutes_BindParameters_AndRequireExpectedPolicies()
     {
         var mediator = Substitute.For<IMediator>();
         var builder = WebApplication.CreateBuilder();
@@ -41,7 +41,8 @@ public class DashboardEndpointTests
             "/api/v1/event/organizer/dashboard",
             "/api/v1/event/organizer/{eventId:guid}/dashboard",
             "/api/v1/event/organizer/{eventId:guid}/dashboard/registrations-trend",
-            "/api/v1/finance/organizer/revenue-trend"
+            "/api/v1/finance/organizer/revenue-trend",
+            "/api/v1/finance/organizer/transactions"
         };
         var eventId = Guid.NewGuid();
         var from = new DateOnly(2026, 11, 1);
@@ -56,7 +57,7 @@ public class DashboardEndpointTests
             var context = new DefaultHttpContext { RequestServices = app.Services };
             context.Request.Method = "GET";
             context.Request.RouteValues["eventId"] = eventId.ToString();
-            context.Request.QueryString = new QueryString($"?eventId={eventId}&from=2026-11-01&to=2026-11-15");
+            context.Request.QueryString = new QueryString($"?eventId={eventId}&from=2026-11-01&to=2026-11-15&page=2&pageSize=20");
             context.Response.Body = new MemoryStream();
             await endpoint.RequestDelegate!(context);
             Assert.Equal(200, context.Response.StatusCode);
@@ -66,6 +67,8 @@ public class DashboardEndpointTests
         await mediator.Received(1).Send(Arg.Is<GetEventDashboardQuery>(q => q.EventId == eventId), Arg.Any<CancellationToken>());
         await mediator.Received(1).Send(Arg.Is<GetRegistrationTrendQuery>(q => q.EventId == eventId && q.From == from && q.To == to), Arg.Any<CancellationToken>());
         await mediator.Received(1).Send(Arg.Is<GetRevenueTrendQuery>(q => q.EventId == eventId && q.From == from && q.To == to), Arg.Any<CancellationToken>());
+        await mediator.Received(1).Send(Arg.Is<GetOrganizerTransactionsQuery>(q => q.EventId == eventId && q.From == from && q.To == to
+            && q.Page == 2 && q.PageSize == 20), Arg.Any<CancellationToken>());
 
         var auth = app.Services.GetRequiredService<IAuthorizationService>();
         ClaimsPrincipal Principal(string role, bool wear = false) => new(new ClaimsIdentity(

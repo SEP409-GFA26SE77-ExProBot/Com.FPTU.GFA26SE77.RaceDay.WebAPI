@@ -42,7 +42,9 @@ public sealed record CheckInResultDto(
     /// <summary>4 số cuối CCCD người nhận hộ (không trả đủ số).</summary>
     string? ProxyIdNumberLast4 = null,
     bool OutsideWindow = false,
-    string? OutsideWindowReason = null);
+    string? OutsideWindowReason = null,
+    /// <summary>Set once staff press «Xác nhận đã nhận kit» (POST /check-in/{registrationId}/kit).</summary>
+    DateTime? KitCollectedAtUtc = null);
 
 public sealed record CheckInRegistrationCommand(
     Guid EventId,
@@ -162,7 +164,8 @@ public sealed class CheckInRegistrationCommandHandler(
             reg.KitProxyName,
             reg.KitProxyIdNumber is { Length: >= 4 } last ? last[^4..] : null,
             OutsideWindow: !window.Contains(reg.CheckedInAtUtc!.Value),
-            reg.KitOutsideWindowReason);
+            reg.KitOutsideWindowReason,
+            reg.KitCollectedAtUtc);
     }
 
     private static async Task<EventRegistration> ResolveRegistrationAsync(
@@ -294,7 +297,10 @@ public sealed record CheckInListItemDto(
     DateTime? CheckedInAtUtc,
     string? DistanceLabel,
     double? DistanceKm,
-    string RaceStatus = "not_started");
+    string RaceStatus = "not_started",
+    DateTime? KitCollectedAtUtc = null,
+    /// <summary>Runner pressed «Chưa nhận kit».</summary>
+    DateTime? KitNotReceivedReportedAtUtc = null);
 
 public sealed record ListEventCheckInsQuery(Guid EventId)
     : IRequest<IReadOnlyList<CheckInListItemDto>>;
@@ -353,7 +359,9 @@ public sealed class ListEventCheckInsQueryHandler(
                     r.CheckedInAtUtc,
                     distanceLabel,
                     distanceKm,
-                    RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus));
+                    RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
+                    r.KitCollectedAtUtc,
+                    r.KitNotReceivedReportedAtUtc);
             })
             .OrderByDescending(x => x.CheckedInAtUtc.HasValue)
             .ThenByDescending(x => x.CheckedInAtUtc)

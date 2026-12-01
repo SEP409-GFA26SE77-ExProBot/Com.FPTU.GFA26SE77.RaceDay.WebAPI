@@ -30,6 +30,7 @@ public sealed class RaceMonitoringDbContext(DbContextOptions<RaceMonitoringDbCon
     public DbSet<BroomWagon> BroomWagons => Set<BroomWagon>();
     public DbSet<BroomWagonCheckpointLog> BroomWagonCheckpointLogs => Set<BroomWagonCheckpointLog>();
     public DbSet<RfidTagAssignment> RfidTagAssignments => Set<RfidTagAssignment>();
+    public DbSet<RfidReader> RfidReaders => Set<RfidReader>();
     public DbSet<StaffIncident> StaffIncidents => Set<StaffIncident>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
