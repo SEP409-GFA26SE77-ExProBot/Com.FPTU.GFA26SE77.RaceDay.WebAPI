@@ -565,7 +565,44 @@ public sealed class EventRegistration : AggregateRoot
             return false;
         }
 
+<<<<<<< Updated upstream
         StartedAtUtc = crossedAtUtc;
+=======
+        SetStartChip(crossedAtUtc);
+        return true;
+    }
+
+    /// <summary>
+    /// Finish checkpoint: requires a real chip start and preserves finalized results and DNS/DNF/DQ decisions.
+    /// Repeated reads do not replace the first recorded result.
+    /// </summary>
+    public bool RecordChipFinish(DateTime crossedAtUtc)
+    {
+        if (Status != RegistrationStatus.Confirmed
+            || RaceStatus != RaceStatus.Running
+            || ResultSeconds.HasValue
+            || StartChipAtUtc is not { } start)
+        {
+            return false;
+        }
+
+        crossedAtUtc = DateTime.SpecifyKind(crossedAtUtc, DateTimeKind.Utc);
+        if (crossedAtUtc < start) return false;
+
+        return Finish(crossedAtUtc, ResultTime.RoundBetween(start, crossedAtUtc));
+    }
+
+    /// <summary>Start read (RFID or staff): chip start, Running, and the joined marker when the gun job has not run.</summary>
+    private void SetStartChip(DateTime atUtc)
+    {
+        var first = StartChipAtUtc is null;
+        StartChipAtUtc = atUtc;
+        if (StartedAtUtc is null || StartedAtUtc > atUtc)
+        {
+            StartedAtUtc = atUtc;
+        }
+
+>>>>>>> Stashed changes
         RaceStatus = RaceStatus.Running;
         Touch();
         return true;

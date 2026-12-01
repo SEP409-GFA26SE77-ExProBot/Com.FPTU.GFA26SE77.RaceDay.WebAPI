@@ -9,6 +9,20 @@ public sealed class CheckpointScanRepository(RaceMonitoringDbContext db) : IChec
     public Task<CheckpointScan?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => db.CheckpointScans.AsNoTracking().FirstOrDefaultAsync(scan => scan.Id == id, cancellationToken);
 
+    public async Task<DateTime?> GetFirstPassageAtAsync(
+        Guid registrationId,
+        IReadOnlyCollection<Guid> checkpointIds,
+        DateTime? notBeforeUtc,
+        CancellationToken cancellationToken = default)
+    {
+        if (checkpointIds.Count == 0) return null;
+        var ids = checkpointIds.Distinct().ToArray();
+        return await db.CheckpointScans.AsNoTracking()
+            .Where(scan => scan.RegistrationId == registrationId && ids.Contains(scan.CheckpointId)
+                && (!notBeforeUtc.HasValue || scan.ScannedAtUtc >= notBeforeUtc.Value))
+            .MinAsync(scan => (DateTime?)scan.ScannedAtUtc, cancellationToken);
+    }
+
     public async Task<IReadOnlyList<CheckpointPassageInfo>> ListFirstPassagesAsync(
         Guid checkpointId,
         IReadOnlyCollection<Guid> registrationIds,

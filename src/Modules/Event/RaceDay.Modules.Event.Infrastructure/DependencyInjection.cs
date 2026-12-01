@@ -79,6 +79,8 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Events.BroomDnfWriter>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IRegistrationChipStartRecorder,
             RaceDay.Modules.Event.Infrastructure.Events.RegistrationChipStartRecorder>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IRegistrationChipFinishRecorder,
+            RaceDay.Modules.Event.Infrastructure.Events.RegistrationChipFinishRecorder>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventStaffAssignmentQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventStaffAssignmentQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventCheckpointQuery,
