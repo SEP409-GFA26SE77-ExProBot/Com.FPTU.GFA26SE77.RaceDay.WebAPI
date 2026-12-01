@@ -13,7 +13,7 @@ public sealed class InMemoryCutoffWarningBroker : ICutoffWarningBroker
     private const int ListenerCapacity = 256;
     private readonly ConcurrentDictionary<Guid, Subscription> _listeners = new();
 
-    public void Publish(CutoffWarningNotification notification)
+    public void Publish(IOpsStreamItem notification)
     {
         foreach (var listener in _listeners.Values)
         {
@@ -30,8 +30,8 @@ public sealed class InMemoryCutoffWarningBroker : ICutoffWarningBroker
 
     private sealed class Subscription(InMemoryCutoffWarningBroker owner) : ICutoffWarningSubscription
     {
-        private readonly Channel<CutoffWarningNotification> _channel =
-            Channel.CreateBounded<CutoffWarningNotification>(new BoundedChannelOptions(ListenerCapacity)
+        private readonly Channel<IOpsStreamItem> _channel =
+            Channel.CreateBounded<IOpsStreamItem>(new BoundedChannelOptions(ListenerCapacity)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
@@ -40,9 +40,9 @@ public sealed class InMemoryCutoffWarningBroker : ICutoffWarningBroker
 
         public Guid Id { get; } = Guid.NewGuid();
 
-        public ChannelReader<CutoffWarningNotification> Reader => _channel.Reader;
+        public ChannelReader<IOpsStreamItem> Reader => _channel.Reader;
 
-        public void Write(CutoffWarningNotification notification) => _channel.Writer.TryWrite(notification);
+        public void Write(IOpsStreamItem notification) => _channel.Writer.TryWrite(notification);
 
         public void Dispose()
         {

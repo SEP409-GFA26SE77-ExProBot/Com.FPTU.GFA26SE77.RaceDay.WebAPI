@@ -51,8 +51,8 @@ public sealed class GetRunnerCertificateQueryHandler(
             ?? throw new DomainException("Không tìm thấy thông tin giải đấu.");
 
         var distance = race.GetDistance(reg.DistanceId);
-        var elapsedSeconds = reg.StartedAtUtc.HasValue
-            ? (reg.FinishedAtUtc.Value - reg.StartedAtUtc.Value).TotalSeconds
+        var elapsedSeconds = reg.StartChipAtUtc.HasValue
+            ? (reg.FinishedAtUtc.Value - reg.StartChipAtUtc.Value).TotalSeconds
             : reg.ResultSeconds.Value;
         if (elapsedSeconds < 0 || !double.IsFinite(distance.DistanceKm) || distance.DistanceKm <= 0)
         {
@@ -75,7 +75,7 @@ public sealed class GetRunnerCertificateQueryHandler(
             FinishTime: finishTime,
             ResultSeconds: resultSeconds,
             FinishedAtUtc: reg.FinishedAtUtc.Value,
-            StartedAtUtc: reg.StartedAtUtc,
+            StartedAtUtc: reg.StartChipAtUtc ?? reg.StartedAtUtc,
             DistanceKm: distance.DistanceKm,
             Pace: pace);
     }

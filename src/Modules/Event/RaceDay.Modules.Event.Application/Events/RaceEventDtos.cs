@@ -121,7 +121,10 @@ public sealed record RaceEventListItemDto(
     IReadOnlyList<double> DistanceKms,
     DateTime? RegistrationOpensAtUtc = null,
     /// <summary>Giá thấp nhất hiện tại (phase + base) — FE filter / card «từ …».</summary>
-    decimal? MinPrice = null);
+    decimal? MinPrice = null,
+    DateTime? RegistrationClosesAtUtc = null,
+    /// <summary>Chủ giải — UserWeb «Sự kiện» ẩn giải của chính người xem.</summary>
+    Guid? OrganizerUserId = null);
 
 public static class RaceEventDtoMapper
 {
@@ -202,7 +205,9 @@ public static class RaceEventDtoMapper
                 .Where(km => km > 0)
                 .ToList(),
             e.RegistrationOpensAtUtc,
-            minPrice);
+            minPrice,
+            e.RegistrationClosesAtUtc,
+            e.OrganizerUserId);
     }
 
     public static RaceEventDto ToDetail(RaceEvent e)

@@ -75,7 +75,7 @@ public sealed class StartRegistrationCommandHandler(
             reg.EventId,
             reg.BibNumber ?? string.Empty,
             $"{distance.Type} · {distance.Name}",
-            reg.StartedAtUtc ?? passedAtUtc,
+            reg.StartChipAtUtc ?? passedAtUtc,
             alreadyStarted);
     }
 }

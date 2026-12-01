@@ -106,7 +106,7 @@ public sealed class GetDistanceLeaderboardQueryHandler(
                 Bib: r.BibNumber ?? string.Empty,
                 FullName: r.FullName,
                 Gender: r.Gender,       // Trả về giới tính cho UI hiển thị
-                StartAtUtc: r.StartedAtUtc,
+                StartAtUtc: r.StartChipAtUtc,
                 FinishAtUtc: r.FinishedAtUtc,
                 TotalTime: totalTimeStr,
                 Pace: paceStr

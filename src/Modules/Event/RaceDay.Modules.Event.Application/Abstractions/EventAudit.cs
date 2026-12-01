@@ -15,6 +15,10 @@ public static class EventAudit
     public const string ResultDeleted = "ResultDeleted";
     public const string ResultsPublished = "ResultsPublished";
     public const string ResultsUnpublished = "ResultsUnpublished";
+    public const string KitReceivedConfirmed = "KitReceivedConfirmed";
+    public const string KitNotReceivedReported = "KitNotReceivedReported";
+    public const string RunnerAutoStarted = "RunnerAutoStarted";
+    public const string RunnerAutoDns = "RunnerAutoDns";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

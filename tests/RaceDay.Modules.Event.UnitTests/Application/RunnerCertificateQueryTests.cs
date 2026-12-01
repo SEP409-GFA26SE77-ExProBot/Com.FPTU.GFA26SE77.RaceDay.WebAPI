@@ -198,7 +198,7 @@ public class RunnerCertificateQueryTests
     public async Task Handle_RunnerTimestampsDifferFromStoredResult_UsesFinishMinusStart()
     {
         var (race, _, registration) = CreateRaceRegistration(RegistrationStatus.Finished);
-        typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartedAtUtc))!
+        typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartChipAtUtc))!
             .SetValue(registration, FinishedAt.AddMinutes(-10));
         _registrations.GetByIdAsync(registration.Id, Arg.Any<CancellationToken>()).Returns(registration);
         _events.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
@@ -215,6 +215,7 @@ public class RunnerCertificateQueryTests
     public async Task Handle_NoIndividualStartScan_UsesRecordedRaceResult()
     {
         var (race, _, registration) = CreateRaceRegistration(RegistrationStatus.Finished);
+        typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartChipAtUtc))!.SetValue(registration, null);
         typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartedAtUtc))!.SetValue(registration, null);
         _registrations.GetByIdAsync(registration.Id, Arg.Any<CancellationToken>()).Returns(registration);
         _events.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
@@ -231,7 +232,7 @@ public class RunnerCertificateQueryTests
     public async Task Handle_FinishBeforeStart_ReturnsNoCertificate()
     {
         var (race, _, registration) = CreateRaceRegistration(RegistrationStatus.Finished);
-        typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartedAtUtc))!
+        typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartChipAtUtc))!
             .SetValue(registration, FinishedAt.AddMinutes(1));
         _registrations.GetByIdAsync(registration.Id, Arg.Any<CancellationToken>()).Returns(registration);
         _events.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);

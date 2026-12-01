@@ -4,7 +4,7 @@ namespace RaceDay.Modules.RaceMonitoring.Application.Abstractions;
 
 public interface ICutoffWarningPublisher
 {
-    void Publish(CutoffWarningNotification notification);
+    void Publish(IOpsStreamItem notification);
 }
 
 /// <summary>In-process fan-out to SSE listeners. Each listener filters by the events its user may manage.</summary>
@@ -15,7 +15,7 @@ public interface ICutoffWarningBroker : ICutoffWarningPublisher
 
 public interface ICutoffWarningSubscription : IDisposable
 {
-    ChannelReader<CutoffWarningNotification> Reader { get; }
+    ChannelReader<IOpsStreamItem> Reader { get; }
 }
 
 public static class CutoffWarningNotificationKind
@@ -37,4 +37,11 @@ public sealed record CutoffWarningNotification(
     string CheckpointName,
     DateTime CutoffAtUtc,
     string Status,
-    DateTime OccurredAtUtc);
+    DateTime OccurredAtUtc) : IOpsStreamItem;
+
+/// <summary>Anything sent on the race-staff notification stream (SSE event name = <see cref="Kind"/>).</summary>
+public interface IOpsStreamItem
+{
+    string Kind { get; }
+    Guid EventId { get; }
+}
