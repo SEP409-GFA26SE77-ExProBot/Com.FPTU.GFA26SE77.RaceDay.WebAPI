@@ -791,6 +791,19 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<DateTime?>("KitCollectedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("KitCollectedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("KitNotReceivedNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("KitNotReceivedReportedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("KitOutsideWindowReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -856,6 +869,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(80)");
 
                     b.Property<DateTime?>("SlotHeldUntilUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("StartChipAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("StartedAtUtc")
@@ -966,6 +982,41 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("event_registration_checkpoint_passages", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.RegistrationTimelineEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RegistrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Step")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId", "Step");
+
+                    b.HasIndex("RegistrationId", "OccurredAtUtc");
+
+                    b.ToTable("event_registration_timeline", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Reports.EventReport", b =>
@@ -1388,6 +1439,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("RegistrationId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.RegistrationTimelineEntry", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", null)
+                        .WithMany()
+                        .HasForeignKey("RegistrationId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

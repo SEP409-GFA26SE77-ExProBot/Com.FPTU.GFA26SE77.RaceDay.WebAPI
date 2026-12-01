@@ -86,7 +86,7 @@ public sealed class EventCutoffScheduleQuery(EventDbContext db) : IEventCutoffSc
                 x.BibNumber,
                 x.FullName,
                 x.RaceStatus,
-                x.StartedAtUtc
+                StartedAtUtc = x.StartChipAtUtc
             })
             .ToListAsync(cancellationToken);
 

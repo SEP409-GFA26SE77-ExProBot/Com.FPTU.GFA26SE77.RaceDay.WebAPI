@@ -30,7 +30,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
                                    && registration.DistanceId == distanceId
                                    && registration.Status == RegistrationStatus.Confirmed
                                    && registration.RaceStatus == RaceStatus.NotStarted
-                                   && registration.StartedAtUtc == null
+                                   && registration.StartChipAtUtc == null
                                    && registration.FinishedAtUtc == null
                                    && registration.ResultSeconds == null
                                    && registration.BibNumber != null
@@ -45,7 +45,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
                 registration.FullName,
                 registration.Status,
                 registration.RaceStatus,
-                registration.StartedAtUtc,
+                StartedAtUtc = registration.StartChipAtUtc,
                 registration.FinishedAtUtc,
                 registration.ResultSeconds
             })
@@ -71,7 +71,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
                 registration.FullName,
                 registration.Status,
                 registration.RaceStatus,
-                registration.StartedAtUtc,
+                StartedAtUtc = registration.StartChipAtUtc,
                 registration.FinishedAtUtc,
                 registration.ResultSeconds
             })
@@ -170,7 +170,7 @@ public sealed class EfSimulationFinishWriter(EventDbContext db, ISimulationDemoG
                                    && registration.BibNumber == bib
                                    && registration.Status == RegistrationStatus.Confirmed
                                    && registration.RaceStatus == RaceStatus.NotStarted
-                                   && registration.StartedAtUtc == null
+                                   && registration.StartChipAtUtc == null
                                    && registration.FinishedAtUtc == null
                                    && registration.ResultSeconds == null)
             .ExecuteUpdateAsync(setters => setters

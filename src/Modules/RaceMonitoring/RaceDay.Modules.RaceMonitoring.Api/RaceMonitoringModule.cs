@@ -12,6 +12,7 @@ using RaceDay.Modules.RaceMonitoring.Application.CutoffWarnings;
 using RaceDay.Modules.RaceMonitoring.Application.EmergencyAssignments;
 using RaceDay.Modules.RaceMonitoring.Application.EmergencyResources;
 using RaceDay.Modules.RaceMonitoring.Application.EmergencyResponses;
+using RaceDay.Modules.RaceMonitoring.Application.Notifications;
 using RaceDay.Modules.RaceMonitoring.Application.RaceEventLogs;
 using RaceDay.Modules.RaceMonitoring.Application.Rfid;
 using RaceDay.Modules.RaceMonitoring.Application.TimingReads;
@@ -428,6 +429,22 @@ public static class RaceMonitoringModule
             .WithDescription(
                 "Body: { note? } (≤ 500 ký tự). Chỉ đổi trạng thái sang Dismissed, giữ lịch sử. "
                 + "Không xóa đăng ký, lượt quét hay timeline. Cảnh báo đã đóng bị từ chối.");
+
+        ops.MapGet("/notifications", async (
+            Guid? eventId,
+            string? type,
+            string? search,
+            int? page,
+            int? pageSize,
+            IMediator mediator,
+            CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new ListOpsNotificationsQuery(eventId, type, search, page ?? 1, pageSize ?? 50), ct)))
+            .WithSummary("Thông báo ngày đua cho Race-staff (DNS, DNF, DQ, chưa nhận kit, xe chốt đoàn)")
+            .WithDescription(
+                "Mới nhất trước. type: KitNotReceived | RunnerDns | RunnerDnf | RunnerDq | BroomArrived. "
+                + "Cảnh báo cut-off vẫn ở /cutoff-warnings. Bản ghi mới được đẩy qua /cutoff-warnings/stream "
+                + "với event OpsNotification. Quyền như cảnh báo cut-off.");
 
         return app;
     }

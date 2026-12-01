@@ -7,6 +7,8 @@ using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 using RaceDay.Shared.Application.Time;
+using Microsoft.Extensions.Logging;
+using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
 
@@ -35,7 +37,9 @@ public sealed class ChangeRaceStatusCommandHandler(
     IRaceStatusChangeRepository changes,
     IEventUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
-    TimeProvider clock) : IRequestHandler<ChangeRaceStatusCommand, RaceStatusChangeDto>
+    TimeProvider clock,
+    IOpsNotificationSink? notifications = null,
+    ILogger<ChangeRaceStatusCommandHandler>? logger = null) : IRequestHandler<ChangeRaceStatusCommand, RaceStatusChangeDto>
 {
     public async Task<RaceStatusChangeDto> Handle(ChangeRaceStatusCommand request, CancellationToken cancellationToken)
     {
@@ -87,6 +91,10 @@ public sealed class ChangeRaceStatusCommandHandler(
         registrations.Update(reg);
         await changes.AddAsync(change, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await RaceDayNotifier.SendAsync(notifications, logger,
+            [RaceDayNotifier.RaceStatus(reg, race.Name, RaceDayNotifier.DistanceName(race, reg.DistanceId),
+                change.Status, change.Reason, change.ChangedAtUtc)],
+            cancellationToken);
         return ToDto(reg, change);
     }
 
