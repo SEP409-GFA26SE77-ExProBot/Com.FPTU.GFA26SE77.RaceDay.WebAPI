@@ -31,7 +31,7 @@ public sealed class EfSimulationStatusWriter(EventDbContext db, ISimulationDemoG
         var affected = await db.Registrations.Where(x => x.Id == row.Id && x.EventId == eventId
                 && x.DistanceId == distanceId && x.BibNumber == draft.Bib
                 && x.Status == RegistrationStatus.Confirmed && x.RaceStatus == RaceStatus.NotStarted
-                && x.StartedAtUtc == null && x.FinishedAtUtc == null && x.ResultSeconds == null)
+                && x.StartChipAtUtc == null && x.FinishedAtUtc == null && x.ResultSeconds == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RaceStatus, target)
                 .SetProperty(x => x.UpdatedAtUtc, DateTime.UtcNow), cancellationToken);
         if (affected != 1) return Result(SimulationCommitOutcomes.Retryable, "Đăng ký vừa thay đổi, hãy tải lại.");

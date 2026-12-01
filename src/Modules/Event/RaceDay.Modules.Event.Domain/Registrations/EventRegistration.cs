@@ -56,7 +56,23 @@ public sealed class EventRegistration : AggregateRoot
     public DateTime UpdatedAtUtc { get; private set; }
 
 
+    /// <summary>
+    /// Gun time (or the first start read when that came earlier): marks that the runner joined the race.
+    /// Display only — chip time uses <see cref="StartChipAtUtc"/>.
+    /// </summary>
     public DateTime? StartedAtUtc { get; private set; }
+
+    /// <summary>First read at a Start-type checkpoint (RFID mat or staff start scan). Chip time = finish − this.</summary>
+    public DateTime? StartChipAtUtc { get; private set; }
+
+    /// <summary>Staff confirmed the kit was handed over (separate from the check-in scan).</summary>
+    public DateTime? KitCollectedAtUtc { get; private set; }
+    public Guid? KitCollectedByUserId { get; private set; }
+    /// <summary>Runner pressed «Chưa nhận kit» after staff confirmed the kit.</summary>
+    public DateTime? KitNotReceivedReportedAtUtc { get; private set; }
+    public string? KitNotReceivedNote { get; private set; }
+
+    private readonly List<RegistrationTimelineEntry> _pendingTimeline = [];
 
    
     private EventRegistration()
@@ -132,6 +148,7 @@ public sealed class EventRegistration : AggregateRoot
         };
 
         reg.Raise(new RegistrationCreatedDomainEvent(reg.Id, reg.EventId, reg.UserId));
+        reg.Record(RegistrationTimelineSteps.Registered, now, userId);
         return reg;
     }
 
@@ -158,6 +175,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.PendingApproval;
         ClearSlotHold();
         Touch();
+        Record(RegistrationTimelineSteps.Paid, DateTime.UtcNow);
     }
 
     /// <summary>Đánh dấu đã giữ slot (RegisteredCount đã +1) đến <paramref name="untilUtc"/>.</summary>
@@ -249,6 +267,7 @@ public sealed class EventRegistration : AggregateRoot
         RejectionReason = null;
         Touch();
         Raise(new RegistrationConfirmedDomainEvent(Id, EventId, UserId));
+        Record(RegistrationTimelineSteps.Confirmed, DateTime.UtcNow, note: BibNumber is null ? null : $"BIB {BibNumber}");
     }
 
     public void Reject(string reason)
@@ -266,6 +285,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.Rejected;
         RejectionReason = reason.Trim();
         Touch();
+        Record(RegistrationTimelineSteps.Rejected, DateTime.UtcNow, note: RejectionReason);
     }
 
     /// <summary>
@@ -341,6 +361,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.Cancelled;
         ClearSlotHold();
         Touch();
+        Record(RegistrationTimelineSteps.Cancelled, DateTime.UtcNow, note: "Chưa thanh toán");
     }
 
     /// <summary>
@@ -363,6 +384,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.Cancelled;
         BibNumber = null;
         Touch();
+        Record(RegistrationTimelineSteps.Cancelled, DateTime.UtcNow, note: "Đã hoàn tiền");
     }
 
     /// <summary>
@@ -436,6 +458,97 @@ public sealed class EventRegistration : AggregateRoot
         CheckedInAtUtc = atUtc.Kind == DateTimeKind.Utc ? atUtc : DateTime.SpecifyKind(atUtc, DateTimeKind.Utc);
         CheckedInByUserId = staffUserId;
         Touch();
+        Record(RegistrationTimelineSteps.CheckedIn, CheckedInAtUtc.Value, staffUserId);
+        return true;
+    }
+
+    /// <summary>
+    /// Staff confirm the kit was handed over (after the check-in scan). Recorded once; a second call returns false.
+    /// </summary>
+    public bool ConfirmKitCollected(Guid staffUserId, DateTime atUtc)
+    {
+        if (Status != RegistrationStatus.Confirmed)
+        {
+            throw new DomainException("Chỉ VĐV đã được duyệt (confirmed) mới nhận kit được.");
+        }
+
+        if (CheckedInAtUtc is null)
+        {
+            throw new DomainException("VĐV chưa check-in. Quét QR hoặc tra CCCD trước khi xác nhận nhận kit.");
+        }
+
+        if (staffUserId == Guid.Empty)
+        {
+            throw new DomainException("Thiếu người xác nhận.");
+        }
+
+        if (KitCollectedAtUtc is not null)
+        {
+            return false;
+        }
+
+        KitCollectedAtUtc = atUtc.Kind == DateTimeKind.Utc ? atUtc : DateTime.SpecifyKind(atUtc, DateTimeKind.Utc);
+        KitCollectedByUserId = staffUserId;
+        Touch();
+        Record(RegistrationTimelineSteps.KitCollected, KitCollectedAtUtc.Value, staffUserId,
+            KitProxyName is null ? null : $"Nhận hộ: {KitProxyName}");
+        return true;
+    }
+
+    /// <summary>Runner may say the kit was not received: once, after staff confirmed the kit and before the race starts.</summary>
+    public bool CanReportKitNotReceived =>
+        Status == RegistrationStatus.Confirmed
+        && KitCollectedAtUtc is not null
+        && KitNotReceivedReportedAtUtc is null
+        && RaceStatus == RaceStatus.NotStarted;
+
+    public void ReportKitNotReceived(Guid runnerUserId, string? note, DateTime atUtc)
+    {
+        if (runnerUserId != UserId)
+        {
+            throw new DomainException("Chỉ VĐV của đăng ký này mới được báo chưa nhận kit.");
+        }
+
+        if (KitNotReceivedReportedAtUtc is not null)
+        {
+            throw new DomainException("Bạn đã báo chưa nhận kit; BTC đang xử lý.");
+        }
+
+        if (!CanReportKitNotReceived)
+        {
+            throw new DomainException("Chỉ báo được sau khi BTC xác nhận phát kit và trước giờ xuất phát.");
+        }
+
+        var text = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        if (text?.Length > KitReasonMaxLength)
+        {
+            throw new DomainException($"Nội dung tối đa {KitReasonMaxLength} ký tự.");
+        }
+
+        KitNotReceivedReportedAtUtc = atUtc.Kind == DateTimeKind.Utc ? atUtc : DateTime.SpecifyKind(atUtc, DateTimeKind.Utc);
+        KitNotReceivedNote = text;
+        Touch();
+        Record(RegistrationTimelineSteps.KitNotReceivedReported, KitNotReceivedReportedAtUtc.Value, runnerUserId, text);
+    }
+
+    /// <summary>
+    /// Gun time reached: a confirmed runner who collected the kit becomes Running. Marker only
+    /// (<see cref="StartedAtUtc"/> = gun time); chip time still waits for the start read.
+    /// </summary>
+    public bool MarkGunStart(DateTime gunAtUtc)
+    {
+        if (Status != RegistrationStatus.Confirmed
+            || RaceStatus != RaceStatus.NotStarted
+            || KitCollectedAtUtc is null
+            || StartedAtUtc is not null)
+        {
+            return false;
+        }
+
+        StartedAtUtc = gunAtUtc.Kind == DateTimeKind.Utc ? gunAtUtc : DateTime.SpecifyKind(gunAtUtc, DateTimeKind.Utc);
+        RaceStatus = RaceStatus.Running;
+        Touch();
+        Record(RegistrationTimelineSteps.Running, StartedAtUtc.Value, note: "Đến giờ xuất phát");
         return true;
     }
 
@@ -470,6 +583,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.Finished;
         RaceStatus = RaceStatus.Finished;
         Touch();
+        Record(RegistrationTimelineSteps.Finished, finishedAtUtc);
         return true;
     }
 
@@ -490,12 +604,14 @@ public sealed class EventRegistration : AggregateRoot
             finishedAtUtc = DateTime.SpecifyKind(finishedAtUtc, DateTimeKind.Utc);
         }
 
-        StartedAtUtc = DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
+        StartChipAtUtc = DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
+        StartedAtUtc ??= StartChipAtUtc;
         FinishedAtUtc = finishedAtUtc;
         ResultSeconds = resultSeconds;
         Status = RegistrationStatus.Finished;
         RaceStatus = RaceStatus.Finished;
         Touch();
+        Record(RegistrationTimelineSteps.Finished, finishedAtUtc, note: "Kết quả nhập tay");
     }
 
     public void RemoveLeaderboardResult()
@@ -508,8 +624,9 @@ public sealed class EventRegistration : AggregateRoot
         FinishedAtUtc = null;
         ResultSeconds = null;
         Status = RegistrationStatus.Confirmed;
-        RaceStatus = StartedAtUtc.HasValue ? RaceStatus.Running : RaceStatus.NotStarted;
+        RaceStatus = StartChipAtUtc.HasValue || StartedAtUtc.HasValue ? RaceStatus.Running : RaceStatus.NotStarted;
         Touch();
+        Record(RegistrationTimelineSteps.ResultRemoved, DateTime.UtcNow);
     }
 
     public bool Start(DateTime startedAtUtc)
@@ -521,7 +638,7 @@ public sealed class EventRegistration : AggregateRoot
         }
 
         // Đã quét start trước đó rồi thì bỏ qua
-        if (StartedAtUtc.HasValue)
+        if (StartChipAtUtc.HasValue)
         {
             return false;
         }
@@ -536,9 +653,7 @@ public sealed class EventRegistration : AggregateRoot
             startedAtUtc = DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
         }
 
-        StartedAtUtc = startedAtUtc;
-        RaceStatus = RaceStatus.Running;
-        Touch();
+        SetStartChip(startedAtUtc);
         return true;
     }
 
@@ -560,14 +675,12 @@ public sealed class EventRegistration : AggregateRoot
             crossedAtUtc = DateTime.SpecifyKind(crossedAtUtc, DateTimeKind.Utc);
         }
 
-        if (StartedAtUtc.HasValue && StartedAtUtc.Value <= crossedAtUtc)
+        if (StartChipAtUtc.HasValue && StartChipAtUtc.Value <= crossedAtUtc)
         {
             return false;
         }
 
-<<<<<<< Updated upstream
         StartedAtUtc = crossedAtUtc;
-=======
         SetStartChip(crossedAtUtc);
         return true;
     }
@@ -601,11 +714,9 @@ public sealed class EventRegistration : AggregateRoot
         {
             StartedAtUtc = atUtc;
         }
-
->>>>>>> Stashed changes
         RaceStatus = RaceStatus.Running;
         Touch();
-        return true;
+        Record(RegistrationTimelineSteps.StartChip, atUtc, note: first ? null : "Cập nhật lần đọc sớm hơn");
     }
     public RaceStatusChange ChangeRaceStatus(RaceStatus target, string reason, Guid actorId,
         DateTime nowUtc, DateTime? scheduledStartUtc)
@@ -620,10 +731,11 @@ public sealed class EventRegistration : AggregateRoot
             throw new DomainException("Người cập nhật hoặc thời gian cập nhật không hợp lệ.");
 
         EnsureRaceNotStopped();
-        if (target == RaceStatus.DNS && (RaceStatus != RaceStatus.NotStarted
-            || StartedAtUtc.HasValue || FinishedAtUtc.HasValue || ResultSeconds.HasValue
+        // Running from the gun marker alone (no start read) can still be DNS.
+        if (target == RaceStatus.DNS && (RaceStatus is not (RaceStatus.NotStarted or RaceStatus.Running)
+            || StartChipAtUtc.HasValue || FinishedAtUtc.HasValue || ResultSeconds.HasValue
             || Status != RegistrationStatus.Confirmed))
-            throw new DomainException("Chỉ VĐV chưa xuất phát và chưa có kết quả mới được đánh DNS.");
+            throw new DomainException("Chỉ VĐV chưa qua thảm xuất phát và chưa có kết quả mới được đánh DNS.");
         if (target == RaceStatus.DNS && (scheduledStartUtc is null || nowUtc < scheduledStartUtc))
             throw new DomainException("Chỉ được đánh DNS khi đã đến giờ xuất phát của cự ly/giải.");
         if (target == RaceStatus.DNF && (RaceStatus != RaceStatus.Running
@@ -633,8 +745,39 @@ public sealed class EventRegistration : AggregateRoot
         var change = RaceStatusChange.Create(Id, RaceStatus, target, reason.Trim(), actorId, nowUtc);
         RaceStatus = target;
         UpdatedAtUtc = nowUtc;
+        Record(TimelineStepOf(target), nowUtc, actorId, reason.Trim());
         return change;
     }
+
+    /// <summary>Reason written on automatic DNS (no start read within the window after the gun).</summary>
+    public const string AutoDnsReason = "Không qua thảm xuất phát sau 5 phút kể từ giờ xuất phát (tự động).";
+
+    /// <summary>
+    /// System DNS after the gun: no start read, no finish, still Not started or Running from the gun marker.
+    /// The caller checks checkpoint passages. Actor is <see cref="Guid.Empty"/> (system).
+    /// </summary>
+    public RaceStatusChange? MarkAutoDns(DateTime nowUtc)
+    {
+        if (Status != RegistrationStatus.Confirmed
+            || RaceStatus is not (RaceStatus.NotStarted or RaceStatus.Running)
+            || StartChipAtUtc.HasValue || FinishedAtUtc.HasValue || ResultSeconds.HasValue)
+        {
+            return null;
+        }
+
+        var change = RaceStatusChange.Create(Id, RaceStatus, RaceStatus.DNS, AutoDnsReason, Guid.Empty, nowUtc);
+        RaceStatus = RaceStatus.DNS;
+        UpdatedAtUtc = nowUtc;
+        Record(RegistrationTimelineSteps.Dns, nowUtc, note: AutoDnsReason);
+        return change;
+    }
+
+    private static string TimelineStepOf(RaceStatus status) => status switch
+    {
+        RaceStatus.DNS => RegistrationTimelineSteps.Dns,
+        RaceStatus.DNF => RegistrationTimelineSteps.Dnf,
+        _ => RegistrationTimelineSteps.Dq
+    };
 
     private void EnsureRaceNotStopped()
     {
@@ -662,6 +805,18 @@ public sealed class EventRegistration : AggregateRoot
     }
 
     private void Touch() => UpdatedAtUtc = DateTime.UtcNow;
+
+    private void Record(string step, DateTime atUtc, Guid? actorUserId = null, string? note = null) =>
+        _pendingTimeline.Add(RegistrationTimelineEntry.Create(Id, EventId, step, atUtc, actorUserId, note));
+
+    /// <summary>Timeline steps recorded since the last save; the Event DbContext stores and clears them.</summary>
+    public IReadOnlyList<RegistrationTimelineEntry> TakePendingTimeline()
+    {
+        if (_pendingTimeline.Count == 0) return [];
+        var items = _pendingTimeline.ToList();
+        _pendingTimeline.Clear();
+        return items;
+    }
 }
 
 public sealed record RegistrationCreatedDomainEvent(Guid RegistrationId, Guid RaceEventId, Guid UserId) : DomainEvent;

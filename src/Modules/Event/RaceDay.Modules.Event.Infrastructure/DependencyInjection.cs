@@ -52,6 +52,9 @@ public static class DependencyInjection
         services.AddHostedService<PackageExpiryLockHostedService>();
         services.AddHostedService<RegistrationWindowHostedService>();
         services.AddHostedService<RegistrationSlotHoldExpiryHostedService>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Registrations.IRegistrationTimelineQuery, RaceDay.Modules.Event.Infrastructure.Registrations.RegistrationTimelineQuery>();
+        services.AddSingleton<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>();
+        services.AddHostedService(sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>());
         services.AddScoped<IEventComplaintRepository, EventComplaintRepository>();
         services.AddScoped<ICertificatePdfService, QuestPdfCertificateQuery>();
         services.AddScoped<ILeaderboardPdfService, QuestPdfLeaderboardService>();

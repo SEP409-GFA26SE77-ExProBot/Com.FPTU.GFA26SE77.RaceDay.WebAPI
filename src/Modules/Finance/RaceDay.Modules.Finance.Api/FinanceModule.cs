@@ -32,6 +32,14 @@ public static class FinanceModule
 
         var organizer = api.MapGroup("/organizer").RequireAuthorization(AuthPolicies.PublicUser);
 
+        organizer.MapGet("/transactions", async (Guid? eventId, DateOnly? from, DateOnly? to,
+            int? page, int? pageSize, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new RaceDay.Modules.Finance.Application.Dashboard.GetOrganizerTransactionsQuery(
+                eventId, from, to, page ?? 1, pageSize ?? 10), ct)))
+            .Produces<RaceDay.Modules.Finance.Application.Dashboard.OrganizerTransactionsDto>()
+            .RequireAuthorization(AuthPolicies.HumanUser)
+            .WithSummary("Lịch sử thu/hoàn tiền vé thành công của các giải thuộc Organizer");
+
         organizer.MapGet("/revenue-trend", async (Guid? eventId, DateOnly? from, DateOnly? to, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new RaceDay.Modules.Finance.Application.Dashboard.GetRevenueTrendQuery(eventId, from, to), ct)))
             .Produces<RaceDay.Modules.Finance.Application.Dashboard.RevenueTrendDto>()

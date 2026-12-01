@@ -668,6 +668,23 @@ public static class EventModule
                 + "gửi lại kèm outsideWindowReason (BTC/Admin không bị giới hạn giờ). capturedAtUtc: giờ quét thật khi đồng bộ offline (≤ 24 giờ). "
                 + "Quyền: Admin, chủ giải, hoặc staff Active đã LinkUser.");
 
+        userApi.MapPost("/check-in/{registrationId:guid}/kit", async (
+                Guid registrationId, Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ConfirmKitCollectedCommand(eventId, registrationId), ct)))
+            .WithSummary("Staff xác nhận VĐV đã nhận kit (sau khi check-in)")
+            .WithDescription(
+                "Query: eventId. VĐV phải đã check-in (POST /check-in). Ghi một lần; gọi lại trả alreadyConfirmed = true. "
+                + "Sau khi xác nhận, VĐV thấy nút «Chưa nhận kit» trên /my-registrations đến khi chuyển Running. "
+                + "Quyền giống POST /check-in.");
+
+        userApi.MapPost("/registrations/{registrationId:guid}/kit-not-received", async (
+                Guid registrationId, ReportKitNotReceivedRequest? body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ReportKitNotReceivedCommand(registrationId, body?.Note), ct)))
+            .WithSummary("VĐV báo chưa nhận được kit")
+            .WithDescription(
+                "Body: { note? } (≤ 500 ký tự). Chỉ chủ đăng ký, một lần, sau khi staff xác nhận phát kit và trước khi chuyển Running. "
+                + "Không đổi trạng thái; Race-staff nhận thông báo KitNotReceived (trang Thông báo).");
+
         // Path riêng (không dùng GET /check-in) — tránh 405 khi container chưa rebuild
         // hoặc proxy chỉ cho phép POST trên /check-in.
         userApi.MapGet("/check-ins", async (Guid eventId, IMediator mediator, CancellationToken ct) =>

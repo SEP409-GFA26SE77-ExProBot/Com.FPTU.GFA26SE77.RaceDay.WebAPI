@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.RaceMonitoring.Application.Abstractions;
+using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
 using RaceDay.Modules.RaceMonitoring.Contracts.StaffIncidents;
 using RaceDay.Modules.RaceMonitoring.Domain.StaffMonitoring;
 using RaceDay.Shared.Application.Time;
@@ -30,7 +31,8 @@ public interface IBroomArrivalRepository
 public sealed class BroomWagonArrivalSink(
     IEventCutoffScheduleQuery schedule,
     IBroomArrivalRepository arrivals,
-    ILogger<BroomWagonArrivalSink> logger) : IBroomWagonArrivalSink
+    ILogger<BroomWagonArrivalSink> logger,
+    IOpsNotificationSink? notifications = null) : IBroomWagonArrivalSink
 {
     public async Task<string?> RecordProximityAsync(BroomCheckpointProximity proximity, CancellationToken cancellationToken = default)
     {
@@ -73,6 +75,22 @@ public sealed class BroomWagonArrivalSink(
         }
 
         logger.LogInformation("Xe chốt đoàn {UserId} tới {Checkpoint} giải {EventId}.", staff.UserId, label, raceEvent.EventId);
+        if (notifications is not null)
+        {
+            try
+            {
+                await notifications.RecordAsync(
+                [
+                    new OpsNotificationInput(raceEvent.EventId, raceEvent.EventName, OpsNotificationTypes.BroomArrived,
+                        null, null, null, distance.Name, $"{label} · {staff.Name}", capturedAt)
+                ], cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Không ghi được thông báo xe chốt đoàn giải {EventId}.", raceEvent.EventId);
+            }
+        }
+
         return label;
     }
 }
