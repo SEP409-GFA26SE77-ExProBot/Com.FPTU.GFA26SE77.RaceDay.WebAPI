@@ -45,41 +45,58 @@ public sealed class RegistrationWindowHostedService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EventDbContext>();
-        var now = DateTime.UtcNow;
 
+        var (opened, closed) = await SweepAsync(db, DateTime.UtcNow, ct);
+        if (opened + closed > 0)
+        {
+            logger.LogInformation(
+                "Registration window: opened {Opened}, closed {Closed}.",
+                opened,
+                closed);
+        }
+    }
+
+    /// <summary>
+    /// Một lượt quét: mở ĐK cho giải Approved tới giờ, đóng ĐK cho giải RegistrationOpen quá hạn.
+    /// Tách static để test được với DbContext thật.
+    /// </summary>
+    public static async Task<(int Opened, int Closed)> SweepAsync(
+        EventDbContext db,
+        DateTime utcNow,
+        CancellationToken ct = default)
+    {
+        // Phải Include cự ly: TryAutoOpenRegistration kiểm tra "có cự ly + đủ dải BIB".
+        // Thiếu Include thì _distances rỗng và giải không bao giờ tự mở.
         var toOpen = await db.RaceEvents
+            .Include(e => e.Distances)
             .Where(e => e.Status == RaceEventStatus.Approved
                         && e.RegistrationOpensAtUtc != null
-                        && e.RegistrationOpensAtUtc <= now)
+                        && e.RegistrationOpensAtUtc <= utcNow)
             .ToListAsync(ct);
 
         var toClose = await db.RaceEvents
             .Where(e => e.Status == RaceEventStatus.RegistrationOpen
                         && e.RegistrationClosesAtUtc != null
-                        && e.RegistrationClosesAtUtc <= now)
+                        && e.RegistrationClosesAtUtc <= utcNow)
             .ToListAsync(ct);
 
         var opened = 0;
         var closed = 0;
         foreach (var race in toOpen)
         {
-            if (race.TryAutoOpenRegistration(now))
+            if (race.TryAutoOpenRegistration(utcNow))
                 opened++;
         }
 
         foreach (var race in toClose)
         {
-            if (race.TryAutoCloseRegistration(now))
+            if (race.TryAutoCloseRegistration(utcNow))
                 closed++;
         }
 
         if (opened + closed > 0)
-        {
             await db.SaveChangesAsync(ct);
-            logger.LogInformation(
-                "Registration window: opened {Opened}, closed {Closed}.",
-                opened,
-                closed);
-        }
+
+        return (opened, closed);
     }
 }
