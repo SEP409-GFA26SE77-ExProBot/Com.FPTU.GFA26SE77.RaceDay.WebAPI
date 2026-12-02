@@ -178,6 +178,35 @@ public sealed class EventRegistration : AggregateRoot
         Record(RegistrationTimelineSteps.Paid, DateTime.UtcNow);
     }
 
+    /// <summary>Khôi phục đơn đã hủy hết hạn giữ chỗ khi PayOS báo PAID muộn và còn slot.</summary>
+    public void RestoreFromLatePayment()
+    {
+        if (Status != RegistrationStatus.Cancelled)
+        {
+            throw new DomainException("Chỉ khôi phục đơn đã hủy do hết giữ chỗ.");
+        }
+
+        Status = RegistrationStatus.PendingApproval;
+        ClearSlotHold();
+        Touch();
+        Record(
+            RegistrationTimelineSteps.Paid,
+            DateTime.UtcNow,
+            note: "Thanh toán muộn sau khi hết giữ chỗ — đã khôi phục đơn");
+    }
+
+    /// <summary>Ghi nhận mốc thanh toán muộn nhưng không thể khôi phục (hết slot / đã đóng), chuyển chờ hoàn.</summary>
+    public void RecordLatePaymentRefundPending(string reason)
+    {
+        if (Status != RegistrationStatus.Cancelled)
+        {
+            return;
+        }
+
+        Touch();
+        Record(RegistrationTimelineSteps.Paid, DateTime.UtcNow, note: reason);
+    }
+
     /// <summary>Đánh dấu đã giữ slot (RegisteredCount đã +1) đến <paramref name="untilUtc"/>.</summary>
     public void ReserveSlotHold(DateTime untilUtc)
     {

@@ -108,3 +108,28 @@ public sealed record RegistrationRejectedIntegrationEvent(
     public Guid EventId { get; } = Guid.NewGuid();
     public DateTime OccurredOnUtc { get; } = DateTime.UtcNow;
 }
+
+/// <summary>Thanh toán muộn sau khi hết giữ chỗ và cự ly còn slot — đã khôi phục đơn.</summary>
+public sealed record LatePaymentRestoredIntegrationEvent(
+    Guid PaymentId,
+    Guid RegistrationId,
+    Guid RaceEventId,
+    Guid UserId) : IIntegrationEvent
+{
+    public Guid EventId { get; } = Guid.NewGuid();
+    public DateTime OccurredOnUtc { get; } = DateTime.UtcNow;
+}
+
+/// <summary>Thanh toán muộn sau khi hết giữ chỗ nhưng hết slot / đóng ĐK — tạo refund chờ Manager duyệt.</summary>
+public sealed record LatePaymentRefundRequiredIntegrationEvent(
+    Guid PaymentId,
+    Guid RegistrationId,
+    Guid RaceEventId,
+    Guid UserId,
+    decimal Amount,
+    string Currency,
+    string Reason) : IIntegrationEvent
+{
+    public Guid EventId { get; } = Guid.NewGuid();
+    public DateTime OccurredOnUtc { get; } = DateTime.UtcNow;
+}

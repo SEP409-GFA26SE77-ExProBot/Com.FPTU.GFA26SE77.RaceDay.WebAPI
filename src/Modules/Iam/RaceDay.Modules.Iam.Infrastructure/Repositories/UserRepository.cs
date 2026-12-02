@@ -36,4 +36,21 @@ public sealed class UserRepository(IamDbContext dbContext)
         var items = await query.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(cancellationToken);
         return (items, total);
     }
+
+    public async Task<IReadOnlyDictionary<Guid, (string Username, bool IsLocked)>> ListAccessSummariesAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (userIds.Count == 0)
+        {
+            return new Dictionary<Guid, (string Username, bool IsLocked)>();
+        }
+
+        var rows = await Set.AsNoTracking()
+            .Where(x => userIds.Contains(x.Id))
+            .Select(x => new { x.Id, x.Username, IsLocked = x.Status == UserStatus.Locked })
+            .ToListAsync(cancellationToken);
+
+        return rows.ToDictionary(x => x.Id, x => (x.Username, x.IsLocked));
+    }
 }

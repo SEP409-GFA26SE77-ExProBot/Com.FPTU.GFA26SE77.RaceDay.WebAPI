@@ -37,6 +37,9 @@ public sealed class ListPhotographerPhotosQueryHandler(
                     PhotoStatus.Pending, PhotoStatus.Queued, PhotoStatus.Processing, PhotoStatus.Failed
                 ];
                 break;
+            case "failed":
+                statuses = [PhotoStatus.Failed];
+                break;
             case "queue":
                 statuses =
                 [
@@ -63,7 +66,7 @@ public sealed class ListPhotographerPhotosQueryHandler(
                 break;
             default:
                 throw new DomainException(
-                    "Bucket phải là pending|queue|matched|ready|published|review|discarded.");
+                    "Bucket phải là pending|queue|failed|matched|ready|published|review|discarded.");
         }
 
         var page = Math.Max(1, request.Page);
@@ -108,5 +111,73 @@ public sealed class GetPhotographerPhotoDetailQueryHandler(
         }
 
         return PhotoDtoMapper.ToDetail(photo);
+    }
+}
+
+public sealed record GetPhotoAnalyticsQuery(Guid EventId) : IRequest<PhotoAnalyticsDto>;
+
+public sealed class GetPhotoAnalyticsQueryHandler(
+    IPhotoAssetRepository photos,
+    ICurrentUserAccessor currentUser,
+    IEventStaffAccessQuery staffAccess,
+    IPhotoOcrSettings ocrSettings) : IRequestHandler<GetPhotoAnalyticsQuery, PhotoAnalyticsDto>
+{
+    public async Task<PhotoAnalyticsDto> Handle(
+        GetPhotoAnalyticsQuery request,
+        CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        await BulkUploadPhotosCommandHandler.EnsurePhotographerAsync(
+            request.EventId, userId, staffAccess, cancellationToken);
+
+        var snap = await photos.GetEventAnalyticsSnapshotAsync(
+            request.EventId,
+            TimeSpan.FromMinutes(4),
+            cancellationToken);
+
+        return new PhotoAnalyticsDto(
+            TotalPhotos: snap.TotalPhotos,
+            Pending: snap.Pending,
+            Queued: snap.Queued,
+            Processing: snap.Processing,
+            StuckProcessing: snap.StuckProcessing,
+            Failed: snap.Failed,
+            Matched: snap.Matched,
+            ManualCorrected: snap.ManualCorrected,
+            NeedsReview: snap.NeedsReview,
+            RunnerReported: snap.RunnerReported,
+            Discarded: snap.Discarded,
+            ReadyToPublish: snap.ReadyToPublish,
+            Published: snap.Published,
+            OpenDisputes: snap.OpenDisputes,
+            ApprovedDisputes: snap.ApprovedDisputes,
+            RejectedDisputes: snap.RejectedDisputes,
+            OpenWrongTagDisputes: snap.OpenWrongTagDisputes,
+            OpenRemovalDisputes: snap.OpenRemovalDisputes,
+            TotalStorageBytes: snap.TotalStorageBytes,
+            AvgSizeBytes: snap.AvgSizeBytes,
+            AvgProcessingSeconds: snap.AvgProcessingSeconds,
+            P50ProcessingSeconds: snap.P50ProcessingSeconds,
+            P95ProcessingSeconds: snap.P95ProcessingSeconds,
+            AvgOcrConfidence: snap.AvgOcrConfidence,
+            OcrTagCount: snap.OcrTagCount,
+            ManualTagCount: snap.ManualTagCount,
+            LastHourProcessed: snap.LastHourProcessed,
+            Last24HoursProcessed: snap.Last24HoursProcessed,
+            WorkerMaxParallel: ocrSettings.WorkerMaxParallel,
+            ThresholdAuto: ocrSettings.ThresholdAuto,
+            ThresholdReviewMin: ocrSettings.ThresholdReviewMin,
+            ConfidenceHistogram: snap.ConfidenceHistogram
+                .Select(c => new PhotoConfidenceBucketDto(c.Bucket, c.Label, c.Count))
+                .ToList(),
+            HourlyThroughput: snap.HourlyThroughput
+                .Select(h => new PhotoHourlyPointDto(h.HourLabel, h.Matched, h.Review, h.Discarded, h.Failed))
+                .ToList(),
+            ZoneBreakdown: snap.ZoneBreakdown
+                .Select(z => new PhotoZoneStatDto(z.Zone, z.Total, z.Matched, z.Published, z.Review, z.Failed, z.Discarded))
+                .ToList(),
+            TopDiscardReasons: snap.TopDiscardReasons
+                .Select(r => new PhotoReasonCountDto(r.Code, r.Count))
+                .ToList());
     }
 }

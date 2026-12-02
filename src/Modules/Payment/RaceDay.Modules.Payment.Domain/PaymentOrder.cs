@@ -196,7 +196,7 @@ public sealed class PaymentOrder : AggregateRoot
             return _transactions.Last(t => t.Status == PaymentTransactionStatus.Succeeded);
         }
 
-        if (Status is not (PaymentStatus.Pending or PaymentStatus.Failed))
+        if (Status is not (PaymentStatus.Pending or PaymentStatus.Failed or PaymentStatus.Expired or PaymentStatus.Cancelled))
         {
             throw new DomainException($"Không thể mark paid từ trạng thái {Status}.");
         }

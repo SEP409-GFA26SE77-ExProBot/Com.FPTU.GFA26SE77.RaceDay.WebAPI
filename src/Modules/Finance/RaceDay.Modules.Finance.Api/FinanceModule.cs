@@ -7,6 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using RaceDay.Modules.Finance.Application.Admin;
 using RaceDay.Modules.Finance.Application.Payouts;
+using RaceDay.Modules.Finance.Application.Reconciliation;
 using RaceDay.Modules.Finance.Application.Refunds;
 using RaceDay.Modules.Finance.Application.Wallet;
 using RaceDay.Modules.Finance.Infrastructure;
@@ -67,6 +68,24 @@ public static class FinanceModule
         organizer.MapGet("/events/{eventId:guid}/summary", async (Guid eventId, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new GetEventFinanceSummaryQuery(eventId), ct)));
 
+        organizer.MapGet("/events/{eventId:guid}/reconciliation", async (
+            Guid eventId, int? page, int? pageSize, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(
+                new GetOrganizerEventReconciliationQuery(eventId, page ?? 1, pageSize ?? 20), ct)))
+            .WithSummary("Đối soát thanh toán PayOS vs sổ cái của 1 giải (Organizer)");
+
+        organizer.MapPost("/events/{eventId:guid}/reconcile", async (Guid eventId, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new ReconcileOrganizerEventCommand(eventId), ct)))
+            .WithSummary("Chạy đồng bộ PayOS và đối soát sổ cái của 1 giải (Organizer)");
+
+        organizer.MapGet("/events/{eventId:guid}/settlement", async (Guid eventId, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new GetOrganizerEventSettlementQuery(eventId), ct)))
+            .WithSummary("Bảng quyết toán chi tiết của 1 giải (Organizer)");
+
+        organizer.MapGet("/settlements", async (int? page, int? pageSize, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new ListOrganizerSettlementsQuery(page ?? 1, pageSize ?? 20), ct)))
+            .WithSummary("Danh sách quyết toán các giải của Organizer");
+
         var runner = api.MapGroup("/runner").RequireAuthorization(AuthPolicies.PublicUser);
 
         runner.MapGet("/refunds", async (IMediator m, CancellationToken ct) =>
@@ -120,12 +139,69 @@ public static class FinanceModule
             Results.Ok(await m.Send(new RejectSystemErrorRefundCommand(id, body.Reason), ct)))
             .WithSummary("Từ chối khiếu nại lỗi hệ thống");
 
-        // Finance ops UI/API admin đã gỡ — payout + system-error-refunds chỉ /finance/manager.
-        // Platform fee / refund policy = seed mặc định trong DB.
+        MapOpsReconciliationAndSettlement(manager, requireAdmin: false);
+
+        // Admin-only reconciliation & settlement under /admin/v1/finance (blocked on public Gateway).
+        var admin = app.MapGroup("/admin/v1/finance")
+            .WithTags(ApiTags.Finance)
+            .RequireAuthorization(AuthPolicies.AdminOnly)
+            .RequireRateLimiting("admin");
+
+        MapOpsReconciliationAndSettlement(admin, requireAdmin: true);
 
         return app;
     }
 
+    private static void MapOpsReconciliationAndSettlement(RouteGroupBuilder group, bool requireAdmin)
+    {
+        group.MapGet("/reconciliation", async (
+            Guid? eventId, bool? onlyMismatches, int? page, int? pageSize, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(
+                new GetPlatformReconciliationQuery(eventId, onlyMismatches == true, page ?? 1, pageSize ?? 20, requireAdmin),
+                ct)))
+            .WithSummary("Báo cáo đối soát thanh toán toàn sàn / theo giải");
+
+        group.MapGet("/reconciliation/events/{eventId:guid}", async (
+            Guid eventId, int? page, int? pageSize, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(
+                new GetPlatformEventReconciliationQuery(eventId, page ?? 1, pageSize ?? 20, requireAdmin),
+                ct)))
+            .WithSummary("Chi tiết đối soát giao dịch của 1 giải");
+
+        group.MapPost("/reconciliation/run", async (
+            RunReconciliationBody? body, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(
+                new RunPaymentReconciliationCommand(body?.EventId, body?.LookbackDays ?? 30, requireAdmin),
+                ct)))
+            .WithSummary("Quét PayOS (nếu live) + đồng bộ lại sổ cái các giải");
+
+        group.MapPost("/reconciliation/late-payments/{paymentId:guid}/resolve", async (
+            Guid paymentId, ResolveLatePaymentBody? body, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(
+                new ResolveLatePaymentCommand(paymentId, body?.Mode ?? "auto", requireAdmin),
+                ct)))
+            .WithSummary("Xử lý giao dịch thanh toán muộn còn lệch (khôi phục nếu còn slot hoặc tạo refund chờ duyệt)");
+
+        group.MapGet("/settlements", async (
+            string? status, string? search, int? page, int? pageSize, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(
+                new ListPlatformSettlementsQuery(status, search, page ?? 1, pageSize ?? 20, requireAdmin),
+                ct)))
+            .WithSummary("Bảng quyết toán các giải trên sàn");
+
+        group.MapGet("/settlements/{eventId:guid}", async (Guid eventId, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new GetPlatformEventSettlementQuery(eventId, requireAdmin), ct)))
+            .WithSummary("Chi tiết quyết toán 1 giải");
+
+        group.MapGet("/settlements/export", async (string? status, string? search, IMediator m, CancellationToken ct) =>
+        {
+            var bytes = await m.Send(new ExportSettlementsCsvQuery(status, search, requireAdmin), ct);
+            return Results.File(bytes, "text/csv; charset=utf-8", $"raceday-settlements-{DateTime.UtcNow:yyyyMMdd}.csv");
+        })
+        .WithSummary("Xuất CSV bảng quyết toán các giải");
+    }
+
+    private sealed record RunReconciliationBody(Guid? EventId = null, int LookbackDays = 30);
     private sealed record ConfirmTransferBody(string ReceiptUrl);
     private sealed record RejectBody(string Reason);
 }

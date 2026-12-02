@@ -121,4 +121,98 @@ public class PhotographerAuthAndUploadTests
             BulkUploadPhotosCommandHandler.EnsurePhotographerAsync(
                 EventId, UserId, staff, CancellationToken.None));
     }
+
+    [Fact]
+    public async Task Process_ModeFailed_And_ReclaimStuck_Retries_Without_Touching_Discarded()
+    {
+        var staff = Substitute.For<IEventStaffAccessQuery>();
+        staff.IsActivePhotographerAsync(EventId, UserId, Arg.Any<CancellationToken>()).Returns(true);
+        var current = Substitute.For<ICurrentUserAccessor>();
+        current.UserId.Returns(UserId);
+
+        var failed = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/f.jpg", "sha1", "f.jpg", "image/jpeg", 10);
+        failed.MarkFailed("ocr_timeout");
+
+        var stuck = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/s.jpg", "sha2", "s.jpg", "image/jpeg", 10);
+        stuck.MarkProcessing("job-old");
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.ListFailedForProcessAsync(EventId, 500, Arg.Any<CancellationToken>())
+            .Returns([failed]);
+        photos.ListStuckProcessingByEventAsync(EventId, Arg.Any<TimeSpan>(), 200, Arg.Any<CancellationToken>())
+            .Returns([stuck]);
+
+        var uow = Substitute.For<IPhotoUnitOfWork>();
+        var result = await new ProcessPendingPhotosCommandHandler(photos, uow, current, staff)
+            .Handle(new ProcessPendingPhotosCommand(EventId, Mode: "failed", ReclaimStuck: true), CancellationToken.None);
+
+        Assert.Equal(2, result.QueuedCount);
+        Assert.Equal(1, result.FailedRetriedCount);
+        Assert.Equal(1, result.ReclaimedStuckCount);
+        Assert.Equal(PhotoStatus.Queued, failed.Status);
+        Assert.Equal(PhotoStatus.Queued, stuck.Status);
+        await uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Analytics_Query_Returns_Telemetry_From_Repository_Snapshot()
+    {
+        var staff = Substitute.For<IEventStaffAccessQuery>();
+        staff.IsActivePhotographerAsync(EventId, UserId, Arg.Any<CancellationToken>()).Returns(true);
+        var current = Substitute.For<ICurrentUserAccessor>();
+        current.UserId.Returns(UserId);
+
+        var ocrSettings = Substitute.For<IPhotoOcrSettings>();
+        ocrSettings.ThresholdAuto.Returns(0.85);
+        ocrSettings.ThresholdReviewMin.Returns(0.55);
+        ocrSettings.WorkerMaxParallel.Returns(2);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetEventAnalyticsSnapshotAsync(EventId, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(new PhotoAnalyticsSnapshot(
+                TotalPhotos: 100,
+                Pending: 5,
+                Queued: 3,
+                Processing: 2,
+                StuckProcessing: 1,
+                Failed: 4,
+                Matched: 60,
+                ManualCorrected: 10,
+                NeedsReview: 6,
+                RunnerReported: 1,
+                Discarded: 9,
+                ReadyToPublish: 20,
+                Published: 50,
+                OpenDisputes: 2,
+                ApprovedDisputes: 3,
+                RejectedDisputes: 1,
+                OpenWrongTagDisputes: 1,
+                OpenRemovalDisputes: 1,
+                TotalStorageBytes: 120_000_000,
+                AvgSizeBytes: 1_200_000,
+                AvgProcessingSeconds: 1.85,
+                P50ProcessingSeconds: 1.4,
+                P95ProcessingSeconds: 4.2,
+                AvgOcrConfidence: 0.912,
+                OcrTagCount: 80,
+                ManualTagCount: 10,
+                LastHourProcessed: 42,
+                Last24HoursProcessed: 86,
+                ConfidenceHistogram: [("gte_95", "≥ 95%", 50)],
+                HourlyThroughput: [("10:00", 40, 4, 2, 1)],
+                ZoneBreakdown: [("Vạch đích", 60, 48, 40, 3, 2, 4)],
+                TopDiscardReasons: [("no_bib", 5)]));
+
+        var dto = await new GetPhotoAnalyticsQueryHandler(photos, current, staff, ocrSettings)
+            .Handle(new GetPhotoAnalyticsQuery(EventId), CancellationToken.None);
+
+        Assert.Equal(100, dto.TotalPhotos);
+        Assert.Equal(4, dto.Failed);
+        Assert.Equal(1, dto.StuckProcessing);
+        Assert.Equal(4.2, dto.P95ProcessingSeconds);
+        Assert.Equal(2, dto.WorkerMaxParallel);
+        Assert.Single(dto.ZoneBreakdown);
+    }
 }

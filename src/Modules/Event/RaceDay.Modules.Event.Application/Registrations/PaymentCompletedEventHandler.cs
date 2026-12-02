@@ -1,7 +1,9 @@
 using MediatR;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Payment.Contracts.Events;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Messaging;
@@ -27,6 +29,12 @@ public sealed class PaymentCompletedEventHandler(
         var reg = await registrations.GetByIdAsync(paid.RegistrationId, cancellationToken)
             ?? throw new DomainException($"Registration {paid.RegistrationId} not found for payment.");
 
+        if (reg.Status == RegistrationStatus.Cancelled)
+        {
+            await HandleLatePaymentAsync(reg, paid, cancellationToken);
+            return;
+        }
+
         if (reg.Status != RegistrationStatus.PendingPayment)
         {
             return;
@@ -43,7 +51,12 @@ public sealed class PaymentCompletedEventHandler(
         {
             if (!await events.TryReserveDistanceSlotAsync(reg.DistanceId, cancellationToken))
             {
-                throw new DomainException("Cự ly đã hết slot sau khi thanh toán.");
+                await TriggerLatePaymentRefundAsync(
+                    reg,
+                    paid,
+                    "[Thanh toán muộn] Giữ chỗ đã hết hạn và cự ly không còn slot — tạo yêu cầu hoàn 100% chờ Manager duyệt.",
+                    cancellationToken);
+                return;
             }
 
             race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken)
@@ -52,9 +65,197 @@ public sealed class PaymentCompletedEventHandler(
         }
 
         reg.MarkPaidPendingApproval();
+        await FinalizePaidRegistrationAsync(reg, race, distance, paid, cancellationToken);
+    }
+
+    private async Task HandleLatePaymentAsync(
+        EventRegistration reg,
+        PaymentCompletedIntegrationEvent paid,
+        CancellationToken cancellationToken)
+    {
+        var race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken);
+        if (race is null)
+        {
+            await TriggerLatePaymentRefundAsync(
+                reg,
+                paid,
+                "[Thanh toán muộn] Không tìm thấy giải sau khi thanh toán muộn — chờ Manager duyệt hoàn 100%.",
+                cancellationToken);
+            return;
+        }
+
+        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
+        {
+            await TriggerLatePaymentRefundAsync(
+                reg,
+                paid,
+                "[Thanh toán muộn] Bạn đã có đăng ký hiệu lực khác trên giải này — tạo yêu cầu hoàn 100% chờ Manager duyệt.",
+                cancellationToken);
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        var canReopen = LatePaymentSupport.CanReopenForLatePayment(race, now);
+
+        if (!canReopen || !await events.TryReserveDistanceSlotAsync(reg.DistanceId, cancellationToken))
+        {
+            var reason = !canReopen
+                ? "[Thanh toán muộn] Giải đã đóng đăng ký hoặc tạm ngưng sau khi hết giữ chỗ — tạo yêu cầu hoàn 100% chờ Manager duyệt."
+                : "[Thanh toán muộn] Hết thời gian giữ chỗ và cự ly đã hết slot — tạo yêu cầu hoàn 100% chờ Manager duyệt.";
+            await TriggerLatePaymentRefundAsync(reg, paid, reason, cancellationToken);
+            return;
+        }
+
+        race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giải.");
+        var distance = race.GetDistance(reg.DistanceId);
+
+        reg.RestoreFromLatePayment();
+        await LatePaymentSupport.FinalizePaidRegistrationAsync(
+            reg, race, distance, paid.Amount, paid.Currency,
+            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken);
+
+        await eventBus.PublishAsync(
+            new LatePaymentRestoredIntegrationEvent(paid.PaymentId, reg.Id, reg.EventId, reg.UserId),
+            cancellationToken);
+        logger.LogInformation(
+            "Late payment {PaymentId} restored cancelled registration {RegistrationId} on event {EventId}.",
+            paid.PaymentId, reg.Id, reg.EventId);
+    }
+
+    private Task FinalizePaidRegistrationAsync(
+        EventRegistration reg,
+        RaceEvent race,
+        EventDistance distance,
+        PaymentCompletedIntegrationEvent paid,
+        CancellationToken cancellationToken)
+        => LatePaymentSupport.FinalizePaidRegistrationAsync(
+            reg, race, distance, paid.Amount, paid.Currency,
+            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken);
+
+    private async Task TriggerLatePaymentRefundAsync(
+        EventRegistration reg,
+        PaymentCompletedIntegrationEvent paid,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        reg.RecordLatePaymentRefundPending(reason);
+        registrations.Update(reg);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        await eventBus.PublishAsync(
+            new LatePaymentRefundRequiredIntegrationEvent(
+                paid.PaymentId,
+                reg.Id,
+                reg.EventId,
+                reg.UserId,
+                paid.Amount,
+                paid.Currency,
+                reason),
+            cancellationToken);
+
+        logger.LogWarning(
+            "Late payment {PaymentId} could not restore registration {RegistrationId} — created Manager refund claim.",
+            paid.PaymentId, reg.Id);
+    }
+}
+
+/// <summary>
+/// Khôi phục đơn Cancelled khi đối soát phát hiện đã thanh toán muộn (Option A).
+/// Trả true nếu còn slot và khôi phục thành công; false nếu hết slot / không thể khôi phục.
+/// </summary>
+public sealed record RestoreLateRegistrationCommand(Guid RegistrationId) : IRequest<bool>;
+
+public sealed class RestoreLateRegistrationCommandHandler(
+    IRaceEventRepository events,
+    IEventRegistrationRepository registrations,
+    IEventUnitOfWork unitOfWork,
+    IEventBus eventBus,
+    IEmailSender emailSender,
+    ILogger<RestoreLateRegistrationCommandHandler> logger) : IRequestHandler<RestoreLateRegistrationCommand, bool>
+{
+    public async Task<bool> Handle(RestoreLateRegistrationCommand request, CancellationToken cancellationToken)
+    {
+        var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken);
+        if (reg is null || reg.Status != RegistrationStatus.Cancelled)
+        {
+            return false;
+        }
+
+        var race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken);
+        if (race is null)
+        {
+            return false;
+        }
+
+        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        if (!LatePaymentSupport.CanReopenForLatePayment(race, now)
+            || !await events.TryReserveDistanceSlotAsync(reg.DistanceId, cancellationToken))
+        {
+            return false;
+        }
+
+        race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giải.");
+        var distance = race.GetDistance(reg.DistanceId);
+        reg.RestoreFromLatePayment();
+        await LatePaymentSupport.FinalizePaidRegistrationAsync(
+            reg,
+            race,
+            distance,
+            reg.QuotedAmount ?? distance.Price,
+            distance.Currency,
+            events,
+            registrations,
+            unitOfWork,
+            eventBus,
+            emailSender,
+            logger,
+            cancellationToken);
+
+        await eventBus.PublishAsync(
+            new LatePaymentRestoredIntegrationEvent(Guid.Empty, reg.Id, reg.EventId, reg.UserId),
+            cancellationToken);
+
+        return true;
+    }
+}
+
+internal static class LatePaymentSupport
+{
+    public static bool HasActiveSibling(IReadOnlyList<EventRegistration> siblings, Guid currentRegId)
+        => siblings.Any(x =>
+            x.Id != currentRegId
+            && x.Status is RegistrationStatus.PendingApproval or RegistrationStatus.Confirmed or RegistrationStatus.Finished);
+
+    public static bool CanReopenForLatePayment(RaceEvent race, DateTime utcNow)
+        => race.Status == RaceEventStatus.RegistrationOpen
+           && !race.IsPackageExpired(utcNow)
+           && (race.RegistrationClosesAtUtc is null || race.RegistrationClosesAtUtc > utcNow);
+
+    public static async Task FinalizePaidRegistrationAsync(
+        EventRegistration reg,
+        RaceEvent race,
+        EventDistance distance,
+        decimal paidAmount,
+        string paidCurrency,
+        IRaceEventRepository events,
+        IEventRegistrationRepository registrations,
+        IEventUnitOfWork unitOfWork,
+        IEventBus eventBus,
+        IEmailSender emailSender,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
         registrations.Update(reg);
 
-        // Hủy các đơn chờ TT khác cùng giải (tránh 1 user nhiều cự ly pending) + nhả hold.
         var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
         foreach (var unpaid in siblings.Where(x =>
                      x.Id != reg.Id && x.Status == RegistrationStatus.PendingPayment))
@@ -91,7 +292,7 @@ public sealed class PaymentCompletedEventHandler(
         try
         {
             await emailSender.SendAsync(
-                RegistrationEmailTemplates.PaymentReceived(reg, race, distance, paid.Amount, paid.Currency),
+                RegistrationEmailTemplates.PaymentReceived(reg, race, distance, paidAmount, paidCurrency),
                 cancellationToken);
         }
         catch (Exception ex)
