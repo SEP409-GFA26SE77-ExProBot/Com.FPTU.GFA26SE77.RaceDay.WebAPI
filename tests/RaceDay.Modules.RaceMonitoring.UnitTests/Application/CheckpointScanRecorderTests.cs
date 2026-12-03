@@ -204,8 +204,114 @@ public class CheckpointScanRecorderTests
         Assert.Equal(CheckpointScanRecorder.AcceptedOutcome, result.Outcome);
     }
 
+    [Theory]
+    [InlineData("Finish", 1)]
+    [InlineData("finish", 1)]
+    [InlineData("Start", 1)] // A delayed start also reconciles an already saved finish.
+    [InlineData("Water", 0)]
+    public async Task Timing_checkpoint_reconciles_result_from_saved_timestamps(string type, int calls)
+    {
+        var finishes = Substitute.For<IRegistrationChipFinishRecorder>();
+        var harness = Harness(checkpointType: type, chipFinishRecorder: finishes);
+        harness.UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(1);
+        var start = Sample(ScanMethod.RFID).ScannedAtUtc;
+        var finish = start.AddHours(1);
+        harness.Scans.GetFirstPassageAtAsync(RegistrationId, Arg.Any<IReadOnlyCollection<Guid>>(), null,
+            Arg.Any<CancellationToken>()).Returns(start);
+        harness.Scans.GetFirstPassageAtAsync(RegistrationId, Arg.Any<IReadOnlyCollection<Guid>>(), start,
+            Arg.Any<CancellationToken>()).Returns(finish);
+
+        await harness.Recorder.RecordAsync(Sample(ScanMethod.RFID), CancellationToken.None);
+
+        await finishes.Received(calls).RecordAsync(RegistrationId, EventId, start, finish, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Retry_after_result_write_failure_repairs_without_duplicate_logs()
+    {
+        var finishes = Substitute.For<IRegistrationChipFinishRecorder>();
+        var harness = Harness(checkpointType: "Finish", chipFinishRecorder: finishes);
+        harness.UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(1);
+        var scan = Sample(ScanMethod.RFID);
+        var start = scan.ScannedAtUtc.AddHours(-1);
+        harness.Scans.GetFirstPassageAtAsync(RegistrationId, Arg.Any<IReadOnlyCollection<Guid>>(), null,
+            Arg.Any<CancellationToken>()).Returns(start);
+        harness.Scans.GetFirstPassageAtAsync(RegistrationId, Arg.Any<IReadOnlyCollection<Guid>>(), start,
+            Arg.Any<CancellationToken>()).Returns(scan.ScannedAtUtc);
+        finishes.RecordAsync(RegistrationId, EventId, start, scan.ScannedAtUtc, Arg.Any<CancellationToken>())
+            .Returns(_ => throw new InvalidOperationException("temporary write failure"), _ => true);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Recorder.RecordAsync(scan, CancellationToken.None));
+        harness.Scans.GetByIdAsync(scan.ScanId, Arg.Any<CancellationToken>()).Returns(
+            CheckpointScan.Create(RegistrationId, CheckpointId, ScanMethod.RFID, scan.ScannedAtUtc, scan.ScanId));
+        var retry = await harness.Recorder.RecordAsync(scan, CancellationToken.None);
+
+        Assert.Equal(CheckpointScanRecorder.DuplicateOutcome, retry.Outcome);
+        harness.Scans.Received(1).Add(Arg.Any<CheckpointScan>());
+        harness.Logs.Received(1).Add(Arg.Any<RaceEventLog>());
+        await finishes.Received(2).RecordAsync(RegistrationId, EventId, start, scan.ScannedAtUtc, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Start_without_saved_finish_does_not_finalize_result()
+    {
+        var finishes = Substitute.For<IRegistrationChipFinishRecorder>();
+        var harness = Harness(checkpointType: "Start", chipFinishRecorder: finishes);
+        harness.UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(1);
+        await harness.Recorder.RecordAsync(Sample(ScanMethod.RFID), CancellationToken.None);
+        await finishes.DidNotReceiveWithAnyArgs().RecordAsync(default, default, default, default, default);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Three_scans_only_finalize_when_start_and_finish_are_saved(bool finishUploadedFirst)
+    {
+        var finishes = Substitute.For<IRegistrationChipFinishRecorder>();
+        var harness = Harness(chipFinishRecorder: finishes, chipStartRecorder: Substitute.For<IRegistrationChipStartRecorder>());
+        var startId = Guid.NewGuid();
+        var finishId = Guid.NewGuid();
+        var otherDistanceFinishId = Guid.NewGuid();
+        var course = new[]
+        {
+            new EventCheckpointInfo(startId, EventId, DistanceId, "Start", Type: "Start"),
+            new EventCheckpointInfo(CheckpointId, EventId, DistanceId, "Water", Type: "Water"),
+            new EventCheckpointInfo(finishId, EventId, DistanceId, "Finish", Type: "Finish"),
+            new EventCheckpointInfo(otherDistanceFinishId, EventId, Guid.NewGuid(), "Other finish", Type: "Finish"),
+        };
+        foreach (var checkpoint in course)
+            harness.Checkpoints.GetAsync(checkpoint.CheckpointId, Arg.Any<CancellationToken>()).Returns(checkpoint);
+        harness.Checkpoints.ListByEventAsync(EventId, Arg.Any<CancellationToken>()).Returns(course);
+
+        var saved = new List<CheckpointScan>();
+        harness.Scans.When(repository => repository.Add(Arg.Any<CheckpointScan>()))
+            .Do(call => saved.Add(call.Arg<CheckpointScan>()));
+        harness.UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(1);
+        harness.Scans.GetFirstPassageAtAsync(RegistrationId, Arg.Any<IReadOnlyCollection<Guid>>(),
+            Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(call =>
+                saved.Where(scan => call.ArgAt<IReadOnlyCollection<Guid>>(1).Contains(scan.CheckpointId)
+                        && (!call.ArgAt<DateTime?>(2).HasValue || scan.ScannedAtUtc >= call.ArgAt<DateTime?>(2)))
+                    .Select(scan => (DateTime?)scan.ScannedAtUtc).Min());
+
+        var start = Sample(ScanMethod.RFID) with { CheckpointId = startId };
+        var middle = Sample(ScanMethod.RFID) with { ScannedAtUtc = start.ScannedAtUtc.AddMinutes(30) };
+        var finish = Sample(ScanMethod.RFID) with { CheckpointId = finishId, ScannedAtUtc = start.ScannedAtUtc.AddHours(1) };
+        // A scan at another distance must not be selected as this runner's finish.
+        saved.Add(CheckpointScan.Create(RegistrationId, otherDistanceFinishId, ScanMethod.RFID, start.ScannedAtUtc.AddSeconds(1)));
+
+        await harness.Recorder.RecordAsync(finishUploadedFirst ? finish : start, default);
+        await harness.Recorder.RecordAsync(middle, default);
+        await finishes.DidNotReceive().RecordAsync(RegistrationId, EventId, start.ScannedAtUtc, finish.ScannedAtUtc, default);
+        await harness.Recorder.RecordAsync(finishUploadedFirst ? start : finish, default);
+
+        await finishes.Received(1).RecordAsync(RegistrationId, EventId, start.ScannedAtUtc, finish.ScannedAtUtc, default);
+        harness.Logs.Received(3).Add(Arg.Any<RaceEventLog>());
+        harness.Publisher.Received(3).Publish(Arg.Any<RaceEventLogNotification>());
+    }
+
     private static HarnessState Harness(string status = "Confirmed", Guid? checkpointDistanceId = null,
-        string? checkpointType = null, IRegistrationChipStartRecorder? chipStartRecorder = null)
+        string? checkpointType = null, IRegistrationChipStartRecorder? chipStartRecorder = null,
+        IRegistrationChipFinishRecorder? chipFinishRecorder = null)
     {
         var registrations = Substitute.For<IEventRegistrationRaceQuery>();
         registrations.GetByIdAsync(RegistrationId, Arg.Any<CancellationToken>())
@@ -214,6 +320,11 @@ public class CheckpointScanRecorderTests
         checkpoints.GetAsync(CheckpointId, Arg.Any<CancellationToken>())
             .Returns(new EventCheckpointInfo(CheckpointId, EventId, checkpointDistanceId ?? DistanceId, "Checkpoint 1 (KM 5)",
                 Type: checkpointType));
+        checkpoints.ListByEventAsync(EventId, Arg.Any<CancellationToken>()).Returns(new[]
+        {
+            new EventCheckpointInfo(Guid.NewGuid(), EventId, DistanceId, "Start", Type: "Start"),
+            new EventCheckpointInfo(Guid.NewGuid(), EventId, DistanceId, "Finish", Type: "Finish"),
+        });
         var scans = Substitute.For<ICheckpointScanRepository>();
         var logs = Substitute.For<IRaceEventLogRepository>();
         var unitOfWork = Substitute.For<IRaceMonitoringUnitOfWork>();
@@ -228,8 +339,9 @@ public class CheckpointScanRecorderTests
             new RaceEventLogChipStarts(checkpoints, logs),
             Substitute.For<ICutoffWarningPassageResolver>(),
             NullLogger<CheckpointScanRecorder>.Instance,
-            chipStartRecorder);
-        return new HarnessState(recorder, scans, logs, unitOfWork, publisher);
+            chipStartRecorder,
+            chipFinishRecorder);
+        return new HarnessState(recorder, scans, logs, unitOfWork, publisher, checkpoints);
     }
 
     private sealed record HarnessState(
@@ -237,5 +349,6 @@ public class CheckpointScanRecorderTests
         ICheckpointScanRepository Scans,
         IRaceEventLogRepository Logs,
         IRaceMonitoringUnitOfWork UnitOfWork,
-        IRaceEventLogPublisher Publisher);
+        IRaceEventLogPublisher Publisher,
+        IEventCheckpointQuery Checkpoints);
 }

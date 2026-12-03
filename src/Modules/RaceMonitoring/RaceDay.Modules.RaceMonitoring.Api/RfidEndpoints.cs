@@ -41,7 +41,8 @@ internal static class RfidEndpoints
                 + "Tra reader → event/checkpoint và tag → registration trong phạm vi giải, "
                 + "rồi ghi một lượt checkpoint qua CheckpointScanRecorder. "
                 + "Cùng readId trả outcome Duplicate và không tạo dòng timeline thứ hai. "
-                + "Không ghi passage chính thức và không gọi nghiệp vụ Start/Finish.");
+                + "Checkpoint Start ghi giờ chip; Finish có giờ Start hợp lệ tự tính kết quả và đưa VĐV lên BXH organizer. "
+                + "Kết quả dùng thời điểm quét, không dùng thời điểm upload. Không tự công bố BXH public.");
     }
 
     internal static void MapRfidGatewayEndpoints(this RouteGroupBuilder api)

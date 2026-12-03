@@ -43,7 +43,7 @@ public sealed class IngestTimingReadCommandValidator : AbstractValidator<IngestT
 
 /// <summary>
 /// Nhận TimingRead rồi chỉ gọi CheckpointScanRecorder.
-/// Start/Finish và passage chính thức của module Event không đi qua lệnh này.
+/// Recorder đồng bộ giờ chip Start/Finish và kết quả của module Event từ lượt quét đã lưu.
 /// </summary>
 public sealed class IngestTimingReadCommandHandler(
     ITimingReadResolver resolver,
