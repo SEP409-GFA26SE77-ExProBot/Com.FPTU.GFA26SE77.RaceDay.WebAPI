@@ -75,6 +75,14 @@ public sealed class RefundRequestRepository(FinanceDbContext db) : IRefundReques
         => await db.RefundRequests.Where(x => x.UserId == userId)
             .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<RefundRequest>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default)
+        => await db.RefundRequests.Where(x => x.EventId == eventId)
+            .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<RefundRequest>> ListAllAsync(CancellationToken cancellationToken = default)
+        => await db.RefundRequests
+            .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<RefundRequest>> ListSystemErrorClaimsAsync(
         bool pendingOnly,
         CancellationToken cancellationToken = default)

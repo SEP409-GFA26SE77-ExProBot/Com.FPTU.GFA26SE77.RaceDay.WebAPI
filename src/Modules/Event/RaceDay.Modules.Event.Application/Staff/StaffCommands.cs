@@ -23,7 +23,8 @@ public sealed record EventStaffMemberDto(
     IReadOnlyList<StaffStationItemDto> Stations,
     DateTime CreatedAt,
     Guid? UserId,
-    bool AccountLocked);
+    bool AccountLocked,
+    string? Username = null);
 
 public sealed record InviteEventStaffRequest(
     string Role,
@@ -83,7 +84,10 @@ public sealed record RevokeEventStaffCommand(Guid EventId, Guid MemberId) : IReq
 
 internal static class EventStaffMapper
 {
-    public static EventStaffMemberDto ToDto(EventStaffMember m, bool accountLocked = false)
+    public static EventStaffMemberDto ToDto(
+        EventStaffMember m,
+        bool accountLocked = false,
+        string? username = null)
     {
         var stations = m.GetStations()
             .Select(s => new StaffStationItemDto(s.StationId, s.StationLabel))
@@ -101,7 +105,8 @@ internal static class EventStaffMapper
             stations,
             m.CreatedAtUtc,
             m.UserId,
-            accountLocked);
+            accountLocked,
+            username);
     }
 
     public static IReadOnlyList<StaffStationAssignment> ResolveStations(
@@ -154,14 +159,26 @@ internal static class EventStaffMapper
         CancellationToken cancellationToken)
     {
         var locked = false;
+        string? username = null;
         if (m.UserId is { } uid)
         {
-            locked = await mediator.Send(
-                new RaceDay.Modules.Iam.Application.Users.Queries.IsUserLockedQuery(uid),
+            var summaries = await mediator.Send(
+                new RaceDay.Modules.Iam.Application.Users.Queries.GetUsersAccessSummaryQuery([uid]),
                 cancellationToken);
+            if (summaries is not null && summaries.TryGetValue(uid, out var summary))
+            {
+                locked = summary.IsLocked;
+                username = summary.Username;
+            }
+            else
+            {
+                locked = await mediator.Send(
+                    new RaceDay.Modules.Iam.Application.Users.Queries.IsUserLockedQuery(uid),
+                    cancellationToken);
+            }
         }
 
-        return ToDto(m, locked);
+        return ToDto(m, locked, username);
     }
 }
 
@@ -216,10 +233,38 @@ public sealed class ListEventStaffQueryHandler(
         }
 
         var list = await staff.ListByEventAsync(request.EventId, role, cancellationToken);
+        var userIds = list
+            .Where(m => m.UserId is { } uid && uid != Guid.Empty)
+            .Select(m => m.UserId!.Value)
+            .Distinct()
+            .ToArray();
+
+        IReadOnlyDictionary<Guid, RaceDay.Modules.Iam.Application.Users.Queries.UserAccessSummaryDto> summaries =
+            userIds.Length > 0
+                ? await mediator.Send(
+                    new RaceDay.Modules.Iam.Application.Users.Queries.GetUsersAccessSummaryQuery(userIds),
+                    cancellationToken)
+                  ?? new Dictionary<Guid, RaceDay.Modules.Iam.Application.Users.Queries.UserAccessSummaryDto>()
+                : new Dictionary<Guid, RaceDay.Modules.Iam.Application.Users.Queries.UserAccessSummaryDto>();
+
         var result = new List<EventStaffMemberDto>(list.Count);
         foreach (var m in list)
         {
-            result.Add(await EventStaffMapper.ToDtoWithLockAsync(m, mediator, cancellationToken));
+            if (m.UserId is { } uid && summaries.TryGetValue(uid, out var summary))
+            {
+                result.Add(EventStaffMapper.ToDto(m, summary.IsLocked, summary.Username));
+            }
+            else if (m.UserId is { } fallbackUid)
+            {
+                var locked = await mediator.Send(
+                    new RaceDay.Modules.Iam.Application.Users.Queries.IsUserLockedQuery(fallbackUid),
+                    cancellationToken);
+                result.Add(EventStaffMapper.ToDto(m, locked));
+            }
+            else
+            {
+                result.Add(EventStaffMapper.ToDto(m));
+            }
         }
 
         return result;
@@ -295,7 +340,7 @@ public sealed class InviteEventStaffCommandHandler(
         await staff.AddAsync(member, cancellationToken);
         await uow.SaveChangesAsync(cancellationToken);
         return new InviteEventStaffResult(
-            EventStaffMapper.ToDto(member),
+            EventStaffMapper.ToDto(member, accountLocked: false, provisioned.Username),
             provisioned.Username,
             provisioned.PlainPassword,
             provisioned.PasswordSentByEmail);

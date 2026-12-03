@@ -42,7 +42,53 @@ public sealed record BulkUploadResultDto(
     IReadOnlyList<Guid> PhotoIds);
 
 public sealed record ProcessPhotosResultDto(
-    int QueuedCount);
+    int QueuedCount,
+    int FailedRetriedCount = 0,
+    int ReclaimedStuckCount = 0,
+    int RemainingPendingCount = 0,
+    int ActiveQueueCount = 0);
+
+public sealed record PhotoConfidenceBucketDto(string Bucket, string Label, int Count);
+public sealed record PhotoHourlyPointDto(string HourLabel, int Matched, int Review, int Discarded, int Failed);
+public sealed record PhotoZoneStatDto(string Zone, int Total, int Matched, int Published, int Review, int Failed, int Discarded);
+public sealed record PhotoReasonCountDto(string Code, int Count);
+
+public sealed record PhotoAnalyticsDto(
+    int TotalPhotos,
+    int Pending,
+    int Queued,
+    int Processing,
+    int StuckProcessing,
+    int Failed,
+    int Matched,
+    int ManualCorrected,
+    int NeedsReview,
+    int RunnerReported,
+    int Discarded,
+    int ReadyToPublish,
+    int Published,
+    int OpenDisputes,
+    int ApprovedDisputes,
+    int RejectedDisputes,
+    int OpenWrongTagDisputes,
+    int OpenRemovalDisputes,
+    long TotalStorageBytes,
+    double AvgSizeBytes,
+    double AvgProcessingSeconds,
+    double P50ProcessingSeconds,
+    double P95ProcessingSeconds,
+    double AvgOcrConfidence,
+    int OcrTagCount,
+    int ManualTagCount,
+    int LastHourProcessed,
+    int Last24HoursProcessed,
+    int WorkerMaxParallel,
+    double ThresholdAuto,
+    double ThresholdReviewMin,
+    IReadOnlyList<PhotoConfidenceBucketDto> ConfidenceHistogram,
+    IReadOnlyList<PhotoHourlyPointDto> HourlyThroughput,
+    IReadOnlyList<PhotoZoneStatDto> ZoneBreakdown,
+    IReadOnlyList<PhotoReasonCountDto> TopDiscardReasons);
 
 public sealed record PagedPhotosDto(
     IReadOnlyList<PhotoListItemDto> Items,
