@@ -489,6 +489,22 @@ public sealed class RaceEvent : AggregateRoot
         Touch();
     }
 
+    /// <summary>
+    /// Dời giờ xuất phát của một cự ly (ngày + giờ Việt Nam, không offset). Dùng cho mô phỏng nên không qua EnsureEditable.
+    /// </summary>
+    public void RescheduleDistanceStart(Guid distanceId, DateOnly eventDate, TimeOnly startAt)
+    {
+        var distance = GetDistance(distanceId);
+        EventDate = eventDate;
+        if (EndDate.HasValue && EndDate.Value < eventDate)
+        {
+            EndDate = null;
+        }
+
+        distance.RescheduleStart(startAt);
+        Touch();
+    }
+
     public EventDistance GetDistance(Guid distanceId)
         => _distances.FirstOrDefault(d => d.Id == distanceId)
            ?? throw new DomainException("Cự ly không thuộc giải này.");
