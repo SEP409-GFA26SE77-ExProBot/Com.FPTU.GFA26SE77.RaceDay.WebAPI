@@ -16,6 +16,7 @@ using RaceDay.Modules.Event.Application.Events.Update;
 using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Application.Registrations;
+using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Application.Reports;
 using RaceDay.Modules.Event.Application.Staff;
 using RaceDay.Modules.Event.Application.Supplies;
@@ -305,6 +306,14 @@ public static class EventModule
             .WithSummary("BTC đặt giờ mở/đóng và địa điểm nhận race kit")
             .WithDescription("Body { opensAt, closesAt, location } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
                 + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát).");
+
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
+            .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
+            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
+            .Produces<SimulationStartNowDto>();
 
         organizerApi.MapGet("/{eventId:guid}/suspension", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetOrganizerSuspensionQuery(eventId), ct)))

@@ -374,6 +374,16 @@ public sealed class EventDistance : Entity
         EndAt = endAt;
     }
 
+    /// <summary>Đặt giờ xuất phát (giờ Việt Nam). Giờ kết thúc nằm trước giờ mới thì bỏ trống.</summary>
+    public void RescheduleStart(TimeOnly startAt)
+    {
+        StartAt = startAt;
+        if (EndAt.HasValue && EndAt.Value < startAt)
+        {
+            EndAt = null;
+        }
+    }
+
     /// <summary>Giữ dải BIB khi replace cự ly (PersistDistanceReplace → entity mới cùng Id).</summary>
     public void RestoreBibConfig(string? prefix, int? rangeStart, int? rangeEnd)
     {
