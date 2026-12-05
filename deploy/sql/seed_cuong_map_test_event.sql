@@ -29,14 +29,14 @@ INSERT INTO event.race_events (
   "Id", "OrganizerUserId", "Name", "Tagline", "Location", coord_lat, coord_lng,
   "EventDate", "EndDate", "StartTime", "Status", org_name, org_email, org_phone,
   org_verified, "TotalRunnersCap", "TicketPricingJson", "MerchandiseJson",
-  "RulesJson", "RewardsJson", "Description", "CreatedAtUtc", "UpdatedAtUtc"
+  "RulesJson", "Description", "CreatedAtUtc", "UpdatedAtUtc"
 )
 SELECT '5aff0000-0000-4000-8000-000000000300', u.user_id,
   'RaceDay Map Test', 'Giải thử chỉnh sửa bản đồ',
   'Hồ Hoàn Kiếm, Hà Nội', 21.0285, 105.8542,
   DATE '2027-01-10', DATE '2027-01-10', TIME '06:00', 'Draft',
   'RaceDay Demo', 'cuong.le@raceday.vn', '0904000004', true, 50,
-  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
+  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb,
   'Dữ liệu local để thử thêm cự ly và chỉnh bản đồ.',
   now(), now()
 FROM iam.users u

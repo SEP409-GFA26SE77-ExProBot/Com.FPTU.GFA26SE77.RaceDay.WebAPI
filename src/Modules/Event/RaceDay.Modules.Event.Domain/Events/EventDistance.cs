@@ -533,6 +533,16 @@ public sealed class EventDistance : Entity
         ResultsPublishedAtUtc = null;
     }
 
+    /// <summary>Kết quả đã công bố thì khóa (danh sách trúng giải dựa trên nó). Muốn sửa phải hủy công bố trước.</summary>
+    public void EnsureResultsEditable()
+    {
+        if (ResultsPublished)
+        {
+            throw new DomainException(
+                $"Kết quả cự ly «{Name}» đã công bố. Hãy hủy công bố trước khi sửa thành tích hoặc trạng thái thi đấu.");
+        }
+    }
+
     /// <summary>Ghép prefix + số 4 chữ số (1 → 0001).</summary>
     public static string FormatBib(string? prefix, int sequence)
     {

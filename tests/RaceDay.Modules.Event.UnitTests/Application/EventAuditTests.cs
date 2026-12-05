@@ -2,6 +2,7 @@ using NSubstitute;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Messaging;
@@ -15,6 +16,8 @@ public class EventAuditTests
     private readonly ICurrentUserAccessor _user = Substitute.For<ICurrentUserAccessor>();
     private readonly IEventUnitOfWork _uow = Substitute.For<IEventUnitOfWork>();
     private readonly IEventBus _bus = Substitute.For<IEventBus>();
+    private readonly IEventPrizeRepository _prizes = Substitute.For<IEventPrizeRepository>();
+    private readonly IEventPrizeAwardRepository _awards = Substitute.For<IEventPrizeAwardRepository>();
     private readonly Guid _organizerId = Guid.NewGuid();
     private readonly RaceEvent _race;
     private readonly EventDistance _distance;
@@ -28,6 +31,8 @@ public class EventAuditTests
         _events.GetByIdWithDetailsAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(_race);
         _registrations.ListByEventAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(Array.Empty<EventRegistration>());
         _user.UserId.Returns(_organizerId);
+        _prizes.ListByEventAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(Array.Empty<EventPrize>());
+        _awards.ListByDistanceAsync(_distance.Id, Arg.Any<CancellationToken>()).Returns(Array.Empty<EventPrizeAward>());
     }
 
     [Theory]
@@ -35,7 +40,7 @@ public class EventAuditTests
     [InlineData(false, "ResultsUnpublished")]
     public async Task PublishToggle_IsAudited_AfterSave(bool publish, string action)
     {
-        await new SetDistanceResultsPublishedCommandHandler(_events, _registrations, _uow, _user, _bus)
+        await new SetDistanceResultsPublishedCommandHandler(_events, _registrations, _prizes, _awards, _uow, _user, _bus)
             .Handle(new SetDistanceResultsPublishedCommand(_race.Id, _distance.Id, publish), default);
 
         Received.InOrder(() =>

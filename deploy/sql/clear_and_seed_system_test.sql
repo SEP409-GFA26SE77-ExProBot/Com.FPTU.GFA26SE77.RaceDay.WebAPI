@@ -90,19 +90,19 @@ BEGIN
   INSERT INTO event.race_events (
     "Id", "OrganizerUserId", "Name", "Location", coord_lat, coord_lng, "EventDate", "EndDate",
     "StartTime", "Status", org_name, org_email, org_phone, org_verified, "TotalRunnersCap",
-    "TicketPricingJson", "MerchandiseJson", "RulesJson", "RewardsJson", "Description",
+    "TicketPricingJson", "MerchandiseJson", "RulesJson", "Description",
     "CreatedAtUtc", "UpdatedAtUtc", "SubmittedAtUtc", "ReviewedAtUtc",
     "RegistrationOpensAtUtc", "RegistrationClosesAtUtc"
   ) VALUES
     (pending_id, organizer_id, 'Marble Mountains Trail 10K', 'Marble Mountains, Da Nang', 16.0033, 108.2631,
      current_date + 30, current_date + 30, TIME '00:30', 'PendingApproval',
      'Bien Dong Running Club', 'systest.organizer@raceday.test', '0906120101', false, 50,
-     '{}', '{}', '{}', '{}', 'Fixture for the manager approval queue.', now(), now(), now(), NULL,
+     '{}', '{}', '{}', 'Fixture for the manager approval queue.', now(), now(), now(), NULL,
      now() + interval '1 day', now() + interval '25 days'),
     (completed_id, organizer_id, completed_name, 'Han River, Da Nang', 16.0613, 108.2287,
      completed_date, completed_date, TIME '00:30', 'Completed',
      'Bien Dong Running Club', 'systest.organizer@raceday.test', '0906120101', true, 20,
-     '{}', '{}', '{}', '{}', 'Fixture with a published finish time for leaderboard and certificate tests.',
+     '{}', '{}', '{}', 'Fixture with a published finish time for leaderboard and certificate tests.',
      completed_start - interval '30 days', completed_start + interval '2 hours',
      completed_start - interval '30 days', completed_start - interval '29 days',
      completed_start - interval '28 days', completed_start - interval '1 day');
