@@ -60,7 +60,7 @@ INSERT INTO event.race_events (
   "Id", "OrganizerUserId", "Name", "Tagline", "Location", coord_lat, coord_lng,
   "EventDate", "EndDate", "StartTime", "Status", org_name, org_email, org_phone,
   org_verified, "TotalRunnersCap", "TicketPricingJson", "MerchandiseJson",
-  "RulesJson", "RewardsJson", "Description", "CreatedAtUtc", "UpdatedAtUtc",
+  "RulesJson", "Description", "CreatedAtUtc", "UpdatedAtUtc",
   "RegistrationOpensAtUtc", "RegistrationClosesAtUtc"
 )
 SELECT '5aff0000-0000-4000-8000-000000000200', u.user_id,
@@ -68,7 +68,7 @@ SELECT '5aff0000-0000-4000-8000-000000000200', u.user_id,
   'Hồ Hoàn Kiếm, Hà Nội', 21.0285, 105.8542,
   c.starts_local::date, c.starts_local::date, date_trunc('minute', c.starts_local)::time, 'Closed',
   'RaceDay Demo', 'cuong.le@raceday.vn', '0904000004', true, 20,
-  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
+  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb,
   'Dữ liệu local để kiểm thử QR check-in nhân sự và cảnh báo rời vùng hoạt động.',
   now(), now(), now() - interval '30 days', now() - interval '1 day'
 FROM iam.users u CROSS JOIN race_clock c

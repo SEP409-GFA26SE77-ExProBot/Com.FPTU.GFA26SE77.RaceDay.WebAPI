@@ -9,6 +9,8 @@
 --   • Grand Marathon: map/docs/supplies + regs/payments
 --   • 5KM Finished + ResultsPublished (chứng nhận / leaderboard)
 --   • 3KM ResultsPublished (1 finisher)
+--   • Giải thưởng Grand Marathon: mọi cự ly Nam/Nữ Top 1–3 (event_prizes)
+--   • Trúng giải 5KM + 3KM (event_prize_awards): tất cả "chờ chuyển tiền", chưa có STK
 --   • 10KM Confirmed+BIB thêm cho User còn trống (giả lập)
 --   • Staff Grand Marathon (Invited, StationsJson; để trống 1–2 CP/cự ly)
 -- Không gồm: seed_trail_draft (users c0ffeeee-a001 chưa có trong IAM)
@@ -198,7 +200,7 @@ INSERT INTO event.race_events (
   org_account_holder, org_account_number, org_bank_name, org_bank_branch, org_swift, org_transfer_note,
   "TotalRunnersCap", weather_temp, weather_condition, weather_humidity,
   permit_file_url, permit_file_name, permit_number, permit_authority, permit_issue_date, permit_valid_until,
-  "TicketPricingJson","MerchandiseJson","RulesJson","RewardsJson","Description",
+  "TicketPricingJson","MerchandiseJson","RulesJson","Description",
   "RejectionReason","CreatedAtUtc","UpdatedAtUtc","SubmittedAtUtc","ReviewedAtUtc",
   "PackageExpiresAtUtc","PackagePurchaseId","RegistrationOpensAtUtc","RegistrationClosesAtUtc",
   "BibPrefix","BibRangeStart","BibRangeEnd"
@@ -221,7 +223,6 @@ INSERT INTO event.race_events (
   $j${"byDistanceName":{"3KM Fun Run":{"phases":[],"basePrice":300000},"10KM Competitive":{"phases":[{"key":"phase-1791955364961","name":"Early Bird","price":550000,"dateTo":"2026-12-31","dateFrom":"2026-10-14"},{"key":"phase-1791955416105","name":"Regular","price":700000,"dateTo":"2027-08-31","dateFrom":"2027-01-01"},{"key":"phase-1791955431399","name":"Last Chance","price":800000,"dateTo":"2027-09-30","dateFrom":"2027-09-01"}],"basePrice":700000},"5KM Community Run":{"phases":[],"basePrice":450000},"21KM Half Marathon":{"phases":[],"basePrice":800000}}}$j$::jsonb,
   $j${}$j$::jsonb,
   $j${"items":["Tất cả vận động viên phải đeo BIB hợp lệ trong suốt thời gian thi đấu.","Vận động viên chỉ được tham gia đúng cự ly đã đăng ký.","Nghiêm cấm mọi hành vi gian lận hoặc sử dụng người chạy thay.","Không được cắt ngắn lộ trình hoặc bỏ qua các điểm kiểm soát.","Kết quả chính thức được xác nhận bằng hệ thống chip thời gian.","Quyết định của Ban tổ chức và trọng tài là quyết định cuối cùng."],"schedule":[{"time":"04:30","activity":"Mở khu vực sự kiện và kiểm tra BIB."},{"time":"05:00","activity":"Xuất phát cự ly 21KM Half Marathon."},{"time":"05:30","activity":"Xuất phát cự ly 10KM Competitive."},{"time":"06:00","activity":"Xuất phát cự ly 5KM Community Run."},{"time":"06:15","activity":"Xuất phát cự ly 3KM Fun Run."},{"time":"07:00","activity":"Hoạt động giao lưu và minigame tại khu vực sự kiện."},{"time":"08:30","activity":"Đóng đường chạy và tổng hợp kết quả."},{"time":"09:00","activity":"Lễ trao giải các cự ly."},{"time":"10:00","activity":"Bế mạc chương trình."}],"penalties":["Không đeo BIB hợp lệ: Không được ghi nhận thành tích.","Chạy sai cự ly đăng ký: Hủy kết quả thi đấu.","Cắt đường hoặc bỏ checkpoint: Hủy kết quả thi đấu.","Chạy hộ hoặc sử dụng BIB của người khác: Loại khỏi giải.","Có hành vi gây nguy hiểm cho người khác: Truất quyền thi đấu.","Gian lận dữ liệu chip thời gian: Cấm tham gia các giải tiếp theo của Ban tổ chức."],"guidelines":["Đến khu vực xuất phát trước giờ thi đấu tối thiểu 45 phút.","Mang theo giấy tờ tùy thân khi nhận race kit.","Khởi động đầy đủ trước khi tham gia thi đấu.","Bổ sung nước tại các trạm tiếp sức trên đường chạy.","Tuân thủ hướng dẫn từ trọng tài và tình nguyện viên.","Kiểm tra sức khỏe và chỉ tham gia khi đủ điều kiện vận động."]}$j$::jsonb,
-  $j${"prizes":[{"reward":"Cúp + 5.000.000 VNĐ.","category":"Giải Nhất Nam 21KM"},{"reward":"Cúp + 5.000.000 VNĐ.","category":"Giải Nhất Nữ 21KM"},{"reward":"Cúp + 3.000.000 VNĐ.","category":"Giải Nhất Nam 10KM:"},{"reward":"Cúp + 3.000.000 VNĐ","category":"Giải Nhất Nữ 10KM"},{"reward":"Huy chương + 1.500.000 VNĐ","category":"Giải Phong trào 5KM xuất sắc"}]}$j$::jsonb,
   'RaceDay Grand Marathon là sự kiện chạy bộ quy mô lớn dành cho cộng đồng yêu thể thao, nơi hàng nghìn vận động viên cùng hội tụ để chinh phục giới hạn bản thân và lan tỏa tinh thần sống khỏe, tích cực. Với các cự ly đa dạng phù hợp cho cả người mới bắt đầu lẫn vận động viên giàu kinh nghiệm, giải đấu mang đến cơ hội trải nghiệm đường chạy chuyên nghiệp, an toàn và đầy cảm hứng.
 
 Không chỉ là một cuộc đua, RaceDay Grand Marathon còn là hành trình kết nối cộng đồng, nâng cao ý thức rèn luyện sức khỏe và xây dựng lối sống năng động. Người tham gia sẽ được tận hưởng cung đường chạy được thiết kế khoa học, hệ thống hỗ trợ hiện đại cùng những hoạt động bên lề sôi động dành cho gia đình và bạn bè.
@@ -241,7 +242,7 @@ INSERT INTO event.race_events (
   coord_lat, coord_lng, "EventDate","StartTime","EndDate","Status",
   org_name, org_legal_entity, org_email, org_phone, org_website, org_verified,
   "TotalRunnersCap",
-  "TicketPricingJson","MerchandiseJson","RulesJson","RewardsJson","Description",
+  "TicketPricingJson","MerchandiseJson","RulesJson","Description",
   "CreatedAtUtc","UpdatedAtUtc","SubmittedAtUtc","ReviewedAtUtc"
 ) VALUES (
   'c0ffeeee-0001-4000-8000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd',
@@ -254,7 +255,7 @@ INSERT INTO event.race_events (
   'PendingApproval',
   'Bộ thể thao và du lịch quốc gia', NULL, 'cuong.le@raceday.vn', '0904000004', 'https://raceday.vn', true,
   500,
-  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
+  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb,
   'Event seed chờ duyệt — Manager mở /approvals để xem xét.',
   TIMESTAMPTZ '2026-10-20 00:00:00+00', TIMESTAMPTZ '2026-10-20 00:00:00+00',
   TIMESTAMPTZ '2026-10-21 00:00:00+00', NULL
@@ -546,6 +547,50 @@ SET "ResultsPublished" = TRUE,
     "ResultsPublishedAtUtc" = TIMESTAMPTZ '2026-11-11 07:51:04+00'
 WHERE "Id" = '3b89c7a3-7345-47b4-b7c9-50f1bbc28fa1';
 
+-- Giải thưởng Grand Marathon: mỗi cự ly Nam/Nữ Top 1–3 (Top 2 = 60%, Top 3 = 40% tiền Top 1).
+-- Id cố định (md5) để chạy lại không trùng.
+INSERT INTO event.event_prizes (
+  "Id","EventId","DistanceId","Gender","Rank","Title","Amount","Reward","CreatedAtUtc"
+)
+SELECT md5('prize:' || d.id || ':' || g.gender || ':' || r.rank)::uuid,
+       'b8fdd6c9-c6a6-44d9-9958-a98c8094fba8'::uuid,
+       d.id::uuid, g.gender, r.rank, 'Top ' || r.rank, d.top1 * r.factor, r.reward, NOW()
+FROM (VALUES
+  ('61829228-9c7b-43fc-938b-37f8ff213726', 5000000),  -- 21KM Half Marathon
+  ('56d9ef52-ad78-4064-bb3f-2e269cb36b3a', 3000000),  -- 10KM Competitive
+  ('3b89c7a3-7345-47b4-b7c9-50f1bbc28fa1', 2000000),  -- 5KM Community Run
+  ('691a3f00-21b3-4fb6-8d79-378e1467bc17', 1000000)   -- 3KM Fun Run
+) AS d(id, top1)
+CROSS JOIN (VALUES ('Male'), ('Female')) AS g(gender)
+CROSS JOIN (VALUES
+  (1, 1.0, 'Cúp vô địch + huy chương vàng'),
+  (2, 0.6, 'Huy chương bạc'),
+  (3, 0.4, 'Huy chương đồng')
+) AS r(rank, factor, reward)
+ON CONFLICT ("Id") DO NOTHING;
+
+-- Trúng giải ở 2 cự ly đã công bố (xếp theo ResultSeconds ở trên). Tất cả "chờ chuyển tiền" (Notified),
+-- chưa có STK → đăng nhập VĐV để nhập STK, rồi BTC (cuong.le) vào "Trao giải" xác nhận đã chuyển.
+INSERT INTO event.event_prize_awards (
+  "Id","EventId","DistanceId","PrizeId","RegistrationId","RunnerUserId","Gender","Rank",
+  "Title","Amount","Reward","Status","NotifiedAtUtc","NotReceivedCount","UpdatedAtUtc"
+)
+SELECT md5('award:' || w.reg_id)::uuid, p."EventId", p."DistanceId", p."Id", reg."Id", reg."UserId",
+       p."Gender", p."Rank", p."Title", p."Amount", p."Reward", 'Notified',
+       COALESCE(dist."ResultsPublishedAtUtc", NOW()), 0, NOW()
+FROM (VALUES
+  ('44444444-dddd-4ddd-8ddd-ddddddddd000', 'Male', 1),    -- Nguyễn Văn An · 5KM 25:00
+  ('44444444-dddd-4ddd-8ddd-ddddddddd001', 'Male', 2),    -- Trần Văn Bình · 5KM 25:47
+  ('44444444-dddd-4ddd-8ddd-ddddddddd002', 'Male', 3),    -- Phạm Minh Dũng · 5KM 26:34
+  ('44444444-dddd-4ddd-8ddd-ddddddddd003', 'Female', 1),  -- Lê Thị Hoa · 5KM 27:21
+  ('44444444-dddd-4ddd-8ddd-ddddddddd010', 'Male', 1)     -- Ngô Đức Sơn · 3KM 17:10
+) AS w(reg_id, gender, rank)
+JOIN event.event_registrations reg ON reg."Id" = w.reg_id::uuid
+JOIN event.event_prizes p
+  ON p."DistanceId" = reg."DistanceId" AND p."Gender" = w.gender AND p."Rank" = w.rank
+JOIN event.event_distances dist ON dist."Id" = reg."DistanceId"
+ON CONFLICT ("Id") DO NOTHING;
+
 -- Đảm bảo RaceStatus NotStarted cho Confirmed còn lại (giả lập)
 UPDATE event.event_registrations
 SET "RaceStatus" = COALESCE(NULLIF("RaceStatus", ''), 'NotStarted')
@@ -641,6 +686,8 @@ UNION ALL SELECT 'events', COUNT(*)::text FROM event.race_events
 UNION ALL SELECT 'regs_confirmed', COUNT(*)::text FROM event.event_registrations WHERE "Status"='Confirmed'
 UNION ALL SELECT 'regs_finished', COUNT(*)::text FROM event.event_registrations WHERE "Status"='Finished'
 UNION ALL SELECT 'dist_published', COUNT(*)::text FROM event.event_distances WHERE "ResultsPublished"=true
+UNION ALL SELECT 'prizes', COUNT(*)::text FROM event.event_prizes
+UNION ALL SELECT 'prize_awards_notified', COUNT(*)::text FROM event.event_prize_awards WHERE "Status"='Notified'
 UNION ALL SELECT 'staff', COUNT(*)::text FROM event.event_staff_members
 UNION ALL SELECT 'payments_paid', COUNT(*)::text FROM payment.payments WHERE "Status"='Paid'
 UNION ALL SELECT 'map_courses', COUNT(*)::text FROM map.race_courses

@@ -19,6 +19,13 @@ public static class EventAudit
     public const string KitNotReceivedReported = "KitNotReceivedReported";
     public const string RunnerAutoStarted = "RunnerAutoStarted";
     public const string RunnerAutoDns = "RunnerAutoDns";
+    public const string PrizesUpdated = "PrizesUpdated";
+    public const string PrizeAwardsCreated = "PrizeAwardsCreated";
+    public const string PrizeAwardsCleared = "PrizeAwardsCleared";
+    public const string PrizeBankAccountSubmitted = "PrizeBankAccountSubmitted";
+    public const string PrizePaidConfirmed = "PrizePaidConfirmed";
+    public const string PrizeReceivedConfirmed = "PrizeReceivedConfirmed";
+    public const string PrizeNotReceivedReported = "PrizeNotReceivedReported";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

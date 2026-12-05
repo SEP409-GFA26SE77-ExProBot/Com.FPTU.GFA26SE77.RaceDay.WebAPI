@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Events;
+using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -64,7 +65,9 @@ public sealed record RegistrationDto(
     bool CanReportKitNotReceived = false,
     /// <summary>The organizer published results of this distance.</summary>
     bool ResultsPublished = false,
-    IReadOnlyList<RegistrationTimelineItemDto>? Timeline = null);
+    IReadOnlyList<RegistrationTimelineItemDto>? Timeline = null,
+    /// <summary>Giải thưởng / trạng thái trao thưởng — chỉ có ở API của chính VĐV (registrations/mine, registrations/{id}).</summary>
+    RegistrationPrizeDto? Prize = null);
 
 public static class RegistrationDtoMapper
 {
@@ -86,7 +89,8 @@ public static class RegistrationDtoMapper
         EventRegistration r,
         RaceEvent? race = null,
         EventDistance? distance = null,
-        IReadOnlyList<RegistrationTimelineItemDto>? timeline = null)
+        IReadOnlyList<RegistrationTimelineItemDto>? timeline = null,
+        RegistrationPrizeDto? prize = null)
     {
         JsonElement? medical = null;
         if (!string.IsNullOrWhiteSpace(r.MedicalCodesJson) && r.MedicalCodesJson is not "[]")
@@ -129,7 +133,8 @@ public static class RegistrationDtoMapper
             r.KitNotReceivedReportedAtUtc,
             r.CanReportKitNotReceived,
             distance?.ResultsPublished ?? false,
-            timeline);
+            timeline,
+            prize);
     }
 }
 
@@ -322,6 +327,7 @@ public sealed class ListMyRegistrationsQueryHandler(
     IRaceEventRepository events,
     IEventRegistrationRepository registrations,
     ICurrentUserAccessor currentUser,
+    IEventPrizeAwardRepository prizeAwards,
     IRegistrationTimelineQuery? timelineQuery = null) : IRequestHandler<ListMyRegistrationsQuery, IReadOnlyList<RegistrationDto>>
 {
     public async Task<IReadOnlyList<RegistrationDto>> Handle(ListMyRegistrationsQuery request, CancellationToken cancellationToken)
@@ -331,6 +337,10 @@ public sealed class ListMyRegistrationsQueryHandler(
         var timelines = timelineQuery is null || items.Count == 0
             ? null
             : await timelineQuery.ListAsync(items.Select(x => x.Id).ToArray(), cancellationToken);
+        var awards = items.Count == 0
+            ? new Dictionary<Guid, Domain.Prizes.EventPrizeAward>()
+            : (await prizeAwards.ListByRegistrationIdsAsync(items.Select(x => x.Id).ToArray(), cancellationToken))
+                .ToDictionary(a => a.RegistrationId);
         var result = new List<RegistrationDto>();
         foreach (var r in items)
         {
@@ -346,7 +356,8 @@ public sealed class ListMyRegistrationsQueryHandler(
             }
 
             result.Add(RegistrationDtoMapper.ToDto(r, race, distance,
-                timelines is not null && timelines.TryGetValue(r.Id, out var steps) ? steps : []));
+                timelines is not null && timelines.TryGetValue(r.Id, out var steps) ? steps : [],
+                PrizeApi.ForRegistration(r, distance, awards.GetValueOrDefault(r.Id))));
         }
 
         return result;
@@ -358,7 +369,8 @@ public sealed record GetMyRegistrationByIdQuery(Guid RegistrationId) : IRequest<
 public sealed class GetMyRegistrationByIdQueryHandler(
     IRaceEventRepository events,
     IEventRegistrationRepository registrations,
-    ICurrentUserAccessor currentUser) : IRequestHandler<GetMyRegistrationByIdQuery, RegistrationDto>
+    ICurrentUserAccessor currentUser,
+    IEventPrizeAwardRepository prizeAwards) : IRequestHandler<GetMyRegistrationByIdQuery, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(GetMyRegistrationByIdQuery request, CancellationToken cancellationToken)
     {
@@ -382,7 +394,9 @@ public sealed class GetMyRegistrationByIdQueryHandler(
             // ignore
         }
 
-        return RegistrationDtoMapper.ToDto(reg, race, distance);
+        var award = await prizeAwards.GetByRegistrationIdAsync(reg.Id, cancellationToken);
+        return RegistrationDtoMapper.ToDto(reg, race, distance,
+            prize: reg.UserId == userId ? PrizeApi.ForRegistration(reg, distance, award) : null);
     }
 }
 
