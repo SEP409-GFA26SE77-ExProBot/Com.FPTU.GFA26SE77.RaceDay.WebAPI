@@ -122,6 +122,12 @@ Organizer page "Thông báo" (UserWeb `organizer/events/[id]/notifications`; the
 - Manager: `GET /event/manager/{eventId}/suspension` (current + history), `POST /event/manager/suspension-appeals/{appealId}/approve` `{ note? }` (lifts: restores the previous status; refused if the package has expired) and `/decline` `{ note }`. **Approving an appeal is the only way to lift a suspension.** Audits `RaceEventSuspensionAppealed`, `RaceEventSuspensionLifted`, `RaceEventAppealDeclined`.
 - Package-expiry locks (`PackageExpiryLockHostedService`) create no suspension row, so they cannot be appealed.
 
+## Complaint categories (added 2026-12-07)
+
+- `event_complaints."Category"` (enum `ComplaintCategory`, stored as string, default `Other`). API values (`ComplaintCategories`): `result-time`, `ranking`, `missing-checkpoint`, `disqualification`, `certificate`, `registration-info`, `checkin-kit`, `organization`, `other`. `POST /event/complaints` takes optional `category` (missing = other). Race-staff timing reports are `ResultTime`; prize-not-received complaints are `Organization`. No age-group category: the project has no age groups.
+- Recipient follows the table: complaints go to the organizer; Manager-only issues (safety/fraud/misinformation) use `event_reports`; system-error payment issues use `refund_requests` (`IsSystemErrorClaim`). There is no `SendTo` column.
+- `event_disputes` (`EventDispute`, `/event/disputes`) was dropped in migration `AddComplaintCategoryDropEventDisputes` (hand-written).
+
 ## Runner reports to Manager (added 2026-11-29)
 
 - Table `event.event_reports`. Only a runner with a Confirmed/Finished registration of the event can send (`POST /event/{eventId}/reports` `{ category: safety|fraud|misinformation|organization|other, title ≤ 200, content ≤ 2000, evidenceLinks? ≤ 5 }`), at most 3 open reports per runner and event. `GET /event/{eventId}/reports/mine` → `canReport` + own reports (no reporter fields).
@@ -193,7 +199,6 @@ Checked against the registration document (FA26SE081, section c "Functional Requ
 | Manager suspends accounts | Lock/unlock/delete users are `AdminOnly` (`/api/v1/iam/admin`). Team decision so far: Admin does account CRUD; confirm who suspends accounts. |
 | Manager reviews flagged public content | Runner reports (`event_reports`) cover events only; no flagging of photos or other public content. |
 | Admin statistics for a selected month (monthly revenue, events created that month) | `AdminDashboardQuery` has no month parameter. |
-| Runner event feedback | `POST /event/disputes` (`EventDispute`) stores it; nobody reads or answers it. |
 | Prize payouts (2026-12-05) | Done on `feature/event-prizes` (see "Prizes and prize payouts"). Not covered: admin-fe audit labels and Manager approval modal (still reads the removed `rewards`), runner_mobile, RFID/simulation finishes after publication. |
 | Late payment handling (document: decide before week 2) | Not handled, see proposals. |
 | Daily DB + photo-metadata backup, restore demo; GitHub Actions CI/CD | Nothing in `deploy/`, no `.github/workflows`. |

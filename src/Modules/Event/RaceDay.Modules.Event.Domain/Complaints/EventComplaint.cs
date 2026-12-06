@@ -20,6 +20,32 @@ public enum ComplaintSource
     RaceStaff = 1
 }
 
+/// <summary>
+/// Danh mục khiếu nại VĐV gửi BTC. Danh mục gửi Manager (an toàn, gian lận, sai thông tin) đi qua báo cáo
+/// <c>EventReport</c>; lỗi thanh toán do hệ thống đi qua yêu cầu hoàn tiền (Finance), không lưu ở đây.
+/// </summary>
+public enum ComplaintCategory
+{
+    /// <summary>Khác (mặc định cho dữ liệu cũ).</summary>
+    Other = 0,
+    /// <summary>Sai thời gian thi đấu.</summary>
+    ResultTime = 1,
+    /// <summary>Sai thứ hạng / giới tính.</summary>
+    Ranking = 2,
+    /// <summary>Thiếu checkpoint / bị ghi DNF sai.</summary>
+    MissingCheckpoint = 3,
+    /// <summary>Phản đối quyết định DQ.</summary>
+    Disqualification = 4,
+    /// <summary>Sai giấy chứng nhận.</summary>
+    Certificate = 5,
+    /// <summary>Sai thông tin đăng ký / BIB.</summary>
+    RegistrationInfo = 6,
+    /// <summary>Check-in / nhận race kit.</summary>
+    CheckinKit = 7,
+    /// <summary>Tổ chức và vận hành giải (bao gồm chưa nhận tiền thưởng).</summary>
+    Organization = 8
+}
+
 public sealed class EventComplaint : AggregateRoot
 {
     public Guid EventId { get; private set; }
@@ -36,6 +62,7 @@ public sealed class EventComplaint : AggregateRoot
     public ComplaintSource Source { get; private set; } = ComplaintSource.Runner;
     /// <summary>Race-staff timing reports: BIB of the runner whose time looks wrong (optional).</summary>
     public string? BibNumber { get; private set; }
+    public ComplaintCategory Category { get; private set; } = ComplaintCategory.Other;
 
     public const int MaxBibLength = 20;
 
@@ -47,8 +74,14 @@ public sealed class EventComplaint : AggregateRoot
         Guid userId,
         string title,
         string content,
-        IEnumerable<string>? evidenceLinks)
+        IEnumerable<string>? evidenceLinks,
+        ComplaintCategory category = ComplaintCategory.Other)
     {
+        if (!Enum.IsDefined(category))
+        {
+            throw new DomainException("Danh mục khiếu nại không hợp lệ.");
+        }
+
         if (eventId == Guid.Empty)
         {
             throw new DomainException("Giải đấu không hợp lệ.");
@@ -85,6 +118,7 @@ public sealed class EventComplaint : AggregateRoot
             Title = title.Trim(),
             Content = content.Trim(),
             EvidenceLinksJson = JsonSerializer.Serialize(links),
+            Category = category,
             Status = ComplaintStatus.Pending,
             CreatedAtUtc = DateTime.UtcNow
         };
@@ -103,7 +137,7 @@ public sealed class EventComplaint : AggregateRoot
         string content,
         IEnumerable<string>? evidenceLinks)
     {
-        var complaint = Create(eventId, distanceId, staffUserId, title, content, evidenceLinks);
+        var complaint = Create(eventId, distanceId, staffUserId, title, content, evidenceLinks, ComplaintCategory.ResultTime);
         var bib = string.IsNullOrWhiteSpace(bibNumber) ? null : bibNumber.Trim();
         if (bib is { Length: > MaxBibLength })
         {
