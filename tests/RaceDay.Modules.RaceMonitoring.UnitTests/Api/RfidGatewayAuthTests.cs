@@ -55,6 +55,28 @@ public class RfidGatewayAuthTests
         Assert.Equal(3, mediator.Calls);
     }
 
+    [Fact]
+    public async Task Service_key_cannot_put_an_assignment()
+    {
+        var mediator = new RecordingMediator();
+        await using var host = await Host.StartAsync(new MemoryRfidReaders(), mediator);
+        using var client = new HttpClient();
+        using var request = new HttpRequestMessage(
+            HttpMethod.Put,
+            $"{host.BaseUrl}/api/v1/race-monitoring/rfid/assignments");
+        request.Headers.TryAddWithoutValidation(RfidGatewayAuthenticator.HeaderName, DemoKey);
+        request.Content = JsonContent.Create(new
+        {
+            eventId = EventId,
+            registrationId = Guid.NewGuid(),
+            tagId = "E20011112222333344445555"
+        });
+
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(0, mediator.Calls);
+    }
+
     private static async Task AssertUnauthorized(
         HttpClient client,
         string baseUrl,

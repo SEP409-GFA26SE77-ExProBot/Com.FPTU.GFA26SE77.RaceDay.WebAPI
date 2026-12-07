@@ -210,6 +210,63 @@ public sealed class OfflineAssignmentStore
         }
     }
 
+    public bool NoteMatched(
+        string? baseUrl,
+        Guid organizerId,
+        Guid eventId,
+        Guid registrationId,
+        string? serverEpc)
+    {
+        if (!EpcText.TryNormalize(serverEpc, out var normalized))
+        {
+            return false;
+        }
+
+        return Update(baseUrl, organizerId, eventId, registrationId, current =>
+        {
+            if (current.EventId != eventId
+                || current.RegistrationId != registrationId
+                || !string.Equals(current.Epc, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            current.Status = OfflineAssignmentStatus.ServerConfirmed;
+            current.ConflictReason = null;
+            current.ServerEpc = normalized;
+            current.LastLookupUtc = DateTime.UtcNow;
+            return true;
+        });
+    }
+
+    public bool NoteConflict(
+        string? baseUrl,
+        Guid organizerId,
+        Guid eventId,
+        Guid registrationId,
+        string? reason)
+    {
+        return Update(baseUrl, organizerId, eventId, registrationId, current =>
+        {
+            if (current.EventId != eventId || current.RegistrationId != registrationId)
+            {
+                return false;
+            }
+
+            if (current.Status == OfflineAssignmentStatus.ServerConfirmed)
+            {
+                return false;
+            }
+
+            current.Status = OfflineAssignmentStatus.Conflict;
+            current.ConflictReason = string.IsNullOrWhiteSpace(reason)
+                ? "Xung đột cần xử lý."
+                : reason.Trim();
+            current.LastLookupUtc = DateTime.UtcNow;
+            return true;
+        });
+    }
+
     public IReadOnlyList<OfflineAssignment> List(string? baseUrl, Guid organizerId, Guid? eventId = null)
     {
         if (!OfflineEnvironmentKey.TryCreate(baseUrl, out var key) || organizerId == Guid.Empty)
@@ -270,6 +327,31 @@ public sealed class OfflineAssignmentStore
         }
 
         return null;
+    }
+
+    private bool Update(
+        string? baseUrl,
+        Guid organizerId,
+        Guid eventId,
+        Guid registrationId,
+        Func<OfflineAssignment, bool> change)
+    {
+        if (!TryDirectory(baseUrl, organizerId, eventId, out var directory, out _))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            var current = ReadAll(directory).FirstOrDefault(item => item.RegistrationId == registrationId);
+            if (current is null || !change(current))
+            {
+                return false;
+            }
+
+            Rewrite(directory, current);
+            return true;
+        }
     }
 
     private void Rewrite(string directory, OfflineAssignment row)

@@ -91,13 +91,33 @@ public sealed partial class OrganizerMainForm
 
         _token = token;
         _organizerId = result.Value.UserId;
+        _authenticatedOrganizerId = result.Value.UserId;
+        _authenticatedEnvironmentKey = OfflineEnvironmentKey.TryCreate(BaseUrl(), out var environmentKey)
+            ? environmentKey
+            : null;
+        _unlockedOrganizerId = Guid.Empty;
+        _unlockedEnvironmentKey = null;
+        var restoreWarning = false;
+        if (_operatorLock.TryPreparedOrganizer(BaseUrl(), out var prepared) && prepared != result.Value.UserId)
+        {
+            var revoked = _operatorLock.Revoke(BaseUrl());
+            if (!revoked.Succeeded)
+            {
+                restoreWarning = true;
+                ShowStatus(revoked.Message, false);
+            }
+        }
+
         _password.Clear();
         _session.Text = result.Value.ToString();
         _raceDay.Text = "RaceDay: Đã kết nối";
         SavePreferences();
-        ShowStatus(result.Value.MustChangePassword
-            ? "Đã đăng nhập. Tài khoản đang được yêu cầu đổi mật khẩu trên web."
-            : "Đã đăng nhập.", true);
+        if (!restoreWarning)
+        {
+            ShowStatus(result.Value.MustChangePassword
+                ? "Đã đăng nhập. Tài khoản đang được yêu cầu đổi mật khẩu trên web."
+                : "Đã đăng nhập.", true);
+        }
         await LoadEventChildrenAsync(_selection.Current, reloadEvents: true);
     }
 
@@ -105,8 +125,13 @@ public sealed partial class OrganizerMainForm
     {
         var token = _token;
         var open = _request;
+        var revoked = _operatorLock.Revoke(BaseUrl());
         _token = null;
         _organizerId = Guid.Empty;
+        _authenticatedOrganizerId = Guid.Empty;
+        _authenticatedEnvironmentKey = null;
+        _unlockedOrganizerId = Guid.Empty;
+        _unlockedEnvironmentKey = null;
         _session.Text = "Chưa đăng nhập";
         _selection.Invalidate();
         _watch.End();
@@ -118,7 +143,11 @@ public sealed partial class OrganizerMainForm
             _ = _api.CancelAsync(BaseUrl(), token, open.RequestId, CancellationToken.None);
         }
         ClearPlaceData();
-        if (clearMessage)
+        if (!revoked.Succeeded)
+        {
+            ShowStatus(revoked.Message, false);
+        }
+        else if (clearMessage)
         {
             ShowStatus("Đã đăng xuất.", true);
         }
@@ -1515,6 +1544,175 @@ public sealed partial class OrganizerMainForm
         return bib + source;
     }
 
+    private async Task SyncSavedAssignmentsAsync()
+    {
+        if (string.IsNullOrEmpty(_token) || _organizerId == Guid.Empty)
+        {
+            ShowStatus("Phiên đăng nhập đã hết. Hãy đăng nhập lại.", false);
+            return;
+        }
+
+        var eventId = SelectedId(_events);
+        if (eventId == Guid.Empty)
+        {
+            ShowStatus("Hãy chọn giải trước khi đồng bộ.", false);
+            return;
+        }
+
+        var pending = _assignments.List(BaseUrl(), _organizerId, eventId)
+            .Count(item => item.Status != OfflineAssignmentStatus.ServerConfirmed);
+        if (pending == 0)
+        {
+            ShowStatus("Không có cặp chờ đồng bộ trên giải đang chọn.", true);
+            return;
+        }
+
+        var progress = new Progress<OfflineSyncProgress>(step =>
+        {
+            _hint.Text = $"Đang đồng bộ {step.Index}/{step.Total} · BIB {step.BibNumber}";
+        });
+        var result = await OfflineAssignmentSync.PushAsync(
+            _assignments,
+            BaseUrl(),
+            _organizerId,
+            eventId,
+            (row, ct) => _api.SyncAssignmentAsync(BaseUrl(), _token, row.EventId, row.RegistrationId, row.Epc, ct),
+            progress,
+            CancellationToken.None);
+        _hint.Text = result.Message;
+        await SyncTimingAsync();
+        ShowStatus(result.Message, !result.SessionExpired);
+    }
+
+    private void SetOfflinePin()
+    {
+        if (!TryOnlineAuthority(out var organizerId))
+        {
+            ShowStatus(OfflineOperatorLock.SetupMessage, false);
+            return;
+        }
+
+        using var dialog = new OfflinePinSetupDialog();
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var saved = _operatorLock.SetPin(BaseUrl(), organizerId, dialog.Pin, dialog.ConfirmPin);
+        ShowStatus(saved.Message, saved.Succeeded);
+    }
+
+    private Task ExportScansAsync()
+    {
+        if (!TryExportAuthority(out var authority))
+        {
+            var gate = _operatorLock.Inspect(BaseUrl());
+            if (gate.Gate != OfflineOperatorGate.ReadyForPin)
+            {
+                ShowStatus(gate.Message, false);
+                return Task.CompletedTask;
+            }
+
+            using var pinDialog = new OfflinePinEntryDialog();
+            if (pinDialog.ShowDialog(this) != DialogResult.OK)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (!_operatorLock.TryUnlock(BaseUrl(), pinDialog.Pin, out var unlocked, out var unlockMessage)
+                || !OfflineEnvironmentKey.TryCreate(BaseUrl(), out var unlockedKey))
+            {
+                ShowStatus(string.IsNullOrEmpty(unlockMessage) ? OfflineOperatorLock.WrongPinMessage : unlockMessage, false);
+                return Task.CompletedTask;
+            }
+
+            _unlockedOrganizerId = unlocked;
+            _unlockedEnvironmentKey = unlockedKey;
+            if (!TryExportAuthority(out authority))
+            {
+                ShowStatus(OfflineOperatorLock.SetupMessage, false);
+                return Task.CompletedTask;
+            }
+        }
+
+        IReadOnlyList<OfflineExportChoice> choices;
+        try
+        {
+            choices = OfflineTimingExport.Choices(BaseUrl(), authority, _offlineBibs, _timingCapture.Store);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"Không đọc được lượt quét trên máy. {_timingCapture.Store.Root}. {ex.Message}", false);
+            return Task.CompletedTask;
+        }
+
+        if (choices.Count == 0)
+        {
+            ShowStatus(OfflineTimingExport.EmptyMessage, false);
+            return Task.CompletedTask;
+        }
+
+        using var dialog = new OfflineExportEventDialog(choices, SelectedId(_events));
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Selection is not OfflineExportChoice choice)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (!TryExportAuthority(out var current) || current.OrganizerId != authority.OrganizerId)
+        {
+            ShowStatus(OfflineTimingExport.OutsideSessionMessage, false);
+            return Task.CompletedTask;
+        }
+
+        var exported = OfflineTimingExport.Write(
+            _timingCapture.Store,
+            _offlineBibs,
+            _assignments,
+            BaseUrl(),
+            current,
+            choice.OrganizerId,
+            choice.EventId,
+            choice.Name,
+            DateTime.UtcNow);
+        ShowStatus(exported.Message, exported.Succeeded);
+        return Task.CompletedTask;
+    }
+
+    private bool TryOnlineAuthority(out Guid organizerId)
+    {
+        organizerId = Guid.Empty;
+        if (string.IsNullOrEmpty(_token)
+            || _authenticatedOrganizerId == Guid.Empty
+            || !OfflineEnvironmentKey.TryCreate(BaseUrl(), out var key)
+            || !string.Equals(key, _authenticatedEnvironmentKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        organizerId = _authenticatedOrganizerId;
+        return true;
+    }
+
+    private bool TryExportAuthority(out OfflineExportAuthority authority)
+    {
+        if (TryOnlineAuthority(out var online))
+        {
+            authority = new OfflineExportAuthority(online);
+            return true;
+        }
+
+        if (_unlockedOrganizerId != Guid.Empty
+            && OfflineEnvironmentKey.TryCreate(BaseUrl(), out var key)
+            && string.Equals(key, _unlockedEnvironmentKey, StringComparison.Ordinal))
+        {
+            authority = new OfflineExportAuthority(_unlockedOrganizerId);
+            return true;
+        }
+
+        authority = new OfflineExportAuthority(Guid.Empty);
+        return false;
+    }
+
     private async Task LookupSavedAssignmentsAsync()
     {
         if (string.IsNullOrEmpty(_token))
@@ -2089,6 +2287,7 @@ public sealed partial class OrganizerMainForm
         var busy = Volatile.Read(ref _busy) != 0;
         _login.Enabled = !busy;
         _logout.Enabled = loggedIn && !busy;
+        _setOfflinePin.Enabled = loggedIn && !busy && _authenticatedOrganizerId != Guid.Empty;
         _probeApi.Enabled = !busy;
         _events.Enabled = loggedIn && !busy;
         _distances.Enabled = loggedIn && !busy;
@@ -2138,10 +2337,12 @@ public sealed partial class OrganizerMainForm
         _gatewayState.Text = gatewayText;
         _cancelRead.Enabled = !busy && ((loggedIn && RfidReadRequestRules.CanCancel(_request?.Status)) || localRead);
         _retry.Enabled = loggedIn && !busy && RfidReadRequestRules.CanRetry(_request?.Status, LocalRead());
+        _syncAssignments.Enabled = loggedIn && !busy && SelectedId(_events) != Guid.Empty;
         _startGateway.Enabled = !busy && !_gatewayRunning;
         _stopGateway.Enabled = _gatewayRunning;
         _startScan.Enabled = loggedIn && !busy;
         _reloadTimeline.Enabled = loggedIn && !busy;
+        _exportScans.Enabled = !busy && GatewayConfigRules.IsValidBaseUrl(BaseUrl());
         _downloadBibs.Enabled = loggedIn
             && !busy
             && SelectedId(_events) != Guid.Empty

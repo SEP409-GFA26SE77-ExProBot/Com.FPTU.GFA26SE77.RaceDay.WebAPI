@@ -188,60 +188,18 @@ public sealed class ConfirmRfidAssignmentCommandHandler(
         await RfidReaderCatalog.RequireAsync(
             options, readers, snapshot.ReaderId, snapshot.EventId, cancellationToken);
 
-        var byTag = await assignments.FindByTagAsync(
-            snapshot.EventId, RfidTagAssignment.EpcScheme, normalized, cancellationToken);
-        var byRegistration = await assignments.FindByRegistrationAsync(
-            snapshot.EventId, snapshot.RegistrationId, cancellationToken);
-        if (IsSamePair(byTag, snapshot.RegistrationId, normalized)
-            || IsSamePair(byRegistration, snapshot.RegistrationId, normalized))
-        {
-            board.ClaimConfirm(request.RequestId, normalized);
-            return ToDto((byTag ?? byRegistration)!, created: false);
-        }
-
-        if (byTag is not null)
-        {
-            throw new RfidConflictException("EPC đã được gán cho đăng ký khác trong giải này.");
-        }
-
-        if (byRegistration is not null)
-        {
-            throw new RfidConflictException("Đăng ký đã được gán một EPC khác trong giải này.");
-        }
-
-        RfidConfigAssignmentGuard.EnsureNoConflict(options, snapshot.EventId, snapshot.RegistrationId, normalized);
         var claim = board.ClaimConfirm(request.RequestId, normalized);
-        var created = RfidTagAssignment.Create(
-            snapshot.EventId,
-            snapshot.RegistrationId,
-            normalized,
-            userId,
-            DateTime.UtcNow);
-        assignments.Add(created);
         try
         {
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-        catch (RfidConflictException)
-        {
-            var savedTag = await assignments.FindByTagAsync(
-                snapshot.EventId, RfidTagAssignment.EpcScheme, normalized, cancellationToken);
-            if (IsSamePair(savedTag, snapshot.RegistrationId, normalized))
-            {
-                return ToDto(savedTag!, created: false);
-            }
-
-            if (claim == RfidConfirmClaim.NewlyConfirmed)
-            {
-                board.RevertConfirm(request.RequestId);
-            }
-
-            var savedRegistration = await assignments.FindByRegistrationAsync(
-                snapshot.EventId, snapshot.RegistrationId, cancellationToken);
-            throw new RfidConflictException(
-                savedTag is not null || savedRegistration is null
-                    ? "EPC đã được gán cho đăng ký khác trong giải này."
-                    : "Đăng ký đã được gán một EPC khác trong giải này.");
+            return await RfidAssignmentWriter.SaveAsync(
+                assignments,
+                unitOfWork,
+                options,
+                snapshot.EventId,
+                snapshot.RegistrationId,
+                normalized,
+                userId,
+                cancellationToken);
         }
         catch
         {
@@ -252,25 +210,53 @@ public sealed class ConfirmRfidAssignmentCommandHandler(
 
             throw;
         }
-
-        return ToDto(created, created: true);
     }
+}
 
-    private static bool IsSamePair(RfidTagAssignment? row, Guid registrationId, string tagId) =>
-        row is not null
-        && row.RegistrationId == registrationId
-        && string.Equals(row.TagId, tagId, StringComparison.OrdinalIgnoreCase);
+public sealed record SyncRfidAssignmentCommand(Guid EventId, Guid RegistrationId, string? TagId)
+    : IRequest<RfidAssignmentDto>;
 
-    private static RfidAssignmentDto ToDto(RfidTagAssignment row, bool created) =>
-        new(
-            row.Id,
-            row.EventId,
-            row.RegistrationId,
-            row.TagScheme,
-            row.TagId,
-            row.AssignedByUserId,
-            row.AssignedAtUtc,
-            created);
+public sealed class SyncRfidAssignmentCommandValidator : AbstractValidator<SyncRfidAssignmentCommand>
+{
+    public SyncRfidAssignmentCommandValidator()
+    {
+        RuleFor(x => x.EventId).NotEmpty().WithMessage("Tham chiếu giải không hợp lệ.");
+        RuleFor(x => x.RegistrationId).NotEmpty().WithMessage("Tham chiếu đăng ký không hợp lệ.");
+        RuleFor(x => x.TagId).NotEmpty().WithMessage("Mã thẻ không hợp lệ.");
+    }
+}
+
+/// <summary>
+/// Nhận một cặp Organizer đã xác nhận trên máy. Không tạo read request hay observation.
+/// Quyền là phiên đăng nhập, cùng chủ giải hoặc Admin với GET assignment, đúng giải trong body.
+/// </summary>
+public sealed class SyncRfidAssignmentCommandHandler(
+    IRfidTagAssignmentRepository assignments,
+    IRaceMonitoringUnitOfWork unitOfWork,
+    RfidGatewayOptions options,
+    IEventOrganizerAccessQuery access,
+    IEventRegistrationRaceQuery registrations,
+    ICurrentUserAccessor currentUser) : IRequestHandler<SyncRfidAssignmentCommand, RfidAssignmentDto>
+{
+    public async Task<RfidAssignmentDto> Handle(
+        SyncRfidAssignmentCommand request,
+        CancellationToken cancellationToken)
+    {
+        var normalized = TimingTagIdentity.Normalize("EPC", request.TagId);
+        var userId = await RfidOrganizerAccess.RequireOwnerAsync(
+            request.EventId, access, currentUser, cancellationToken);
+        var registration = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken);
+        RfidRegistrationRules.EnsureAssignable(registration, request.EventId);
+        return await RfidAssignmentWriter.SaveAsync(
+            assignments,
+            unitOfWork,
+            options,
+            request.EventId,
+            request.RegistrationId,
+            normalized,
+            userId,
+            cancellationToken);
+    }
 }
 
 public sealed record GetRfidAssignmentQuery(Guid EventId, Guid RegistrationId) : IRequest<RfidAssignmentDto?>;

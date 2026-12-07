@@ -155,6 +155,21 @@ public sealed class OrganizerApiClient : IDisposable
         string baseUrl, string accessToken, Guid requestId, CancellationToken cancellationToken) =>
         SendAsync<ReadRequestItem>(baseUrl, HttpMethod.Post, RaceDayApiRoutes.CancelRead(requestId), accessToken, new { }, cancellationToken);
 
+    public Task<ApiCall<SyncedAssignmentItem>> SyncAssignmentAsync(
+        string baseUrl,
+        string accessToken,
+        Guid eventId,
+        Guid registrationId,
+        string tagId,
+        CancellationToken cancellationToken) =>
+        SendAsync<SyncedAssignmentItem>(
+            baseUrl,
+            HttpMethod.Put,
+            RaceDayApiRoutes.Assignments,
+            accessToken,
+            new SyncAssignmentBody(eventId, registrationId, tagId),
+            cancellationToken);
+
     public Task<ApiCall<AssignmentItem>> ConfirmAssignmentAsync(
         string baseUrl, string accessToken, Guid requestId, string tagId, CancellationToken cancellationToken) =>
         SendAsync<AssignmentItem>(
@@ -265,4 +280,6 @@ public sealed class OrganizerApiClient : IDisposable
     private sealed record ReadBody(Guid EventId, Guid RegistrationId, string ReaderId);
 
     private sealed record AssignBody(Guid RequestId, string TagId);
+
+    private sealed record SyncAssignmentBody(Guid EventId, Guid RegistrationId, string TagId);
 }

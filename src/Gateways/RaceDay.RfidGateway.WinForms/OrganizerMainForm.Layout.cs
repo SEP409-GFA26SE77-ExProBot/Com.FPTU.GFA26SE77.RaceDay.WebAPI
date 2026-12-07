@@ -26,9 +26,10 @@ public sealed partial class OrganizerMainForm
         grid.Controls.Add(_username, 1, 1);
         grid.Controls.Add(Mk("Mật khẩu"), 2, 1);
         grid.Controls.Add(_password, 3, 1);
-        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = true };
         buttons.Controls.Add(_login);
         buttons.Controls.Add(_logout);
+        buttons.Controls.Add(_setOfflinePin);
         grid.Controls.Add(buttons, 4, 1);
         grid.SetColumnSpan(buttons, 2);
         grid.Controls.Add(_session, 1, 2);
@@ -133,6 +134,7 @@ public sealed partial class OrganizerMainForm
         actions.Controls.Add(_confirm);
         actions.Controls.Add(_cancelRead);
         actions.Controls.Add(_retry);
+        actions.Controls.Add(_syncAssignments);
         layout.Controls.Add(actions, 1, 7);
         layout.Controls.Add(_hint, 1, 8);
         page.Controls.Add(layout);
@@ -152,6 +154,7 @@ public sealed partial class OrganizerMainForm
         actions.Controls.Add(_stopGateway);
         actions.Controls.Add(_startScan);
         actions.Controls.Add(_reloadTimeline);
+        actions.Controls.Add(_exportScans);
         actions.Controls.Add(_gatewayState);
         top.Controls.Add(actions, 0, 0);
         top.Controls.Add(_timingBoard, 0, 1);

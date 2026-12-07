@@ -65,6 +65,7 @@ public sealed partial class OrganizerMainForm : Form
 
     private readonly Button _login = new() { Text = "Đăng nhập", AutoSize = true };
     private readonly Button _logout = new() { Text = "Đăng xuất", AutoSize = true };
+    private readonly Button _setOfflinePin = new() { Text = "Thiết lập PIN offline", AutoSize = true };
     private readonly Button _probeApi = new() { Text = "Kiểm tra RaceDay", AutoSize = true };
     private readonly Button _probeReader = new() { Text = "Kiểm tra TCP đầu đọc", AutoSize = true };
     private readonly Button _saveHost = new() { Text = "Lưu IP/cổng", AutoSize = true };
@@ -120,10 +121,12 @@ public sealed partial class OrganizerMainForm : Form
     private readonly Button _confirm = new() { Text = "Xác nhận gán", AutoSize = true };
     private readonly Button _cancelRead = new() { Text = "Hủy yêu cầu", AutoSize = true };
     private readonly Button _retry = new() { Text = "Thử lại", AutoSize = true };
+    private readonly Button _syncAssignments = new() { Text = "Đồng bộ", AutoSize = true };
     private readonly Button _startGateway = new() { Text = "Chạy Gateway", AutoSize = true };
     private readonly Button _stopGateway = new() { Text = "Dừng Gateway", AutoSize = true };
     private readonly Button _startScan = new() { Text = "Bật quét checkpoint", AutoSize = true };
     private readonly Button _reloadTimeline = new() { Text = "Xem timeline", AutoSize = true };
+    private readonly Button _exportScans = new() { Text = "Xuất CSV lượt quét", AutoSize = true };
     private readonly Label _timingBoard = new()
     {
         AutoSize = true,
@@ -144,8 +147,13 @@ public sealed partial class OrganizerMainForm : Form
         Text = "Danh sách BIB trên máy: bấm «Mở danh sách BIB đã lưu» để xem bản đã tải. Không cần mạng."
     };
     private readonly OfflineBibStore _offlineBibs = new(OfflineBibPaths.Root());
+    private readonly OfflineOperatorLock _operatorLock = new(OfflineBibPaths.Root());
 
     private string? _token;
+    private Guid _authenticatedOrganizerId;
+    private string? _authenticatedEnvironmentKey;
+    private Guid _unlockedOrganizerId;
+    private string? _unlockedEnvironmentKey;
     private JsonObject? _draft;
     private readonly AssignmentWatch _watch = new();
     private ReadRequestItem? _request;
@@ -214,6 +222,7 @@ public sealed partial class OrganizerMainForm : Form
 
         _login.Click += async (_, _) => await RunAction(LoginAsync);
         _logout.Click += (_, _) => SignOut(clearMessage: true);
+        _setOfflinePin.Click += (_, _) => SetOfflinePin();
         _probeApi.Click += async (_, _) => await RunAction(ProbeRaceDayAsync);
         _probeReader.Click += async (_, _) =>
         {
@@ -261,10 +270,12 @@ public sealed partial class OrganizerMainForm : Form
         _confirm.Click += async (_, _) => await RunAction(ConfirmAsync);
         _cancelRead.Click += async (_, _) => await RunAction(CancelReadAsync);
         _retry.Click += async (_, _) => await RunAction(RetryReadAsync);
+        _syncAssignments.Click += async (_, _) => await RunAction(SyncSavedAssignmentsAsync);
         _startGateway.Click += async (_, _) => await StartGatewayAsync();
         _stopGateway.Click += async (_, _) => await StopGatewayAsync();
         _startScan.Click += async (_, _) => await RunAction(StartScanAsync);
         _reloadTimeline.Click += async (_, _) => await RunAction(() => LoadTimelineAsync(showEmpty: true));
+        _exportScans.Click += async (_, _) => await RunAction(ExportScansAsync);
         _downloadBibs.Click += async (_, _) => await RunAction(DownloadBibsAsync);
         _cancelDownload.Click += (_, _) => _downloadCts?.Cancel();
         _openSavedBibs.Click += (_, _) => ShowSavedBibs();

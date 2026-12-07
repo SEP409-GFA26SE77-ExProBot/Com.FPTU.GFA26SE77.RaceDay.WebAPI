@@ -108,6 +108,16 @@ public sealed class AssignmentItem
     public bool Created { get; set; }
 }
 
+public sealed class SyncedAssignmentItem
+{
+    public Guid AssignmentId { get; set; }
+    public Guid EventId { get; set; }
+    public Guid RegistrationId { get; set; }
+    public string? TagScheme { get; set; }
+    public string? TagId { get; set; }
+    public bool Created { get; set; }
+}
+
 public sealed class ReaderModeItem
 {
     public string? ReaderId { get; set; }
