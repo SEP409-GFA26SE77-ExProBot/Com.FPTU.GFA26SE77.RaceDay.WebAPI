@@ -1,6 +1,5 @@
 
 using Microsoft.EntityFrameworkCore;
-using RaceDay.Modules.Event.Domain.Disputes;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Packages;
 using RaceDay.Modules.Event.Domain.Prizes;
@@ -32,7 +31,6 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventStaffMember> StaffMembers => Set<EventStaffMember>();
     public DbSet<EventComplaint> Complaints => Set<EventComplaint>();
     public DbSet<EventSupplyItem> SupplyItems => Set<EventSupplyItem>();
-    public DbSet<EventDispute> Disputes => Set<EventDispute>();
     public DbSet<EventSuspension> Suspensions => Set<EventSuspension>();
     public DbSet<EventSuspensionAppeal> SuspensionAppeals => Set<EventSuspensionAppeal>();
     public DbSet<EventReport> Reports => Set<EventReport>();
@@ -68,18 +66,6 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
         base.OnModelCreating(modelBuilder);
 
         modelBuilder.HasDefaultSchema("event");
-
-        modelBuilder.Entity<EventDispute>(entity =>
-        {
-            entity.ToTable("event_disputes");
-            entity.HasKey(x => x.Id);
-            entity.Property(x => x.Title).HasMaxLength(EventDispute.MaxTitleLength).IsRequired();
-            entity.Property(x => x.Description).HasMaxLength(EventDispute.MaxDescriptionLength).IsRequired();
-            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
-            entity.HasIndex(x => new { x.RunnerUserId, x.CreatedAtUtc });
-            entity.HasOne<RaceEvent>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
-            entity.Ignore(x => x.DomainEvents);
-        });
 
         // RaceEvent
         modelBuilder.Entity<RaceEvent>(entity =>
@@ -710,12 +696,19 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.BibNumber)
                 .HasMaxLength(EventComplaint.MaxBibLength);
 
+            entity.Property(x => x.Category)
+                .HasConversion<string>()
+                .HasMaxLength(30)
+                .HasDefaultValue(ComplaintCategory.Other)
+                .HasSentinel(ComplaintCategory.Other);
+
             entity.Property(x => x.Status)
                 .HasConversion<string>()
                 .HasMaxLength(30);
 
             entity.HasIndex(x => x.EventId);
             entity.HasIndex(x => x.UserId);
+            entity.HasIndex(x => x.Category);
 
             entity.Ignore(x => x.DomainEvents);
         });

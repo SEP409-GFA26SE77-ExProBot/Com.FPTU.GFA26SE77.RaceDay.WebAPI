@@ -709,7 +709,6 @@ public sealed class EventRegistration : AggregateRoot
             return false;
         }
 
-        StartedAtUtc = crossedAtUtc;
         SetStartChip(crossedAtUtc);
         return true;
     }

@@ -580,18 +580,6 @@ public static class EventModule
             .WithDescription("Theo ngày diễn ra giải, từ ngày UTC hiện tại lùi 1 tháng đến hôm nay (bao gồm hai đầu). Chỉ lấy đăng ký confirmed/finished; mỗi giải xuất hiện một lần. Có phân trang.")
             .Produces<RunnerPageDto<RecentJoinedEventDto>>();
 
-        userApi.MapGet("/disputes/mine", async (int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListMyEventDisputesQuery(page ?? 1, pageSize ?? 10), ct)))
-            .WithSummary("Danh sách khiếu nại của runner đang đăng nhập (có phân trang)")
-            .Produces<RunnerPageDto<EventDisputeDto>>();
-
-        userApi.MapPost("/disputes", async (CreateEventDisputeCommand body, IMediator mediator, CancellationToken ct) =>
-        {
-            var result = await mediator.Send(body, ct);
-            return Results.Created("/api/v1/event/disputes/mine", result);
-        })
-            .WithSummary("Runner gửi khiếu nại cho giải đã tham gia trong 1 tháng gần đây")
-            .Produces<EventDisputeDto>(StatusCodes.Status201Created);
         userApi.MapGet("/leaderboards/mine", async (
                 Guid? eventId, Guid? distanceId, string? gender, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetMyLeaderboardResultsQuery(eventId, distanceId, gender), ct)))
@@ -769,11 +757,12 @@ public static class EventModule
             IMediator mediator,
             CancellationToken ct) =>
         {
-            var result = await mediator.Send(new CreateComplaintCommand(body.EventId, body.DistanceId, body.Title, body.Content, body.EvidenceLinks), ct);
+            var result = await mediator.Send(new CreateComplaintCommand(body.EventId, body.DistanceId, body.Title, body.Content, body.EvidenceLinks, body.Category), ct);
             return Results.Created($"/api/v1/event/complaints/detail?complaintId={result.Id}", result);
         })
         .WithSummary("VĐV gửi thông tin khiếu nại tới BTC")
-        .WithDescription("Body: { eventId, distanceId, title, content, evidenceLinks (1–5 URL HTTP/HTTPS) }.")
+        .WithDescription("Body: { eventId, distanceId, category?, title, content, evidenceLinks (1–5 URL HTTP/HTTPS) }. "
+            + "category: result-time | ranking | missing-checkpoint | disqualification | certificate | registration-info | checkin-kit | organization | other (mặc định other).")
         .Produces<EventComplaintDto>(StatusCodes.Status201Created);
 
         userApi.MapPost("/{eventId:guid}/timing-reports", async (
@@ -1107,7 +1096,7 @@ public static class EventModule
     }
 
     // ĐÃ CHUYỂN VÀO TRONG CLASS EventModule
-    private sealed record CreateComplaintRequest(Guid EventId, Guid DistanceId, string Title, string Content, IReadOnlyList<string>? EvidenceLinks);
+    private sealed record CreateComplaintRequest(Guid EventId, Guid DistanceId, string Title, string Content, IReadOnlyList<string>? EvidenceLinks, string? Category = null);
     private sealed record ReplyComplaintRequest(string ResponseContent, string Decision);
     private sealed record SetDistanceResultsPublishedRequest(bool Published);
 }

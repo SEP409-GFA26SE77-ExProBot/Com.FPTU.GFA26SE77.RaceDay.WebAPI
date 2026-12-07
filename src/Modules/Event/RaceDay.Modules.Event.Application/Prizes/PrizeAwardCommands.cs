@@ -161,7 +161,7 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
             race.Id, registration.UserId, registration.Id, registration.FullName, registration.Email,
             EventReportCategory.Organization, Title, content, request.EvidenceLinks, now);
         var complaint = EventComplaint.Create(
-            race.Id, distance.Id, registration.UserId, Title, content, request.EvidenceLinks);
+            race.Id, distance.Id, registration.UserId, Title, content, request.EvidenceLinks, ComplaintCategory.Organization);
 
         await reports.AddAsync(report, cancellationToken);
         await complaints.AddAsync(complaint, cancellationToken);

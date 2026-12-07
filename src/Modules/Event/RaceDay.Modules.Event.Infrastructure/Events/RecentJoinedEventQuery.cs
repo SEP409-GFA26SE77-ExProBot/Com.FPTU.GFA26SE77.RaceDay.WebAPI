@@ -26,12 +26,16 @@ public sealed class RecentJoinedEventQuery(EventDbContext db) : IRecentJoinedEve
     private IQueryable<RaceEvent> EligibleEvents(Guid runnerUserId, DateOnly today)
     {
         var fromDate = today.AddMonths(-1);
+        // Đăng ký Finished nghĩa là VĐV đã chạy xong (đã có kết quả), nên không chặn theo mốc "<= hôm nay":
+        // ngày giải lưu trong DB có thể muộn hơn ngày thực tế (dữ liệu seed/demo). Đăng ký Confirmed
+        // vẫn chỉ hợp lệ khi giải đã diễn ra trong 1 tháng gần đây.
         return db.RaceEvents.AsNoTracking()
-            .Where(e => e.EventDate >= fromDate && e.EventDate <= today
+            .Where(e => e.EventDate >= fromDate
                 && (e.Status == RaceEventStatus.Approved || e.Status == RaceEventStatus.RegistrationOpen
                     || e.Status == RaceEventStatus.Closed || e.Status == RaceEventStatus.Completed))
             .Where(e => db.Registrations.Any(r => r.EventId == e.Id && r.UserId == runnerUserId
-                && (r.Status == RegistrationStatus.Confirmed || r.Status == RegistrationStatus.Finished)));
+                && (r.Status == RegistrationStatus.Finished
+                    || (r.Status == RegistrationStatus.Confirmed && e.EventDate <= today))));
     }
 
     private static IQueryable<RecentJoinedEventDto> Project(IQueryable<RaceEvent> query)

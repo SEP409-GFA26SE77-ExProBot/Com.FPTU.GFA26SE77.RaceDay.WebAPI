@@ -16,7 +16,8 @@ public sealed record CreateComplaintCommand(
     Guid DistanceId,
     string Title,
     string Content,
-    IReadOnlyList<string>? EvidenceLinks) : IRequest<EventComplaintDto>;
+    IReadOnlyList<string>? EvidenceLinks,
+    string? Category = null) : IRequest<EventComplaintDto>;
 
 public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateComplaintCommand>
 {
@@ -24,6 +25,11 @@ public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateCo
     {
         RuleFor(x => x.EventId).NotEmpty();
         RuleFor(x => x.DistanceId).NotEmpty();
+
+        // Thiếu danh mục (client cũ) thì coi là "other"; có gửi thì phải là danh mục khiếu nại gửi BTC.
+        RuleFor(x => x.Category)
+            .Must(x => x is null || ComplaintCategories.TryParse(x, out _))
+            .WithMessage("Danh mục khiếu nại không hợp lệ.");
 
         // Validate cho Title mới thêm
         RuleFor(x => x.Title).NotEmpty().MaximumLength(200);
@@ -63,7 +69,8 @@ public sealed class CreateComplaintCommandHandler(
             userId,
             request.Title,
             request.Content,
-            request.EvidenceLinks);
+            request.EvidenceLinks,
+            ComplaintCategories.TryParse(request.Category, out var category) ? category : ComplaintCategory.Other);
 
         await complaints.AddAsync(complaint, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -85,7 +92,7 @@ public sealed class CreateComplaintCommandHandler(
             complaint.CreatedAtUtc,
             complaint.RepliedAtUtc,
             ComplaintSources.ToApi(complaint.Source),
-            complaint.BibNumber);
+            complaint.BibNumber, ComplaintCategories.ToApi(complaint.Category));
     }
 }
 
@@ -150,6 +157,6 @@ public sealed class CreateStaffTimingReportCommandHandler(
             complaint.Id, race.Id, race.Name, distance.Id, distance.Name, userId, complaint.Title, complaint.Content,
             complaint.GetEvidenceLinks(), complaint.Status.ToString().ToLowerInvariant(), "unprocessed",
             complaint.ResponseContent, complaint.CreatedAtUtc, complaint.RepliedAtUtc,
-            ComplaintSources.RaceStaff, complaint.BibNumber);
+            ComplaintSources.RaceStaff, complaint.BibNumber, ComplaintCategories.ToApi(complaint.Category));
     }
 }

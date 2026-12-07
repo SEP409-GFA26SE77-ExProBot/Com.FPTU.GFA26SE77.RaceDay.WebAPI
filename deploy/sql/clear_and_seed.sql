@@ -11,7 +11,7 @@
 --   • 3KM ResultsPublished (1 finisher)
 --   • Giải thưởng Grand Marathon: mọi cự ly Nam/Nữ Top 1–3 (event_prizes)
 --   • Trúng giải 5KM + 3KM (event_prize_awards): tất cả "chờ chuyển tiền", chưa có STK
---   • 10KM Confirmed+BIB thêm cho User còn trống (giả lập)
+--   • 10KM Confirmed+BIB cho User chưa đăng ký cự ly nào của giải (giả lập; mỗi VĐV chỉ 1 cự ly/giải)
 --   • Staff Grand Marathon (Invited, StationsJson; để trống 1–2 CP/cự ly)
 -- Không gồm: seed_trail_draft (users c0ffeeee-a001 chưa có trong IAM)
 -- Schema: cần DB đã migrate (API lên ít nhất 1 lần). Script có ADD COLUMN IF NOT EXISTS.
@@ -596,7 +596,8 @@ UPDATE event.event_registrations
 SET "RaceStatus" = COALESCE(NULLIF("RaceStatus", ''), 'NotStarted')
 WHERE "Status" = 'Confirmed' AND ("RaceStatus" IS NULL OR btrim("RaceStatus") = '');
 
--- 10KM: thêm ĐK Confirmed+BIB cho User chưa có cự ly này (eligible simulation)
+-- 10KM: thêm ĐK Confirmed+BIB cho User CHƯA đăng ký cự ly nào trong giải (eligible simulation).
+-- Quy tắc: mỗi VĐV chỉ được đăng ký 1 cự ly trong 1 giải → không cấp thêm 10KM cho người đã có ĐK.
 INSERT INTO event.event_registrations (
   "Id","EventId","DistanceId","UserId","Status","RaceStatus",
   "FullName","Email","Phone","DateOfBirth","Gender","IdNumber",
@@ -632,7 +633,6 @@ WHERE u.status = 1
   AND NOT EXISTS (
     SELECT 1 FROM event.event_registrations er
     WHERE er."EventId" = 'b8fdd6c9-c6a6-44d9-9958-a98c8094fba8'
-      AND er."DistanceId" = '56d9ef52-ad78-4064-bb3f-2e269cb36b3a'
       AND er."UserId" = u.user_id
   );
 

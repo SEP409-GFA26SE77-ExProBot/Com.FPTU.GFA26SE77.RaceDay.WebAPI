@@ -87,7 +87,7 @@ public sealed class GetMyComplaintsQueryHandler(
                 c.CreatedAtUtc,
                 c.RepliedAtUtc,
                 ComplaintSources.ToApi(c.Source),
-                c.BibNumber));
+                c.BibNumber, ComplaintCategories.ToApi(c.Category)));
         }
 
         return new MyComplaintsPagedDto(resultItems, request.Page, request.PageSize, total);
