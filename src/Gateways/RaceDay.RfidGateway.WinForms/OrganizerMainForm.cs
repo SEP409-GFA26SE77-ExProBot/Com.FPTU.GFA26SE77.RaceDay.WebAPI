@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using RaceDay.RfidGateway.Organizer;
 using RaceDay.RfidGateway.Setup;
+using RaceDay.RfidGateway.Ypd202;
 
 namespace RaceDay.RfidGateway.WinForms;
 
@@ -9,6 +10,7 @@ public sealed partial class OrganizerMainForm : Form
     private readonly OrganizerApiClient _api = new();
     private readonly GatewayRunGate _gate = new();
     private readonly SelectionGeneration _selection = new();
+    private readonly CheckpointScanSwitch _scan = new();
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 1200 };
     private readonly System.Windows.Forms.Timer _timelineTimer = new() { Interval = 3000 };
 
@@ -32,7 +34,10 @@ public sealed partial class OrganizerMainForm : Form
     private readonly Label _keyState = new() { AutoSize = true, Text = "ServiceKey: (chưa cấu hình)" };
     private readonly Label _readStatus = new() { AutoSize = true, Text = "Yêu cầu: —" };
     private readonly Label _epc = new() { AutoSize = true, Font = new Font("Consolas", 12f), Text = "EPC: —" };
-    private readonly Label _hint = new() { AutoSize = true, MaximumSize = new Size(980, 0), Text = "Chọn BIB và đầu đọc đã ghép, rồi bấm Đọc thẻ." };
+    private readonly Label _hint = new() { AutoSize = true, MaximumSize = new Size(980, 0), Text = AssignmentSessionPolicy.ReadPrompt };
+    // Hai nhãn cùng một nội dung: trạng thái phiên Gateway dùng chung, hiện trên cả hai tab.
+    private readonly Label _assignGateway = new() { AutoSize = true, MaximumSize = new Size(980, 0), Text = "Gateway: Đang dừng" };
+    private readonly Label _gatewayState = new() { AutoSize = true, Margin = new Padding(12, 8, 0, 0), Text = "Gateway: Đang dừng" };
     private readonly Label _status = new() { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(8), Text = "" };
 
     private readonly ComboBox _events = new() { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left | AnchorStyles.Right };
@@ -116,6 +121,7 @@ public sealed partial class OrganizerMainForm : Form
     private string? _token;
     private JsonObject? _draft;
     private ReadRequestItem? _request;
+    private AssignmentReadReport? _localRead;
     private List<RegistrationItem> _registrations = [];
     private List<RfidReaderItem> _readerRows = [];
     private List<RfidCheckpointItem> _checkpointRows = [];
@@ -132,6 +138,8 @@ public sealed partial class OrganizerMainForm : Form
     private bool? _probeOk;
     private string? _liveReaderId;
     private bool _liveConnected;
+    private string? _sessionReaderId;
+    private Guid? _failRequestId;
     private CancellationTokenSource? _gatewayCts;
     private Task? _gatewayTask;
     private CancellationTokenSource? _discoverCts;
@@ -224,6 +232,8 @@ public sealed partial class OrganizerMainForm : Form
         _distances.SelectedIndexChanged += (_, _) => OnDistanceChanged();
         _checkpoints.SelectedIndexChanged += (_, _) => OnCheckpointChanged();
         _profiles.SelectedIndexChanged += (_, _) => OnProfileChanged();
+        _bibs.SelectedIndexChanged += (_, _) => OnAssignmentSelectionChanged();
+        _assignReaders.SelectedIndexChanged += (_, _) => OnAssignmentSelectionChanged();
         _password.KeyDown += async (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)

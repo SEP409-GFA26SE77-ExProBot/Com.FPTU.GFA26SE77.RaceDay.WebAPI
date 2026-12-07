@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using RaceDay.RfidGateway.Organizer;
 using RaceDay.RfidGateway.Setup;
+using RaceDay.RfidGateway.Ypd202;
 
 namespace RaceDay.RfidGateway.WinForms;
 
@@ -561,26 +562,44 @@ public sealed partial class OrganizerMainForm
 
     private async Task ReadTagAsync()
     {
-        var bib = SelectedBib();
-        var readerId = SelectedAssignReader();
-        if (string.IsNullOrEmpty(_token) || bib is null || string.IsNullOrWhiteSpace(readerId))
+        if (string.IsNullOrEmpty(_token))
         {
-            ShowStatus("Chọn BIB và một đầu đọc đã ghép.", false);
+            ShowStatus("Hãy đăng nhập.", false);
             return;
         }
 
-        if (RfidReadRequestRules.BlocksNewRequest(_request?.Status))
+        var scanBusy = AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled);
+        var rejection = AssignmentSessionPolicy.RejectRead(
+            SelectedBib() is not null,
+            SelectedAssignReader(),
+            DraftReaderId(),
+            ConfigFileReady(),
+            scanBusy,
+            _request?.Status);
+        if (rejection is not null)
         {
-            ShowStatus("Đầu đọc đang có yêu cầu đọc chưa kết thúc.", false);
+            if (scanBusy)
+            {
+                _readStatus.Text = "Yêu cầu: Đầu đọc đang bận";
+                _hint.Text = rejection;
+            }
+
+            ShowStatus(rejection, false);
             return;
         }
 
-        var created = await _api.CreateReadRequestAsync(
-            BaseUrl(), _token, SelectedId(_events), bib.Id, readerId, CancellationToken.None);
-        if (!created.Succeeded || created.Value is null)
+        var bib = SelectedBib()!;
+        var readerId = SelectedAssignReader()!;
+        var token = _token;
+        var result = await AssignmentSessionPolicy.LaunchAsync(
+            ct => _api.CreateReadRequestAsync(BaseUrl(), token, SelectedId(_events), bib.Id, readerId, ct),
+            (id, ct) => _api.CancelAsync(BaseUrl(), token, id, ct),
+            (request, _) => Task.FromResult(AttachGateway(request.RequestId, readerId)),
+            CancellationToken.None);
+        if (result.Status == AssignmentLaunchStatus.CreateFailed)
         {
-            ShowFailure(created.Failure);
-            if (created.Failure.Kind == OrganizerFailureKind.SessionExpired)
+            ShowFailure(result.Failure);
+            if (result.Failure.Kind == OrganizerFailureKind.SessionExpired)
             {
                 SignOut(clearMessage: false);
             }
@@ -588,9 +607,16 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        ApplyRequest(created.Value);
-        _pollTimer.Start();
-        ShowStatus("Đã tạo yêu cầu đọc. Gateway cần đang chạy để nộp EPC.", true);
+        if (result.Request is not null)
+        {
+            ApplyRequest(result.Request);
+            if (RfidReadRequestRules.BlocksNewRequest(result.Request.Status))
+            {
+                _pollTimer.Start();
+            }
+        }
+
+        ShowStatus(result.Message, result.GatewayReady);
     }
 
     private async Task RefreshRequestAsync()
@@ -606,7 +632,8 @@ public sealed partial class OrganizerMainForm
         try
         {
             var result = await _api.GetReadRequestAsync(BaseUrl(), _token, requestId, CancellationToken.None);
-            if (!_selection.IsCurrent(generation) || _request?.RequestId != requestId)
+            if (!_selection.IsCurrent(generation)
+                || !AssignmentSessionPolicy.IsCurrent(_request?.RequestId, requestId))
             {
                 return;
             }
@@ -632,14 +659,30 @@ public sealed partial class OrganizerMainForm
 
     private async Task ConfirmAsync()
     {
-        if (_request is null || string.IsNullOrEmpty(_token) || !RfidReadRequestRules.CanConfirm(_request.Status, _request.TagIds))
+        if (_request is null || string.IsNullOrEmpty(_token) || !CanConfirmCurrent())
         {
-            ShowStatus("Chỉ xác nhận khi yêu cầu đọc được đúng một EPC.", false);
+            ShowStatus(
+                _request is not null
+                && RfidReadRequestRules.CanConfirm(_request.Status, _request.TagIds)
+                && !AssignmentSessionPolicy.SameSelection(
+                    _request.RegistrationId,
+                    _request.ReaderId,
+                    SelectedBib()?.Id ?? Guid.Empty,
+                    SelectedAssignReader())
+                    ? "Yêu cầu đọc không còn khớp BIB hoặc đầu đọc đang chọn."
+                    : "Chỉ xác nhận khi yêu cầu đọc được đúng một EPC.",
+                false);
             return;
         }
 
         var tag = _request.TagIds![0];
-        var saved = await _api.ConfirmAssignmentAsync(BaseUrl(), _token, _request.RequestId, tag, CancellationToken.None);
+        var requestId = _request.RequestId;
+        var saved = await _api.ConfirmAssignmentAsync(BaseUrl(), _token, requestId, tag, CancellationToken.None);
+        if (!AssignmentSessionPolicy.IsCurrent(_request?.RequestId, requestId))
+        {
+            return;
+        }
+
         if (!saved.Succeeded)
         {
             ShowFailure(saved.Failure);
@@ -662,7 +705,14 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        var result = await _api.CancelAsync(BaseUrl(), _token, _request.RequestId, CancellationToken.None);
+        var requestId = _request.RequestId;
+        var result = await _api.CancelAsync(BaseUrl(), _token, requestId, CancellationToken.None);
+        if (!AssignmentSessionPolicy.IsCurrent(_request?.RequestId, requestId))
+        {
+            // Tab đã chuyển sang yêu cầu khác. Phản hồi hủy của yêu cầu cũ không được ghi đè.
+            return;
+        }
+
         if (!result.Succeeded || result.Value is null)
         {
             ShowFailure(result.Failure);
@@ -691,13 +741,25 @@ public sealed partial class OrganizerMainForm
 
     private async Task StartScanAsync()
     {
-        var readerId = SelectedAssignReader() ?? SelectedServerReader() ?? DraftReaderId();
-        if (string.IsNullOrEmpty(_token) || string.IsNullOrWhiteSpace(readerId))
+        if (string.IsNullOrEmpty(_token))
         {
-            ShowStatus("Chọn đầu đọc đã ghép trước khi bật quét.", false);
+            ShowStatus("Hãy đăng nhập.", false);
             return;
         }
 
+        var plan = AssignmentSessionPolicy.PlanScanStart(
+            _gatewayRunning,
+            _sessionReaderId,
+            SelectedAssignReader() ?? SelectedServerReader() ?? DraftReaderId(),
+            _request?.Status,
+            _request?.ReaderId);
+        if (plan.Kind == ScanStartKind.Rejected)
+        {
+            ShowStatus(plan.Message, false);
+            return;
+        }
+
+        var readerId = plan.ReaderId;
         var result = await _api.StartCheckpointScanAsync(BaseUrl(), _token, readerId, CancellationToken.None);
         if (!result.Succeeded)
         {
@@ -710,8 +772,16 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        ShowStatus("Đã gửi lệnh bật quét checkpoint. Đưa thẻ lại vùng đọc.", true);
-        AppendLog($"Bật quét checkpoint cho {readerId}. Mode: {result.Value?.Mode}");
+        // Quyền quét chỉ bật ở đây, sau khi RaceDay nhận lệnh, và chỉ cho phiên đang chạy đúng đầu đọc này.
+        var scanning = plan.Kind == ScanStartKind.LocalSession && _scan.TryEnable(readerId);
+        var message = scanning || plan.Kind == ScanStartKind.ServerOnly
+            ? plan.Message
+            : "RaceDay đã nhận lệnh bật quét, nhưng Gateway trong ứng dụng đã dừng hoặc đổi đầu đọc. Chưa quét tại máy này.";
+        ShowStatus(message, scanning);
+        AppendLog(scanning
+            ? $"Bật quét checkpoint cho {readerId}. Mode: {result.Value?.Mode}"
+            : $"Đã gửi lệnh bật quét cho {readerId} lên RaceDay. Gateway tại máy này chưa quét. Mode: {result.Value?.Mode}");
+        UpdateButtons();
         await LoadTimelineAsync(showEmpty: true);
         _timelineTimer.Start();
         await ReloadReadersAsync(_selection.Current);
@@ -781,11 +851,51 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
+        var started = StartGatewayCore(assignmentWait: false);
+        ShowStatus(
+            started.Ok
+                ? "Gateway đang chạy ở trạng thái chờ. Chưa quét checkpoint cho tới khi bấm Bật quét checkpoint."
+                : started.Error ?? "Không mở được Gateway.",
+            started.Ok);
+        await Task.CompletedTask;
+    }
+
+    private GatewayAttachResult AttachGateway(Guid requestId, string readerId)
+    {
+        var kind = AssignmentSessionPolicy.Attach(_gatewayRunning, _sessionReaderId, readerId);
+        if (kind == GatewayAttachKind.Failed)
+        {
+            return new GatewayAttachResult(kind, "Gateway đang chạy cho đầu đọc khác. Không mở thêm kết nối.");
+        }
+
+        if (kind == GatewayAttachKind.Reuse)
+        {
+            _failRequestId = requestId;
+            return new GatewayAttachResult(kind, "Đã tạo yêu cầu đọc. Gateway đang chạy sẽ nộp EPC.");
+        }
+
+        _failRequestId = requestId;
+        var started = StartGatewayCore(assignmentWait: true);
+        if (!started.Ok)
+        {
+            _failRequestId = null;
+            return new GatewayAttachResult(GatewayAttachKind.Failed, started.Error ?? "Không mở được Gateway.");
+        }
+
+        return new GatewayAttachResult(GatewayAttachKind.Start, "Đã tạo yêu cầu đọc và mở Gateway ở chế độ chờ gán.");
+    }
+
+    private (bool Ok, string? Error) StartGatewayCore(bool assignmentWait)
+    {
+        if (_gatewayRunning)
+        {
+            return (false, "Gateway đang chạy.");
+        }
+
         var path = RequireProfilePath();
         if (path is null || !File.Exists(path))
         {
-            ShowStatus("Hãy ghép và lưu cấu hình trước khi chạy Gateway.", false);
-            return;
+            return (false, "Hãy ghép và lưu cấu hình trước khi chạy Gateway.");
         }
 
         GatewayRuntimeOptions options;
@@ -806,14 +916,12 @@ public sealed partial class OrganizerMainForm
         }
         catch (InvalidOperationException ex)
         {
-            ShowStatus(GatewayLog.Redact(ex.Message, ServiceKey()), false);
-            return;
+            return (false, GatewayLog.Redact(ex.Message, ServiceKey()));
         }
 
         if (!_gate.TryEnter(path, options.ReaderId, out var reason))
         {
-            ShowStatus(reason, false);
-            return;
+            return (false, reason);
         }
 
         var generation = Interlocked.Increment(ref _linkGeneration);
@@ -822,8 +930,13 @@ public sealed partial class OrganizerMainForm
         var token = _gatewayCts.Token;
         _gatewayRunning = true;
         _runningPath = path;
+        _sessionReaderId = options.ReaderId;
+        // Phiên nào cũng mở ở trạng thái chưa quét, kể cả khi phiên trước đã bật quét.
+        _scan.Open(options.ReaderId);
         UpdateButtons();
-        AppendLog("Chạy Gateway — vòng xử lý cục bộ. Bật quét checkpoint là lệnh riêng gửi lên RaceDay.");
+        AppendLog(assignmentWait
+            ? "Mở Gateway ở chế độ chờ gán. Chưa quét checkpoint."
+            : "Chạy Gateway ở trạng thái chờ. Chỉ quét checkpoint sau khi Bật quét checkpoint thành công.");
         _gatewayTask = Task.Run(async () =>
         {
             try
@@ -832,16 +945,39 @@ public sealed partial class OrganizerMainForm
                     options,
                     token,
                     line => AppendLog(line),
-                    readerConnected: connected => OnReaderLink(generation, options.ReaderId, connected));
-                Post(() => ShowStatus(result.Message ?? "Gateway đã dừng.", result.ExitCode == 0));
+                    readerConnected: connected => OnReaderLink(generation, options.ReaderId, connected),
+                    allowCheckpointTiming: _scan.AllowsTiming,
+                    assignmentReport: report => OnAssignmentReport(generation, report));
+                Post(() =>
+                {
+                    var failedRequest = result.ExitCode != 0 ? _failRequestId : null;
+                    if (failedRequest is Guid id
+                        && _request?.RequestId == id
+                        && RfidReadRequestRules.CanCancel(_request.Status))
+                    {
+                        ShowStatus(result.Message ?? "Gateway dừng vì lỗi.", false);
+                        _ = CancelReadAsync();
+                        return;
+                    }
+
+                    ShowStatus(result.Message ?? "Gateway đã dừng.", result.ExitCode == 0);
+                });
             }
             finally
             {
                 _gate.Exit(path);
-                Post(FinishGateway);
+                Post(() =>
+                {
+                    // Dừng Gateway đã tăng thế hệ và tự dọn. Chỉ phiên tự thoát mới dọn ở đây,
+                    // để lời gọi đến muộn không tắt một phiên mới mở.
+                    if (generation == Volatile.Read(ref _linkGeneration))
+                    {
+                        FinishGateway();
+                    }
+                });
             }
         });
-        await Task.CompletedTask;
+        return (true, null);
     }
 
     private async Task StopGatewayAsync()
@@ -871,10 +1007,60 @@ public sealed partial class OrganizerMainForm
     {
         _gatewayRunning = false;
         _runningPath = null;
+        _sessionReaderId = null;
+        _scan.Close();
         _liveReaderId = null;
         _liveConnected = false;
         UpdateButtons();
         BindReaders();
+    }
+
+    private void OnAssignmentReport(int generation, AssignmentReadReport report)
+    {
+        Post(() =>
+        {
+            if (generation != Volatile.Read(ref _linkGeneration))
+            {
+                return;
+            }
+
+            // Luôn giữ báo cáo mới nhất; tab chỉ dùng khi nó thuộc đúng yêu cầu đang mở.
+            _localRead = report;
+            if (!AssignmentSessionPolicy.IsCurrent(_request?.RequestId, report.RequestId))
+            {
+                return;
+            }
+
+            RenderRequest();
+            UpdateButtons();
+            if (report.Posted || report.State == AssignmentReadState.ServerHasResult)
+            {
+                // Kết quả đã lên RaceDay: hỏi lại ngay thay vì chờ nhịp hẹn giờ của tab.
+                _ = RefreshRequestAsync();
+            }
+        });
+    }
+
+    private AssignmentReadReport? LocalRead() =>
+        _request is not null && _localRead is not null && _localRead.RequestId == _request.RequestId
+            ? _localRead
+            : null;
+
+    private void RenderRequest()
+    {
+        if (_request is null)
+        {
+            _readStatus.Text = "Yêu cầu: —";
+            _epc.Text = "EPC: —";
+            _hint.Text = AssignmentSessionPolicy.ReadPrompt;
+            return;
+        }
+
+        var tags = _request.TagIds ?? [];
+        var local = LocalRead();
+        _readStatus.Text = "Yêu cầu: " + RfidReadRequestRules.StatusLabel(_request.Status, local);
+        _epc.Text = tags.Count == 0 ? "EPC: —" : "EPC: " + string.Join(", ", tags);
+        _hint.Text = RfidReadRequestRules.Describe(_request.Status, local);
     }
 
     private void OnReaderLink(int generation, string readerId, bool connected)
@@ -901,10 +1087,7 @@ public sealed partial class OrganizerMainForm
     private void ApplyRequest(ReadRequestItem request)
     {
         _request = request;
-        var tags = request.TagIds ?? [];
-        _readStatus.Text = "Yêu cầu: " + (request.Status ?? "—");
-        _epc.Text = tags.Count == 0 ? "EPC: —" : "EPC: " + string.Join(", ", tags);
-        _hint.Text = RfidReadRequestRules.Describe(request.Status);
+        RenderRequest();
         if (!RfidReadRequestRules.BlocksNewRequest(request.Status))
         {
             _pollTimer.Stop();
@@ -923,9 +1106,7 @@ public sealed partial class OrganizerMainForm
         var open = _request;
         _request = null;
         _pollTimer.Stop();
-        _readStatus.Text = "Yêu cầu: —";
-        _epc.Text = "EPC: —";
-        _hint.Text = "Chọn BIB và đầu đọc đã ghép, rồi bấm Đọc thẻ.";
+        RenderRequest();
         if (cancelOnServer
             && open is not null
             && !string.IsNullOrEmpty(_token)
@@ -1220,12 +1401,31 @@ public sealed partial class OrganizerMainForm
         _pair.Enabled = loggedIn && !busy && !_gatewayRunning;
         _reissue.Enabled = loggedIn && !busy && !_gatewayRunning;
         _revoke.Enabled = loggedIn && !busy && !_gatewayRunning;
-        _bibs.Enabled = loggedIn && !busy;
-        _assignReaders.Enabled = loggedIn && !busy;
-        _read.Enabled = loggedIn && !busy && SelectedBib() is not null && !RfidReadRequestRules.BlocksNewRequest(_request?.Status);
-        _confirm.Enabled = loggedIn && !busy && RfidReadRequestRules.CanConfirm(_request?.Status, _request?.TagIds);
+        var openRequest = RfidReadRequestRules.BlocksNewRequest(_request?.Status);
+        var scanBusy = AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled);
+        _bibs.Enabled = loggedIn && !busy && !openRequest;
+        _assignReaders.Enabled = loggedIn && !busy && !openRequest;
+        _read.Enabled = loggedIn && !busy && !scanBusy && !openRequest && SelectedBib() is not null && SelectedAssignReader() is not null;
+        _confirm.Enabled = loggedIn && !busy && CanConfirmCurrent();
+        if (scanBusy && !openRequest)
+        {
+            _readStatus.Text = "Yêu cầu: Đầu đọc đang bận";
+            _hint.Text = AssignmentSessionPolicy.ScanBusyMessage;
+        }
+        else if (_hint.Text == AssignmentSessionPolicy.ScanBusyMessage)
+        {
+            RenderRequest();
+        }
+
+        var gatewayText = AssignmentSessionPolicy.DescribeGateway(
+            _gatewayRunning,
+            _sessionReaderId,
+            CheckpointTimingEnabled,
+            _request?.Status);
+        _assignGateway.Text = gatewayText;
+        _gatewayState.Text = gatewayText;
         _cancelRead.Enabled = loggedIn && !busy && RfidReadRequestRules.CanCancel(_request?.Status);
-        _retry.Enabled = loggedIn && !busy && RfidReadRequestRules.CanRetry(_request?.Status);
+        _retry.Enabled = loggedIn && !busy && RfidReadRequestRules.CanRetry(_request?.Status, LocalRead());
         _startGateway.Enabled = !busy && !_gatewayRunning;
         _stopGateway.Enabled = _gatewayRunning;
         _startScan.Enabled = loggedIn && !busy;
@@ -1321,6 +1521,51 @@ public sealed partial class OrganizerMainForm
         {
         }
     }
+
+    private void OnAssignmentSelectionChanged()
+    {
+        if (_suppress > 0 || _request is null)
+        {
+            return;
+        }
+
+        if (RfidReadRequestRules.BlocksNewRequest(_request.Status))
+        {
+            return;
+        }
+
+        if (AssignmentSessionPolicy.SameSelection(
+                _request.RegistrationId,
+                _request.ReaderId,
+                SelectedBib()?.Id ?? Guid.Empty,
+                SelectedAssignReader()))
+        {
+            return;
+        }
+
+        _request = null;
+        _pollTimer.Stop();
+        RenderRequest();
+        UpdateButtons();
+    }
+
+    private bool CanConfirmCurrent() =>
+        _request is not null
+        && RfidReadRequestRules.CanConfirmSelection(
+            _request.Status,
+            _request.TagIds,
+            _request.RegistrationId,
+            _request.ReaderId,
+            SelectedBib()?.Id ?? Guid.Empty,
+            SelectedAssignReader());
+
+    private bool ConfigFileReady()
+    {
+        var path = SelectedPath();
+        return path is not null && File.Exists(path) && _draft is not null;
+    }
+
+    private bool CheckpointTimingEnabled => _scan.Enabled;
 
     private bool TryReadEndpoint(out string host, out int port)
     {

@@ -85,6 +85,8 @@ public sealed class IssuedPairingCode
 public sealed class ReadRequestItem
 {
     public Guid RequestId { get; set; }
+    public Guid RegistrationId { get; set; }
+    public string? ReaderId { get; set; }
     public string? Status { get; set; }
     public List<string>? TagIds { get; set; }
     public DateTime ExpiresAtUtc { get; set; }

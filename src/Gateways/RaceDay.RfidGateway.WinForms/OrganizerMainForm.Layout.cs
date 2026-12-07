@@ -107,20 +107,22 @@ public sealed partial class OrganizerMainForm
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.Controls.Add(Mk("BIB"), 0, 0);
         layout.Controls.Add(_bibs, 1, 0);
         layout.Controls.Add(Mk("Đầu đọc"), 0, 1);
         layout.Controls.Add(_assignReaders, 1, 1);
-        layout.Controls.Add(_readStatus, 1, 2);
-        layout.Controls.Add(_epc, 1, 3);
+        layout.Controls.Add(_assignGateway, 1, 2);
+        layout.Controls.Add(_readStatus, 1, 3);
+        layout.Controls.Add(_epc, 1, 4);
         var actions = new FlowLayoutPanel { AutoSize = true };
         actions.Controls.Add(_read);
         actions.Controls.Add(_confirm);
         actions.Controls.Add(_cancelRead);
         actions.Controls.Add(_retry);
-        layout.Controls.Add(actions, 1, 4);
-        layout.Controls.Add(_hint, 1, 5);
+        layout.Controls.Add(actions, 1, 5);
+        layout.Controls.Add(_hint, 1, 6);
         page.Controls.Add(layout);
         return page;
     }
@@ -137,6 +139,7 @@ public sealed partial class OrganizerMainForm
         actions.Controls.Add(_stopGateway);
         actions.Controls.Add(_startScan);
         actions.Controls.Add(_reloadTimeline);
+        actions.Controls.Add(_gatewayState);
         top.Controls.Add(actions, 0, 0);
         top.Controls.Add(_log, 0, 1);
         split.Panel1.Controls.Add(top);
