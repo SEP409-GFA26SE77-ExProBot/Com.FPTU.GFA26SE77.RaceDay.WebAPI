@@ -37,7 +37,7 @@ public class AssignmentReadTests
         Assert.Equal(RequestId, commands.PostedRequestIds[0]);
         Assert.Equal(0, result.TimingSent);
         Assert.Equal(12, result.AssignmentPolls);
-        Assert.True(clock.Elapsed > Ypd202ReaderControlLoop.AssignmentWindow);
+        Assert.True(clock.Elapsed > TimeSpan.FromSeconds(3));
         var held = reports[^1];
         Assert.Equal(AssignmentReadState.Held, held.State);
         Assert.Equal(1, held.EpcCount);
@@ -62,92 +62,200 @@ public class AssignmentReadTests
         Assert.Equal(2, reader.InventoryCommands);
         Assert.Equal([Cadence], clock.Delays);
         Assert.Equal(TimeSpan.FromMilliseconds(2500), reader.Budgets[0]);
-        Assert.Equal(TimeSpan.FromMilliseconds(1500), reader.Budgets[1]);
+        Assert.Equal(TimeSpan.FromMilliseconds(2500), reader.Budgets[1]);
         Assert.Equal(TimeSpan.FromMilliseconds(1500), reader.StartedAt[1]);
         Assert.Single(commands.Posted);
         Assert.Equal(Epc, commands.Posted[0][0].TagId);
-        Assert.Contains(logs, line => line.Contains("Lượt rỗng", StringComparison.Ordinal));
+        Assert.Contains(logs, line => line.Contains("Đang chờ thẻ", StringComparison.Ordinal));
         Assert.DoesNotContain(logs, line => line.Contains("không thấy", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public async Task Three_Seconds_Without_A_Tag_Ends_As_NoTag_And_The_Same_Request_Never_Opens_A_Second_Window()
+    public async Task One_Press_Waits_Ten_Seconds_Empty_Then_Holds_The_Single_Epc()
     {
         var clock = new FakeClock();
-        var reader = new FakeReader(clock) { WhenEmpty = Round.Empty(Ms(100)) };
+        var rounds = Enumerable.Range(0, 17).Select(_ => Round.Empty(Ms(100))).ToList();
+        rounds.Add(Round.Tags(Observed, Ms(100), Epc));
+        var reader = new FakeReader(clock, rounds.ToArray());
         var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId) };
+        var timing = new RecordingSender();
         var reports = new List<AssignmentReadReport>();
 
-        await RunAsync(reader, commands, clock, maxPolls: 25, reports: reports);
+        var result = await Ypd202ReaderControlLoop.RunAsync(
+            _ => Task.FromResult<IYpd202Session>(reader),
+            commands,
+            timing,
+            ReaderId,
+            TimeSpan.FromSeconds(15),
+            Cadence,
+            maxPolls: 24,
+            CancellationToken.None,
+            _ => { },
+            allowCheckpointTiming: () => false,
+            clock: clock,
+            assignmentReport: reports.Add);
 
-        // Lượt bắt đầu ở 0; 0,6; 1,2; 1,8; 2,4 giây. Sau lượt thứ năm chỉ còn 0,5 giây nên chốt luôn.
-        Assert.Equal(5, reader.InventoryCommands);
-        Assert.All(reader.StartedAt, start => Assert.True(start < Ypd202ReaderControlLoop.AssignmentWindow));
-        for (var i = 0; i < reader.Budgets.Count; i++)
-        {
-            Assert.True(reader.StartedAt[i] + reader.Budgets[i] <= Ypd202ReaderControlLoop.AssignmentWindow);
-        }
-
-        Assert.Empty(Assert.Single(commands.Posted));
-        Assert.Equal(AssignmentReadState.NoTag, reports[^1].State);
-        Assert.True(reports[^1].Posted);
-        // 20 lần kéo lệnh sau đó vẫn là cùng yêu cầu, đã qua xa mốc 3 giây, và không có lệnh inventory mới.
-        Assert.True(clock.Elapsed > TimeSpan.FromSeconds(10));
-        Assert.All(clock.Delays, delay => Assert.Equal(Cadence, delay));
+        // 17 lượt rỗng × (100 ms + nghỉ 500 ms) = 10,2 giây, rồi mới có thẻ.
+        Assert.True(reader.StartedAt[^1] >= TimeSpan.FromSeconds(10));
+        Assert.Equal(18, reader.InventoryCommands);
+        Assert.Equal(1, reader.MaxInFlight);
+        Assert.All(reader.Budgets, budget => Assert.Equal(TimeSpan.FromMilliseconds(2500), budget));
+        Assert.Equal(Epc, Assert.Single(Assert.Single(commands.Posted)).TagId);
+        Assert.Equal(RequestId, Assert.Single(commands.PostedRequestIds));
+        Assert.Equal(0, result.TimingSent);
+        Assert.Empty(timing.Reads);
+        Assert.Equal(AssignmentReadState.Held, reports[^1].State);
+        Assert.True(RfidReadRequestRules.CanConfirm("Observed", [Epc]));
+        Assert.Contains(reports, report => report.State == AssignmentReadState.Reading
+            && report.LastRound == AssignmentRoundKind.Empty);
+        Assert.Equal("Đang chờ thẻ…", RfidReadRequestRules.Describe("Reading", reports[0]));
     }
 
     [Fact]
-    public async Task The_Last_Round_Is_Cut_By_The_Deadline_Not_Reported_As_A_Silent_Reader()
+    public async Task One_Press_Still_Reads_After_Sixty_Seconds_On_The_Same_Request()
     {
         var clock = new FakeClock();
-        var reader = new FakeReader(
-            clock,
-            Round.Empty(Ms(60)),
-            Round.Empty(Ms(60)),
-            Round.Empty(Ms(60)),
-            Round.Empty(Ms(60)),
-            Round.Empty(Ms(60)),
-            // Lượt thứ sáu bắt đầu ở 2,8 giây với 200 ms còn lại và đầu đọc không kịp trả lời.
-            Round.Fails(new TimeoutException("im"), TimeSpan.FromSeconds(2.5)));
-        var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId) };
+        var rounds = Enumerable.Range(0, 101).Select(_ => Round.Empty(Ms(100))).ToList();
+        rounds.Add(Round.Tags(Observed, Ms(80), Epc));
+        var reader = new FakeReader(clock, rounds.ToArray());
+        var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId, status: "Reading") };
+        var timing = new RecordingSender();
+
+        var result = await Ypd202ReaderControlLoop.RunAsync(
+            _ => Task.FromResult<IYpd202Session>(reader),
+            commands,
+            timing,
+            ReaderId,
+            TimeSpan.FromSeconds(15),
+            Cadence,
+            maxPolls: 110,
+            CancellationToken.None,
+            _ => { },
+            allowCheckpointTiming: () => false,
+            clock: clock);
+
+        Assert.True(reader.StartedAt[^1] > TimeSpan.FromSeconds(60));
+        Assert.Equal(102, reader.InventoryCommands);
+        Assert.Equal(Epc, Assert.Single(Assert.Single(commands.Posted)).TagId);
+        Assert.Equal(0, result.TimingSent);
+        Assert.Empty(timing.Reads);
+        Assert.Equal(1, reader.MaxInFlight);
+    }
+
+    [Fact]
+    public async Task Cancel_While_Waiting_Stops_Inventory_And_Does_Not_Send_Timing()
+    {
+        var clock = new FakeClock();
+        var reader = new FakeReader(clock) { WhenEmpty = Round.Empty(Ms(40)) };
+        var cancelled = new RfidCommandPoll(
+            "checkpoint", RequestId, "Cancelled", null, RegistrationId, ReaderId, []);
+        var commands = new ScriptedCommands(Assign(RequestId), Assign(RequestId))
+        {
+            WhenEmpty = cancelled
+        };
+        var timing = new RecordingSender();
+
+        var result = await Ypd202ReaderControlLoop.RunAsync(
+            _ => Task.FromResult<IYpd202Session>(reader),
+            commands,
+            timing,
+            ReaderId,
+            TimeSpan.FromSeconds(15),
+            Cadence,
+            maxPolls: 5,
+            CancellationToken.None,
+            _ => { },
+            allowCheckpointTiming: () => false,
+            clock: clock);
+
+        Assert.Equal(2, reader.InventoryCommands);
+        Assert.Equal(0, result.TimingSent);
+        Assert.Empty(timing.Reads);
+        Assert.Empty(commands.Posted);
+        Assert.True(result.CheckpointSkipped >= 1);
+    }
+
+    [Fact]
+    public async Task A_Corrupt_Frame_Is_Not_A_Tag_And_Is_Not_A_Tcp_Drop()
+    {
+        var clock = new FakeClock();
+        var reader = new FakeReader(clock, Round.Fails(new IOException("Khung RFID sai checksum hoặc footer."), Ms(30)));
+        var commands = new ScriptedCommands(Assign(RequestId));
         var logs = new List<string>();
         var reports = new List<AssignmentReadReport>();
 
-        await RunAsync(reader, commands, clock, maxPolls: 10, log: logs.Add, reports: reports);
+        await RunAsync(reader, commands, clock, maxPolls: 1, log: logs.Add, reports: reports);
 
-        Assert.Equal(6, reader.InventoryCommands);
-        Assert.Equal(Ms(200), reader.Budgets[5]);
-        Assert.Equal(Ypd202ReaderControlLoop.AssignmentWindow, reader.EndedAt[5]);
-        Assert.Contains(logs, line => line.Contains("Hết cửa sổ đọc", StringComparison.Ordinal));
-        Assert.DoesNotContain(logs, line => line.Contains("Hết thời gian chờ phản hồi", StringComparison.Ordinal));
-        Assert.Equal(AssignmentReadState.NoTag, reports[^1].State);
-        Assert.Empty(Assert.Single(commands.Posted));
+        Assert.Empty(commands.Posted);
+        Assert.Contains(logs, line => line.Contains("kếtThúc=corrupt", StringComparison.Ordinal));
+        Assert.Contains(logs, line => line.Contains("Frame đầu đọc hỏng", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs, line => line.Contains("Lỗi kết nối TCP", StringComparison.Ordinal));
+        Assert.Equal(AssignmentReadState.Reading, reports[^1].State);
+        Assert.Equal(AssignmentRoundKind.Corrupt, reports[^1].LastRound);
+        Assert.Contains("hỏng", RfidReadRequestRules.Describe("Reading", reports[^1]));
     }
 
     [Fact]
-    public async Task Two_Epcs_In_One_Round_Stay_Ambiguous_Until_Retry_Or_Cancel()
+    public async Task Unconfirmed_With_Two_Epcs_Is_Not_Treated_As_One_Tag()
     {
         var clock = new FakeClock();
-        // Lượt sau nếu có sẽ chỉ thấy một thẻ; yêu cầu Ambiguous không được tự mở lại xác nhận bằng lượt đó.
+        var reader = new FakeReader(clock)
+        {
+            WhenEmpty = Round.Unconfirmed(Observed, Ms(40), Epc, OtherEpc)
+        };
+        var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId) };
+        var reports = new List<AssignmentReadReport>();
+
+        await RunAsync(reader, commands, clock, maxPolls: 2, reports: reports);
+
+        Assert.Equal(2, reader.InventoryCommands);
+        Assert.Empty(commands.Posted);
+        Assert.Equal(AssignmentRoundKind.UnconfirmedWithEpc, reports[^1].LastRound);
+        Assert.Equal(2, reports[^1].EpcCount);
+        Assert.NotEqual(AssignmentReadState.Held, reports[^1].State);
+        Assert.False(RfidReadRequestRules.CanConfirm("Reading", [Epc]));
+    }
+
+    [Fact]
+    public async Task Two_Epcs_Then_One_Keeps_Reading_And_Holds_The_Single_Epc()
+    {
+        var clock = new FakeClock();
         var reader = new FakeReader(
             clock,
             Round.Tags(Observed, Ms(200), Epc, OtherEpc),
             Round.Tags(Observed.AddSeconds(1), Ms(100), Epc));
-        var commands = new ScriptedCommands(Assign(RequestId))
-        {
-            WhenEmpty = Assign(RequestId, status: "Ambiguous")
-        };
+        var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId) };
+        var timing = new RecordingSender();
         var reports = new List<AssignmentReadReport>();
 
-        await RunAsync(reader, commands, clock, maxPolls: 8, reports: reports);
+        var result = await Ypd202ReaderControlLoop.RunAsync(
+            _ => Task.FromResult<IYpd202Session>(reader),
+            commands,
+            timing,
+            ReaderId,
+            TimeSpan.FromSeconds(15),
+            Cadence,
+            maxPolls: 6,
+            CancellationToken.None,
+            _ => { },
+            allowCheckpointTiming: () => false,
+            clock: clock,
+            assignmentReport: reports.Add);
 
-        Assert.Equal(1, reader.InventoryCommands);
-        Assert.Equal(2, Assert.Single(commands.Posted).Count);
+        Assert.Equal(2, reader.InventoryCommands);
+        Assert.Equal(Epc, Assert.Single(Assert.Single(commands.Posted)).TagId);
+        Assert.Equal(0, result.TimingSent);
+        var many = reports.First(report => report.LastRound == AssignmentRoundKind.Multiple);
+        Assert.Equal(AssignmentReadState.Reading, many.State);
+        Assert.Equal(2, many.EpcCount);
+        Assert.False(many.Posted);
+        Assert.Equal("Có nhiều thẻ. Hãy giữ lại một thẻ trước anten.", RfidReadRequestRules.Describe("Reading", many));
+        Assert.False(RfidReadRequestRules.CanConfirm("Reading", [Epc, OtherEpc]));
+        Assert.False(RfidReadRequestRules.CanRetry("Reading", many));
+        Assert.True(RfidReadRequestRules.CanCancel("Reading"));
         Assert.Equal(AssignmentReadState.Held, reports[^1].State);
-        Assert.Equal(2, reports[^1].EpcCount);
-        Assert.False(RfidReadRequestRules.CanConfirm("Ambiguous", [Epc, OtherEpc]));
-        Assert.True(RfidReadRequestRules.CanRetry("Ambiguous", reports[^1]));
-        Assert.True(RfidReadRequestRules.CanCancel("Ambiguous"));
+        Assert.Equal(1, reports[^1].EpcCount);
+        Assert.True(RfidReadRequestRules.CanConfirm("Observed", [Epc]));
     }
 
     [Fact]
@@ -173,32 +281,30 @@ public class AssignmentReadTests
         var logs = new List<string>();
         var reports = new List<AssignmentReadReport>();
 
-        await RunAsync(reader, commands, clock, maxPolls: 12, log: logs.Add, reports: reports);
+        await RunAsync(reader, commands, clock, maxPolls: 4, log: logs.Add, reports: reports);
 
-        // Lượt ở 0; 1,2 và 2,4 giây. Lượt cuối chỉ được 600 ms còn lại.
-        Assert.Equal(3, reader.InventoryCommands);
-        Assert.Equal(Ms(600), reader.Budgets[2]);
+        Assert.Equal(4, reader.InventoryCommands);
+        Assert.All(reader.Budgets, budget => Assert.Equal(TimeSpan.FromMilliseconds(2500), budget));
         Assert.Empty(commands.Posted);
-        Assert.Contains(logs, line => line.Contains("chưa hoàn chỉnh", StringComparison.Ordinal)
-            && line.Contains("đã nhận EPC", StringComparison.Ordinal));
+        Assert.Contains(logs, line => line.Contains("chẩn đoán", StringComparison.Ordinal)
+            && line.Contains("kếtThúc=Unconfirmed", StringComparison.Ordinal)
+            && line.Contains("epc=1", StringComparison.Ordinal));
+        Assert.Contains(logs, line => line.Contains("chưa có frame kết thúc", StringComparison.Ordinal));
         Assert.DoesNotContain(logs, line => line.Contains("không thấy", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(reports, report => report.State == AssignmentReadState.Held);
 
-        Assert.Contains(reports, report => report.State == AssignmentReadState.Reading
-            && report.LastRound == AssignmentRoundKind.UnconfirmedWithEpc);
-        var closed = reports[^1];
-        Assert.Equal(AssignmentReadState.Incomplete, closed.State);
-        Assert.Equal(1, closed.EpcCount);
-        Assert.False(closed.Posted);
-        Assert.True(closed.ClosedWithoutResult);
-
-        // RaceDay vẫn ghi Reading. Tab hiện đúng tình trạng, khóa xác nhận và cho thử lại.
-        Assert.Contains("Unconfirmed", RfidReadRequestRules.Describe("Reading", closed));
-        Assert.Contains("đã trả EPC", RfidReadRequestRules.Describe("Reading", closed));
-        Assert.DoesNotContain("Không thấy thẻ", RfidReadRequestRules.Describe("Reading", closed));
-        Assert.Equal("Reading · Unconfirmed, đã nhận EPC", RfidReadRequestRules.StatusLabel("Reading", closed));
-        Assert.True(RfidReadRequestRules.CanRetry("Reading", closed));
-        Assert.False(RfidReadRequestRules.CanRetry("Reading", null));
-        Assert.False(RfidReadRequestRules.CanConfirm("Reading", []));
+        var waiting = reports[^1];
+        Assert.Equal(AssignmentReadState.Reading, waiting.State);
+        Assert.Equal(AssignmentRoundKind.UnconfirmedWithEpc, waiting.LastRound);
+        Assert.Equal(1, waiting.EpcCount);
+        Assert.False(waiting.Posted);
+        Assert.False(waiting.ClosedWithoutResult);
+        Assert.Contains("chưa có frame kết thúc", RfidReadRequestRules.Describe("Reading", waiting));
+        Assert.DoesNotContain("Thử lại", RfidReadRequestRules.Describe("Reading", waiting));
+        Assert.Equal("Reading · có frame EPC, chưa kết thúc lượt", RfidReadRequestRules.StatusLabel("Reading", waiting));
+        Assert.False(RfidReadRequestRules.CanRetry("Reading", waiting));
+        Assert.False(RfidReadRequestRules.CanConfirm("Reading", [Epc]));
+        Assert.True(RfidReadRequestRules.CanCancel("Reading"));
     }
 
     [Fact]
@@ -221,20 +327,27 @@ public class AssignmentReadTests
     public async Task A_Silent_Reader_Is_Reported_As_Timeout_Not_As_An_Empty_Round()
     {
         var clock = new FakeClock();
-        var reader = new FakeReader(clock, Round.Fails(new TimeoutException("im"), TimeSpan.FromSeconds(2.5)));
+        var reader = new FakeReader(clock)
+        {
+            WhenEmpty = Round.Fails(new TimeoutException("im"), TimeSpan.FromSeconds(2.5))
+        };
         var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId) };
         var logs = new List<string>();
         var reports = new List<AssignmentReadReport>();
 
-        await RunAsync(reader, commands, clock, maxPolls: 6, log: logs.Add, reports: reports);
+        await RunAsync(reader, commands, clock, maxPolls: 3, log: logs.Add, reports: reports);
 
-        Assert.Equal(1, reader.InventoryCommands);
+        Assert.Equal(3, reader.InventoryCommands);
         Assert.Empty(commands.Posted);
+        Assert.Contains(logs, line => line.Contains("kếtThúc=timeout", StringComparison.Ordinal));
         Assert.Contains(logs, line => line.Contains("Hết thời gian chờ", StringComparison.Ordinal));
         Assert.DoesNotContain(logs, line => line.Contains("không thấy", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(AssignmentReadState.ReaderSilent, reports[^1].State);
+        Assert.Equal(AssignmentReadState.Reading, reports[^1].State);
+        Assert.Equal(AssignmentRoundKind.Timeout, reports[^1].LastRound);
         Assert.Contains("timeout", RfidReadRequestRules.Describe("Reading", reports[^1]));
-        Assert.True(RfidReadRequestRules.CanRetry("Reading", reports[^1]));
+        Assert.Contains("Hủy", RfidReadRequestRules.Describe("Reading", reports[^1]));
+        Assert.False(RfidReadRequestRules.CanRetry("Reading", reports[^1]));
+        Assert.True(RfidReadRequestRules.CanCancel("Reading"));
     }
 
     [Fact]
@@ -243,8 +356,8 @@ public class AssignmentReadTests
         var clock = new FakeClock();
         var reader = new FakeReader(
             clock,
-            Round.Fails(new IOException("reset"), Ms(50)),
-            Round.Fails(new IOException("reset"), Ms(50)));
+            Round.Fails(new IOException("Đầu đọc đã đóng kết nối TCP."), Ms(50)),
+            Round.Fails(new IOException("Đầu đọc đã đóng kết nối TCP."), Ms(50)));
         var commands = new ScriptedCommands { WhenEmpty = Assign(RequestId) };
         var logs = new List<string>();
         var reports = new List<AssignmentReadReport>();
@@ -261,21 +374,23 @@ public class AssignmentReadTests
             ReaderId,
             TimeSpan.FromSeconds(15),
             Cadence,
-            maxPolls: 6,
+            maxPolls: 2,
             CancellationToken.None,
             logs.Add,
             clock: clock,
             assignmentReport: reports.Add);
 
-        // Lỗi ở 50 ms, chờ nối lại 2 giây, lỗi lần nữa ở 2,1 giây. Không còn đủ 2 giây nên đóng cửa sổ.
         Assert.Equal(2, reader.InventoryCommands);
         Assert.Equal(2, connects);
         Assert.Equal(Ypd202ReaderControlLoop.ReconnectDelay, clock.Delays[0]);
         Assert.Empty(commands.Posted);
+        Assert.Contains(logs, line => line.Contains("kếtThúc=tcp", StringComparison.Ordinal));
         Assert.Contains(logs, line => line.Contains("Lỗi kết nối TCP", StringComparison.Ordinal));
         Assert.DoesNotContain(logs, line => line.Contains("không thấy", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(AssignmentReadState.LinkFailed, reports[^1].State);
+        Assert.Equal(AssignmentReadState.Connecting, reports[^1].State);
         Assert.Contains("TCP", RfidReadRequestRules.Describe("Reading", reports[^1]));
+        Assert.Contains("Hủy", RfidReadRequestRules.Describe("Reading", reports[^1]));
+        Assert.False(RfidReadRequestRules.CanRetry("Reading", reports[^1]));
     }
 
     [Fact]
@@ -293,7 +408,7 @@ public class AssignmentReadTests
         Assert.Equal(2, reader.InventoryCommands);
         Assert.Equal([Ypd202ReaderControlLoop.ReconnectDelay], clock.Delays);
         Assert.Equal(TimeSpan.FromMilliseconds(2500), reader.Budgets[0]);
-        Assert.Equal(TimeSpan.FromMilliseconds(950), reader.Budgets[1]);
+        Assert.Equal(TimeSpan.FromMilliseconds(2500), reader.Budgets[1]);
         Assert.Single(commands.Posted);
         Assert.Equal(Epc, commands.Posted[0][0].TagId);
     }
@@ -362,7 +477,7 @@ public class AssignmentReadTests
     [Fact]
     public async Task A_Restarted_Gateway_Does_Not_Reread_A_Request_RaceDay_Already_Holds()
     {
-        foreach (var status in new[] { "Observed", "Ambiguous", "NoTag" })
+        foreach (var status in new[] { "Observed" })
         {
             var clock = new FakeClock();
             var reader = new FakeReader(clock);
@@ -392,6 +507,19 @@ public class AssignmentReadTests
             Assert.Empty(commands.Posted);
             Assert.Equal(AssignmentReadState.ServerHasResult, Assert.Single(reports).State);
         }
+    }
+
+    [Fact]
+    public async Task An_Ambiguous_Status_On_RaceDay_Does_Not_Stop_Inventory()
+    {
+        var clock = new FakeClock();
+        var reader = new FakeReader(clock, Round.Tags(Observed, Ms(40), Epc));
+        var commands = new ScriptedCommands(Assign(RequestId, status: "Ambiguous"));
+
+        await RunAsync(reader, commands, clock, maxPolls: 1);
+
+        Assert.Equal(1, reader.InventoryCommands);
+        Assert.Equal(Epc, Assert.Single(Assert.Single(commands.Posted)).TagId);
     }
 
     [Fact]
@@ -427,7 +555,8 @@ public class AssignmentReadTests
         Assert.DoesNotContain(logs, line => line.Contains("không thấy", StringComparison.OrdinalIgnoreCase));
         Assert.Equal(AssignmentReadState.Connecting, reports[^1].State);
         Assert.False(reports[^1].ClosedWithoutResult);
-        Assert.Contains("Chưa kết nối được đầu đọc", RfidReadRequestRules.Describe("Reading", reports[^1]));
+        Assert.Contains("Lỗi kết nối TCP", RfidReadRequestRules.Describe("Reading", reports[^1]));
+        Assert.Contains("Hủy", RfidReadRequestRules.Describe("Reading", reports[^1]));
     }
 
     [Fact]
@@ -872,7 +1001,113 @@ public class Ypd202LateFrameTests
         watch.Stop();
 
         Assert.Equal("Unconfirmed", result.CompletionStatus);
+        Assert.Equal("gap", result.EndReason);
+        Assert.Equal(1, result.ValidEpcFrames);
         Assert.Equal(Fresh, Assert.Single(result.Observations).Epc);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"Lượt chờ {watch.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task A_Second_Epc_Inside_The_Frame_Gap_Is_Counted_Before_The_Round_Ends()
+    {
+        var stream = new LateSecondEpcStream(Fresh, Late);
+        using var reader = new Ypd202Reader(stream, () => false);
+
+        var result = await reader.InventoryOnceAsync(CancellationToken.None, TimeSpan.FromSeconds(2));
+
+        Assert.Equal("Unconfirmed", result.CompletionStatus);
+        Assert.Equal("gap", result.EndReason);
+        Assert.Equal(2, result.ValidEpcFrames);
+        Assert.Equal([Fresh, Late], result.Observations.Select(item => item.Epc).ToArray());
+    }
+
+    [Fact]
+    public async Task Silence_Corrupt_Checksum_And_Tcp_Close_Stay_Distinct()
+    {
+        using (var silent = new Ypd202Reader(new ScriptedReaderStream(), () => false))
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(() =>
+                silent.InventoryOnceAsync(CancellationToken.None, TimeSpan.FromMilliseconds(120)));
+            Assert.Contains("khung", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var broken = ScriptedReaderStream.EpcFrame(Fresh);
+        broken[^2] ^= 0xFF;
+        var corrupt = new ScriptedReaderStream();
+        corrupt.AddResponse(broken);
+        using (var reader = new Ypd202Reader(corrupt, () => false))
+        {
+            var error = await Assert.ThrowsAsync<IOException>(() =>
+                reader.InventoryOnceAsync(CancellationToken.None, TimeSpan.FromMilliseconds(400)));
+            Assert.Contains("checksum", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        using (var reader = new Ypd202Reader(new ClosingReaderStream(), () => false))
+        {
+            var error = await Assert.ThrowsAsync<IOException>(() =>
+                reader.InventoryOnceAsync(CancellationToken.None, TimeSpan.FromMilliseconds(400)));
+            Assert.Contains("đóng kết nối", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private sealed class LateSecondEpcStream(string first, string second) : Stream
+    {
+        private int _reads;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) { }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.CompletedTask;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_reads == 0)
+            {
+                _reads++;
+                return Copy(ScriptedReaderStream.EpcFrame(first), buffer);
+            }
+
+            if (_reads == 1)
+            {
+                _reads++;
+                await Task.Delay(120, cancellationToken);
+                return Copy(ScriptedReaderStream.EpcFrame(second), buffer);
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        private static int Copy(byte[] frame, Memory<byte> buffer)
+        {
+            frame.CopyTo(buffer.Span);
+            return frame.Length;
+        }
+    }
+
+    private sealed class ClosingReaderStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => 0;
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) { }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.CompletedTask;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(0);
     }
 }

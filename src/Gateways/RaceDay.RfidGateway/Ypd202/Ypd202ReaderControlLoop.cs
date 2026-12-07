@@ -12,16 +12,15 @@ public sealed record ReaderControlRunResult(
 /// <summary>
 /// Vòng YPD-202 kéo lệnh, dùng chung cho WinForms và CLI.
 /// Một chu kỳ gồm một lần kéo lệnh RaceDay và nhiều nhất một lệnh inventory, rồi nghỉ đúng một lần.
-/// Lượt gán không gửi timing-reads. Cửa sổ gán tối đa 3 giây kể từ lệnh inventory đầu tiên của yêu cầu;
-/// có EPC trong một lượt hoàn chỉnh thì dừng inventory và giữ kết quả theo yêu cầu.
+/// Lượt gán không gửi timing-reads và không có cửa sổ tổng. Lượt rỗng hoặc nhiều thẻ thì đọc tiếp.
+/// Đúng một EPC trong lượt hoàn chỉnh thì dừng inventory và giữ kết quả theo yêu cầu.
 /// Nhánh timing chỉ chạy khi <c>allowCheckpointTiming</c> cho phép. CLI không truyền cờ thì vẫn quét.
+/// Công suất chỉ chạy trên adapter <see cref="IRfPowerSession"/>, khi bắt đầu quét và khi nối lại.
 /// </summary>
 public static class Ypd202ReaderControlLoop
 {
     /// <summary>Khoảng nghỉ sau mỗi chu kỳ hoàn tất của đầu đọc thật.</summary>
     public static readonly TimeSpan PollCadence = TimeSpan.FromMilliseconds(500);
-
-    public static readonly TimeSpan AssignmentWindow = TimeSpan.FromSeconds(3);
 
     /// <summary>Thời gian chờ trước khi nối lại sau lỗi đầu đọc. Không phụ thuộc <see cref="PollCadence"/>.</summary>
     public static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(2);
@@ -39,12 +38,14 @@ public static class Ypd202ReaderControlLoop
         Action<bool>? readerConnected = null,
         Func<bool>? allowCheckpointTiming = null,
         IControlClock? clock = null,
-        TimeSpan? assignmentWindow = null,
-        Action<AssignmentReadReport>? assignmentReport = null)
+        Action<AssignmentReadReport>? assignmentReport = null,
+        Action<CheckpointPowerReport>? powerReport = null,
+        IOfflineTimingCapture? offlineTiming = null,
+        TimeSpan? pollBudget = null,
+        Func<LocalAssignmentOrder?>? localAssignment = null)
     {
         var sink = log ?? Console.WriteLine;
         var pace = clock ?? new StopwatchControlClock();
-        var window = assignmentWindow ?? AssignmentWindow;
         var lastSent = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         var sent = 0;
         var suppressed = 0;
@@ -53,10 +54,12 @@ public static class Ypd202ReaderControlLoop
         var skipped = 0;
         var polls = 0;
         IYpd202Session? session = null;
+        object? poweredSession = null;
         AssignmentRead? read = null;
         Guid? activeRequestId = null;
         var previousCommand = "";
         var releaseSuppressOnScan = false;
+        var timingBlocked = false;
         string? repeatKey = null;
 
         try
@@ -79,20 +82,69 @@ public static class Ypd202ReaderControlLoop
         return new ReaderControlRunResult(sent, suppressed, assignments, heldPolls, skipped);
 
         // Trả về khoảng nghỉ trước chu kỳ kế tiếp. Vòng ngoài là nơi duy nhất gọi Delay.
+        bool TryLocal(out LocalAssignmentOrder order)
+        {
+            var current = localAssignment?.Invoke();
+            if (current is null
+                || current.RequestId == Guid.Empty
+                || string.IsNullOrWhiteSpace(current.ReaderId)
+                || !string.Equals(current.ReaderId.Trim(), readerId, StringComparison.OrdinalIgnoreCase))
+            {
+                order = new LocalAssignmentOrder(Guid.Empty, Guid.Empty, "");
+                return false;
+            }
+
+            order = current;
+            return true;
+        }
+
+        static RfidCommandPoll LocalPoll(LocalAssignmentOrder order) =>
+            new("assign", order.RequestId, "Reading", null, order.RegistrationId, order.ReaderId, []);
+
         async Task<TimeSpan> CycleAsync()
         {
             RfidCommandPoll poll;
+            using var pollLimit = pollBudget is TimeSpan budget && budget > TimeSpan.Zero
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : null;
+            pollLimit?.CancelAfter(pollBudget ?? TimeSpan.Zero);
+            var pollToken = pollLimit?.Token ?? cancellationToken;
             try
             {
-                poll = await commands.PollAsync(readerId, activeRequestId, cancellationToken);
+                poll = await commands.PollAsync(readerId, activeRequestId, pollToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
+            catch (RfidGatewayRejectedException ex)
+            {
+                timingBlocked = true;
+                Once(
+                    "poll-rejected:" + ex.StatusCode,
+                    ex.StatusCode == 401
+                        ? "Máy chủ từ chối quyền đầu đọc. Dừng thu timing."
+                        : "Máy chủ từ chối lệnh đọc. Dừng thu timing.");
+                return pollInterval;
+            }
             catch (Exception ex)
             {
                 Once("poll:" + ex.Message, $"Không kéo được lệnh đọc: {ex.Message}");
+                if (TryLocal(out var offlineOrder) && !(allowCheckpointTiming?.Invoke() ?? false))
+                {
+                    polls++;
+                    return await AssignAsync(LocalPoll(offlineOrder), publishObservations: false);
+                }
+
+                if (!timingBlocked && (allowCheckpointTiming?.Invoke() ?? false))
+                {
+                    Once(
+                        "poll-offline-scan",
+                        "WebAPI không trả lời. Vẫn đọc đầu đọc và lưu timing trên máy.");
+                    return await CheckpointAsync(new RfidCommandPoll(
+                        "checkpoint", null, null, null, null, readerId, []));
+                }
+
                 return pollInterval;
             }
 
@@ -120,6 +172,13 @@ public static class Ypd202ReaderControlLoop
                 return await AssignAsync(poll);
             }
 
+            if (TryLocal(out var localOrder) && !(allowCheckpointTiming?.Invoke() ?? false))
+            {
+                previousCommand = "assign";
+                polls++;
+                return await AssignAsync(LocalPoll(localOrder), publishObservations: false);
+            }
+
             if (!(allowCheckpointTiming?.Invoke() ?? true))
             {
                 skipped++;
@@ -135,6 +194,36 @@ public static class Ypd202ReaderControlLoop
 
         async Task<TimeSpan> CheckpointAsync(RfidCommandPoll poll)
         {
+            if (session is null)
+            {
+                try
+                {
+                    session = await connect(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    readerConnected?.Invoke(false);
+                    if (maxPolls is not null)
+                    {
+                        throw;
+                    }
+
+                    Write($"Mất kết nối đầu đọc: {ex.Message}. Thử lại sau {ReconnectDelay.TotalSeconds:0} giây.");
+                    return ReconnectDelay;
+                }
+            }
+
+            if (session is IRfPowerSession power && !ReferenceEquals(poweredSession, session))
+            {
+                var report = await CheckpointPower.ApplyAsync(power, cancellationToken);
+                poweredSession = session;
+                powerReport?.Invoke(report);
+            }
+
             var startedAt = pace.Elapsed;
             var outcome = await InventoryAsync(session, connect, cancellationToken);
             session = outcome.Session;
@@ -148,6 +237,7 @@ public static class Ypd202ReaderControlLoop
 
                 Write($"Mất kết nối đầu đọc: {outcome.Error?.Message}. Thử lại sau {ReconnectDelay.TotalSeconds:0} giây.");
                 session = null;
+                poweredSession = null;
                 return ReconnectDelay;
             }
 
@@ -186,6 +276,33 @@ public static class Ypd202ReaderControlLoop
                     lastSent[key] = observation.ObservedAtUtc;
                 }
 
+                if (offlineTiming is not null)
+                {
+                    var captured = offlineTiming.Capture(
+                        readerId,
+                        observation.Epc,
+                        observation.ObservedAtUtc,
+                        TimestampSources.GatewayClock);
+                    if (captured.Status == OfflineCaptureStatus.WriteFailed)
+                    {
+                        lastSent.Remove(key);
+                        Write(
+                            $"Không lưu được lượt checkpoint {captured.CheckpointId}. {captured.Message}");
+                    }
+                    else if (captured.Status == OfflineCaptureStatus.NotRecording)
+                    {
+                        lastSent.Remove(key);
+                    }
+                    else if (captured.Status == OfflineCaptureStatus.Saved)
+                    {
+                        Write(
+                            $"[local] readId={captured.ReadId} EPC:{observation.Epc} " +
+                            "chỉ trên máy, chờ gửi.");
+                    }
+
+                    continue;
+                }
+
                 var timingRead = new TimingRead(
                     Guid.NewGuid(),
                     readerId,
@@ -221,7 +338,7 @@ public static class Ypd202ReaderControlLoop
             return pollInterval;
         }
 
-        async Task<TimeSpan> AssignAsync(RfidCommandPoll poll)
+        async Task<TimeSpan> AssignAsync(RfidCommandPoll poll, bool publishObservations = true)
         {
             if (poll.RequestId is not Guid assignmentId)
             {
@@ -262,15 +379,14 @@ public static class Ypd202ReaderControlLoop
                 {
                     Once(
                         "assign-held:" + assignmentId,
-                        $"[assign] request={assignmentId} đã đóng cửa sổ đọc. Không gửi thêm lệnh inventory.");
+                        $"[assign] request={assignmentId} đã giữ EPC. Không gửi thêm lệnh inventory.");
                 }
 
                 return pollInterval;
             }
 
-            if (current.WindowStart is null && session is null)
+            if (session is null)
             {
-                // Chưa có lệnh inventory nào nên cửa sổ chưa tính. Lỗi nối TCP chờ theo ReconnectDelay.
                 try
                 {
                     session = await connect(cancellationToken);
@@ -282,19 +398,16 @@ public static class Ypd202ReaderControlLoop
                 catch (Exception ex)
                 {
                     readerConnected?.Invoke(false);
+                    session = null;
+                    poweredSession = null;
                     current.State = AssignmentReadState.Connecting;
                     current.LastRound = RoundOf(ex);
-                    Write($"[assign] {DescribeLink(ex)} Chưa đọc thẻ. Thử nối lại sau {ReconnectDelay.TotalSeconds:0} giây.");
+                    current.LastDistinct = 0;
+                    Note($"[assign] chẩn đoán frameEpc=0 epc=0 chờ=0ms kếtThúc={EndOf(ex)}");
+                    Write($"[assign] {DescribeLink(ex)} Vẫn đang chờ thẻ. Có thể bấm Hủy.");
                     Report(current);
                     return ReconnectDelay;
                 }
-            }
-
-            current.WindowStart ??= pace.Elapsed;
-            if (Left(current) <= TimeSpan.Zero)
-            {
-                await CloseAsync(current);
-                return pollInterval;
             }
 
             current.State = AssignmentReadState.Reading;
@@ -304,151 +417,90 @@ public static class Ypd202ReaderControlLoop
             Exception? failure = null;
             try
             {
-                if (session is null)
-                {
-                    using var connectLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    connectLimit.CancelAfter(Left(current));
-                    session = await connect(connectLimit.Token);
-                }
-
-                var left = Left(current);
-                if (left > TimeSpan.Zero)
-                {
-                    budget = left < budget ? left : budget;
-                    result = await session.InventoryOnceAsync(cancellationToken, budget);
-                    readerConnected?.Invoke(true);
-                }
+                result = await session.InventoryOnceAsync(cancellationToken, budget);
+                readerConnected?.Invoke(true);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
-            }
-            catch (OperationCanceledException)
-            {
-                failure = new TimeoutException("Hết thời gian chờ kết nối đầu đọc.");
             }
             catch (Exception ex)
             {
                 failure = ex;
             }
 
+            var took = Milliseconds(pace.Elapsed - roundStart);
             if (failure is not null)
             {
                 session?.Dispose();
                 session = null;
+                poweredSession = null;
                 readerConnected?.Invoke(false);
-                var cutByWindow = failure is TimeoutException
-                    && budget < Ypd202InventoryExchange.DefaultBudget
-                    && Left(current) <= TimeSpan.Zero;
-                if (cutByWindow)
-                {
-                    // Lượt cuối bị cắt bởi hạn 3 giây, không phải đầu đọc im quá thời gian chờ của nó.
-                    Write("[assign] Hết cửa sổ đọc khi đang chờ phản hồi lượt cuối.");
-                }
-                else
-                {
-                    current.LastRound = RoundOf(failure);
-                    Write($"[assign] {DescribeLink(failure)}");
-                }
-
-                if (Left(current) <= ReconnectDelay)
-                {
-                    await CloseAsync(current);
-                    return pollInterval;
-                }
-
+                current.LastRound = RoundOf(failure);
+                current.LastDistinct = 0;
+                current.State = EndOf(failure) == "tcp"
+                    ? AssignmentReadState.Connecting
+                    : AssignmentReadState.Reading;
+                Note($"[assign] chẩn đoán frameEpc=0 epc=0 chờ={took}ms kếtThúc={EndOf(failure)}");
+                Write($"[assign] {DescribeLink(failure)} Vẫn đang chờ thẻ. Có thể bấm Hủy.");
                 Report(current);
                 return ReconnectDelay;
             }
 
-            if (result is null)
+            var unique = Unique(result!);
+            Note(Diagnostic(result!, unique.Count, took));
+            if (IsComplete(result!) && unique.Count == 1)
             {
-                await CloseAsync(current);
-                return pollInterval;
-            }
-
-            var took = Milliseconds(pace.Elapsed - roundStart);
-            var unique = Unique(result);
-            if (IsComplete(result) && unique.Count > 0)
-            {
+                current.Tags.Clear();
                 current.Tags.AddRange(unique);
+                current.LastDistinct = 1;
                 current.Closed = true;
-                current.NeedsPost = true;
+                current.NeedsPost = publishObservations;
                 current.State = AssignmentReadState.Held;
                 current.LastRound = AssignmentRoundKind.Tags;
                 Write(
-                    $"[assign] request={assignmentId} lượt hoàn chỉnh có {unique.Count} EPC ({took} ms). " +
+                    $"[assign] request={assignmentId} đúng một EPC ({took} ms). " +
                     "Dừng inventory và giữ kết quả.");
-                current.Posted = await TryPostAsync(current);
+                current.Posted = publishObservations && await TryPostAsync(current);
                 Report(current);
                 return pollInterval;
             }
 
-            if (IsComplete(result))
+            if (IsComplete(result!) && unique.Count > 1)
             {
-                current.SawEmpty = true;
+                current.Tags.Clear();
+                current.LastDistinct = unique.Count;
+                current.LastRound = AssignmentRoundKind.Multiple;
+                current.State = AssignmentReadState.Reading;
+                current.Posted = false;
+                Once(
+                    "assign-multi:" + unique.Count,
+                    "[assign] Có nhiều thẻ. Hãy giữ lại một thẻ trước anten.");
+                Report(current);
+                return pollInterval;
+            }
+
+            current.LastDistinct = unique.Count;
+            if (IsComplete(result!))
+            {
                 current.LastRound = AssignmentRoundKind.Empty;
-                Write($"[assign] Lượt rỗng ({took} ms).");
+                Once("assign-wait", "[assign] Đang chờ thẻ…");
             }
             else if (unique.Count > 0)
             {
-                current.PartialEpcCount = Math.Max(current.PartialEpcCount, unique.Count);
                 current.LastRound = AssignmentRoundKind.UnconfirmedWithEpc;
-                Write(
-                    $"[assign] Lượt chưa hoàn chỉnh, đã nhận EPC ({unique.Count} EPC, {took} ms). " +
-                    "Chưa ghi nhận vì thiếu frame kết thúc.");
+                Once(
+                    "assign-gap:" + unique.Count,
+                    "[assign] Có frame EPC nhưng lượt chưa có frame kết thúc. Chưa giữ EPC, vẫn đang đọc.");
             }
             else
             {
                 current.LastRound = AssignmentRoundKind.Unconfirmed;
-                Write($"[assign] Lượt chưa hoàn chỉnh, chưa có EPC ({took} ms).");
-            }
-
-            if (Left(current) <= pollInterval)
-            {
-                // Nghỉ thêm một nhịp sẽ vượt hạn, nên chốt kết quả ngay.
-                await CloseAsync(current);
-                return pollInterval;
+                Once("assign-gap-empty", "[assign] Lượt chưa có frame kết thúc và chưa có EPC. Vẫn đang chờ thẻ.");
             }
 
             Report(current);
             return pollInterval;
-        }
-
-        async Task CloseAsync(AssignmentRead item)
-        {
-            item.Closed = true;
-            var seconds = window.TotalSeconds.ToString("0.#");
-            if (item.PartialEpcCount > 0)
-            {
-                item.State = AssignmentReadState.Incomplete;
-                Write(
-                    $"[assign] request={item.RequestId} hết cửa sổ {seconds} giây. " +
-                    "Đã nhận EPC nhưng không có lượt hoàn chỉnh. Không ghi nhận EPC.");
-            }
-            else if (item.SawEmpty)
-            {
-                item.State = AssignmentReadState.NoTag;
-                item.NeedsPost = true;
-                item.Posted = await TryPostAsync(item);
-            }
-            else if (item.LastRound == AssignmentRoundKind.LinkError)
-            {
-                item.State = AssignmentReadState.LinkFailed;
-                Write($"[assign] request={item.RequestId} hết cửa sổ {seconds} giây vì lỗi kết nối TCP. Chưa đọc được thẻ.");
-            }
-            else if (item.LastRound == AssignmentRoundKind.Timeout)
-            {
-                item.State = AssignmentReadState.ReaderSilent;
-                Write($"[assign] request={item.RequestId} hết cửa sổ {seconds} giây, đầu đọc không phản hồi. Chưa đọc được thẻ.");
-            }
-            else
-            {
-                item.State = AssignmentReadState.Incomplete;
-                Write($"[assign] request={item.RequestId} hết cửa sổ {seconds} giây, không có lượt hoàn chỉnh.");
-            }
-
-            Report(item);
         }
 
         async Task<bool> TryPostAsync(AssignmentRead item)
@@ -460,9 +512,7 @@ public static class Ypd202ReaderControlLoop
                     readerId,
                     item.Tags.Select(tag => new RfidObservedTag(tag.Epc, tag.ObservedAtUtc)).ToArray(),
                     cancellationToken);
-                Write(item.Tags.Count == 0
-                    ? $"[assign] request={item.RequestId} không thấy EPC."
-                    : $"[assign] request={item.RequestId} {item.Tags.Count} EPC.");
+                Write($"[assign] request={item.RequestId} {item.Tags.Count} EPC.");
                 return true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -478,9 +528,6 @@ public static class Ypd202ReaderControlLoop
             }
         }
 
-        TimeSpan Left(AssignmentRead item) =>
-            item.WindowStart is TimeSpan start ? window - (pace.Elapsed - start) : window;
-
         void Report(AssignmentRead item)
         {
             var report = new AssignmentReadReport(
@@ -488,9 +535,10 @@ public static class Ypd202ReaderControlLoop
                 item.ReaderId,
                 item.RegistrationId,
                 item.State,
-                item.State == AssignmentReadState.Held ? item.Tags.Count : item.PartialEpcCount,
+                item.State == AssignmentReadState.Held ? item.Tags.Count : item.LastDistinct,
                 item.Posted,
-                item.LastRound);
+                item.LastRound,
+                item.State == AssignmentReadState.Held && item.Tags.Count == 1 ? item.Tags[0].Epc : null);
             if (report == item.LastReport)
             {
                 return;
@@ -504,6 +552,15 @@ public static class Ypd202ReaderControlLoop
         {
             repeatKey = null;
             sink(message);
+        }
+
+        // Không xóa khóa của Once, để dòng trạng thái lặp không bị ghi lại mỗi lượt.
+        void Note(string message) => sink(message);
+
+        static string Diagnostic(Ypd202InventoryResult result, int distinct, string took)
+        {
+            var reason = string.IsNullOrEmpty(result.EndReason) ? result.CompletionStatus : result.EndReason;
+            return $"[assign] chẩn đoán frameEpc={result.ValidEpcFrames} epc={distinct} chờ={took}ms kếtThúc={reason}";
         }
 
         // Với nhịp 500 ms, dòng trạng thái lặp lại chỉ ghi một lần cho tới khi có dòng khác.
@@ -523,18 +580,35 @@ public static class Ypd202ReaderControlLoop
         string.Equals(result.CompletionStatus, "Confirmed", StringComparison.Ordinal);
 
     private static bool HasServerResult(string? status) =>
-        string.Equals(status, "Observed", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(status, "Ambiguous", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(status, "NoTag", StringComparison.OrdinalIgnoreCase);
+        string.Equals(status, "Observed", StringComparison.OrdinalIgnoreCase);
+
+    private static string EndOf(Exception ex) => ex switch
+    {
+        TimeoutException => "timeout",
+        IOException io when IsCorruptFrame(io) => "corrupt",
+        IOException => "tcp",
+        _ => "error"
+    };
+
+    private static bool IsCorruptFrame(IOException ex) =>
+        ex.Message.Contains("checksum", StringComparison.OrdinalIgnoreCase)
+        || ex.Message.Contains("Unexpected", StringComparison.OrdinalIgnoreCase)
+        || ex.Message.Contains("Inventory", StringComparison.OrdinalIgnoreCase);
 
     private static string Milliseconds(TimeSpan span) => span.TotalMilliseconds.ToString("0");
 
-    private static AssignmentRoundKind RoundOf(Exception ex) =>
-        ex is TimeoutException ? AssignmentRoundKind.Timeout : AssignmentRoundKind.LinkError;
-
-    private static string DescribeLink(Exception ex) => ex switch
+    private static AssignmentRoundKind RoundOf(Exception ex) => EndOf(ex) switch
     {
-        TimeoutException => "Hết thời gian chờ phản hồi đầu đọc.",
+        "timeout" => AssignmentRoundKind.Timeout,
+        "tcp" => AssignmentRoundKind.LinkError,
+        "corrupt" => AssignmentRoundKind.Corrupt,
+        _ => AssignmentRoundKind.LinkError
+    };
+
+    private static string DescribeLink(Exception ex) => EndOf(ex) switch
+    {
+        "timeout" => "Hết thời gian chờ phản hồi đầu đọc.",
+        "corrupt" => "Frame đầu đọc hỏng.",
         _ => "Lỗi kết nối TCP tới đầu đọc."
     };
 
@@ -619,12 +693,7 @@ public static class Ypd202ReaderControlLoop
         public AssignmentReadState State { get; set; } = AssignmentReadState.Reading;
         public AssignmentRoundKind LastRound { get; set; }
         public AssignmentReadReport? LastReport { get; set; }
-
-        /// <summary>Mốc đồng hồ của lệnh inventory đầu tiên. Một yêu cầu chỉ có một cửa sổ.</summary>
-        public TimeSpan? WindowStart { get; set; }
-
-        public bool SawEmpty { get; set; }
-        public int PartialEpcCount { get; set; }
+        public int LastDistinct { get; set; }
         public bool Closed { get; set; }
         public bool NeedsPost { get; set; }
         public bool Posted { get; set; }

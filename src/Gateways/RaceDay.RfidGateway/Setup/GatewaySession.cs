@@ -24,7 +24,11 @@ public static class GatewaySession
         Action<bool>? readerConnected = null,
         Func<bool>? allowCheckpointTiming = null,
         Action<AssignmentReadReport>? assignmentReport = null,
-        IControlClock? clock = null)
+        IControlClock? clock = null,
+        Action<CheckpointPowerReport>? powerReport = null,
+        IOfflineTimingCapture? offlineTiming = null,
+        TimeSpan? pollBudget = null,
+        Func<LocalAssignmentOrder?>? localAssignment = null)
     {
         var ownsCommands = commands is null;
         var ownsTiming = timing is null;
@@ -56,7 +60,11 @@ public static class GatewaySession
                 readerConnected,
                 allowCheckpointTiming,
                 clock,
-                assignmentReport: assignmentReport);
+                assignmentReport: assignmentReport,
+                powerReport: powerReport,
+                offlineTiming: offlineTiming,
+                pollBudget: pollBudget,
+                localAssignment: localAssignment);
             return new GatewaySessionResult(0, null);
         }
         catch (OperationCanceledException)

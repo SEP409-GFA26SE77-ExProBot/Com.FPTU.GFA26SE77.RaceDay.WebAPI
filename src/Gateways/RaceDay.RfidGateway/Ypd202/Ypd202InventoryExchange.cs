@@ -25,6 +25,7 @@ public static class Ypd202InventoryExchange
         await stream.FlushAsync(cancellationToken);
 
         var observations = new List<Ypd202TagObservation>();
+        var validEpcFrames = 0;
         var budgetMs = (int)Math.Clamp(budget.TotalMilliseconds, 0, 60_000);
         if (budgetMs <= 0)
         {
@@ -62,7 +63,7 @@ public static class Ypd202InventoryExchange
                 var error = parsed.Payload.Length > 0 ? parsed.Payload[0] : (byte)0;
                 if (error == 0x15)
                 {
-                    return new Ypd202InventoryResult(observations, "Confirmed");
+                    return new Ypd202InventoryResult(observations, "Confirmed", validEpcFrames, "code-0x15");
                 }
 
                 throw new IOException($"Inventory error 0x{error:X2}");
@@ -73,6 +74,7 @@ public static class Ypd202InventoryExchange
                 var tag = Ypd202Protocol.ParseTag(parsed.Payload);
                 if (tag is not null)
                 {
+                    validEpcFrames++;
                     observations.Add(tag);
                 }
 
@@ -86,7 +88,7 @@ public static class Ypd202InventoryExchange
                     throw new IOException($"Inventory status 0x{parsed.Payload[0]:X2}");
                 }
 
-                return new Ypd202InventoryResult(observations, "Confirmed");
+                return new Ypd202InventoryResult(observations, "Confirmed", validEpcFrames, "end-frame");
             }
 
             throw new IOException($"Unexpected inventory frame: T=0x{parsed.Type:X2}, C=0x{parsed.Command:X2}");
@@ -97,7 +99,8 @@ public static class Ypd202InventoryExchange
             throw new TimeoutException("Không có phản hồi inventory. Trạng thái đầu đọc không xác định.");
         }
 
-        return new Ypd202InventoryResult(observations, "Unconfirmed");
+        // Đã có frame rồi im hết khoảng chờ frame. Không phải im hoàn toàn, frame hỏng hay TCP đóng.
+        return new Ypd202InventoryResult(observations, "Unconfirmed", validEpcFrames, "gap");
     }
 
     private static async Task DiscardStaleAsync(

@@ -11,7 +11,8 @@ public interface IYpd202Session : IDisposable
 }
 
 /// <summary>
-/// TCP client của YPD-202/R200. Chỉ inventory, không đổi công suất RF.
+/// TCP client của YPD-202/R200. Chỉ inventory.
+/// Không triển khai <see cref="IRfPowerSession"/>: mã lệnh và đơn vị công suất chưa được xác minh trên đầu đọc demo.
 /// </summary>
 public sealed class Ypd202Reader : IYpd202Session
 {

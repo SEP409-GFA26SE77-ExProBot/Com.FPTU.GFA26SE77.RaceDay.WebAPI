@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using RaceDay.RfidGateway.Organizer;
 using RaceDay.RfidGateway.Setup;
+using RaceDay.RfidGateway.Timing;
 using RaceDay.RfidGateway.Ypd202;
 
 namespace RaceDay.RfidGateway.WinForms;
@@ -89,6 +90,7 @@ public sealed partial class OrganizerMainForm
         }
 
         _token = token;
+        _organizerId = result.Value.UserId;
         _password.Clear();
         _session.Text = result.Value.ToString();
         _raceDay.Text = "RaceDay: Đã kết nối";
@@ -101,10 +103,20 @@ public sealed partial class OrganizerMainForm
 
     private void SignOut(bool clearMessage)
     {
+        var token = _token;
+        var open = _request;
         _token = null;
+        _organizerId = Guid.Empty;
         _session.Text = "Chưa đăng nhập";
         _selection.Invalidate();
+        _watch.End();
         AbandonRead(cancelOnServer: false);
+        if (!string.IsNullOrEmpty(token)
+            && open is not null
+            && RfidReadRequestRules.CanCancel(open.Status))
+        {
+            _ = _api.CancelAsync(BaseUrl(), token, open.RequestId, CancellationToken.None);
+        }
         ClearPlaceData();
         if (clearMessage)
         {
@@ -131,8 +143,11 @@ public sealed partial class OrganizerMainForm
         BindChoices(_assignReaders, []);
         _checkpointRows = [];
         _registrations = [];
+        _distanceRows = [];
         _readerRows = [];
         BindReaders();
+        ShowLocalRosterHint("Chọn cự ly để xem bản BIB đã lưu của giải này, hoặc bấm «Mở danh sách BIB đã lưu».");
+        UpdateButtons();
         _ = LoadEventChildrenAsync(generation, reloadEvents: false);
     }
 
@@ -148,6 +163,8 @@ public sealed partial class OrganizerMainForm
         BindChoices(_checkpoints, []);
         _checkpointRows = [];
         BindBibs();
+        ShowSavedRosterForSelection();
+        UpdateButtons();
         _ = LoadCheckpointsAsync(generation);
     }
 
@@ -219,6 +236,7 @@ public sealed partial class OrganizerMainForm
 
         if (reloadEvents)
         {
+            _eventRows = eventsTask.Result.Value ?? [];
             var previous = eventId;
             BindChoices(_events, (eventsTask.Result.Value ?? [])
                 .Select(item => new Choice(item.Id, "", EventLabel(item)))
@@ -227,9 +245,11 @@ public sealed partial class OrganizerMainForm
             if (SelectedId(_events) == Guid.Empty)
             {
                 _registrations = [];
+                _distanceRows = [];
                 _readerRows = [];
                 BindReaders();
                 BindBibs();
+                ShowLocalRosterHint("Chọn giải và cự ly, rồi bấm «Tải danh sách BIB».");
                 return;
             }
 
@@ -240,13 +260,15 @@ public sealed partial class OrganizerMainForm
             }
         }
 
-        BindChoices(_distances, (distancesTask.Result.Value?.Distances ?? [])
+        _distanceRows = distancesTask.Result.Value?.Distances ?? [];
+        BindChoices(_distances, _distanceRows
             .Select(item => new Choice(item.Id, "", DistanceLabel(item)))
             .ToList());
         _readerRows = readersTask.Result.Value ?? [];
         _registrations = registrationsTask.Result.Value ?? [];
         BindReaders();
         BindBibs();
+        ShowSavedRosterForSelection();
         _raceDay.Text = "RaceDay: Đã kết nối";
     }
 
@@ -562,6 +584,12 @@ public sealed partial class OrganizerMainForm
 
     private async Task ReadTagAsync()
     {
+        if (_offlineAssign is not null)
+        {
+            await ReadOfflineTagAsync();
+            return;
+        }
+
         if (string.IsNullOrEmpty(_token))
         {
             ShowStatus("Hãy đăng nhập.", false);
@@ -609,6 +637,11 @@ public sealed partial class OrganizerMainForm
 
         if (result.Request is not null)
         {
+            if (result.GatewayReady)
+            {
+                _watch.Begin(SelectedId(_events), bib.Id, readerId, result.Request.RequestId);
+            }
+
             ApplyRequest(result.Request);
             if (RfidReadRequestRules.BlocksNewRequest(result.Request.Status))
             {
@@ -649,6 +682,22 @@ public sealed partial class OrganizerMainForm
                 return;
             }
 
+            var decision = _watch.Decide(
+                result.Value,
+                _gatewayRunning,
+                SelectedBib()?.Id ?? Guid.Empty,
+                SelectedAssignReader());
+            if (decision == AssignmentRenewal.Ignore)
+            {
+                return;
+            }
+
+            if (decision == AssignmentRenewal.Renew)
+            {
+                await RenewAssignmentAsync();
+                return;
+            }
+
             ApplyRequest(result.Value);
         }
         finally
@@ -657,8 +706,239 @@ public sealed partial class OrganizerMainForm
         }
     }
 
+    private async Task RenewAssignmentAsync()
+    {
+        if (!_watch.TryBeginRenewal() || string.IsNullOrEmpty(_token))
+        {
+            return;
+        }
+
+        var token = _token;
+        var eventId = _watch.EventId;
+        var registrationId = _watch.RegistrationId;
+        var readerId = _watch.ReaderId;
+        var previousId = _watch.RequestId;
+        try
+        {
+            var created = await _api.CreateReadRequestAsync(
+                BaseUrl(),
+                token,
+                eventId,
+                registrationId,
+                readerId,
+                CancellationToken.None);
+            var stillWaiting = _watch.Active
+                && !_watch.Holding
+                && _gatewayRunning
+                && AssignmentSessionPolicy.SameSelection(
+                    registrationId,
+                    readerId,
+                    SelectedBib()?.Id ?? Guid.Empty,
+                    SelectedAssignReader());
+            if (!stillWaiting)
+            {
+                if (created.Succeeded && created.Value is { RequestId: var createdId } && createdId != Guid.Empty)
+                {
+                    await _api.CancelAsync(BaseUrl(), token, createdId, CancellationToken.None);
+                }
+
+                return;
+            }
+
+            if (!created.Succeeded || created.Value is null || created.Value.RequestId == Guid.Empty)
+            {
+                ShowFailure(created.Failure);
+                if (_watch.Active)
+                {
+                    _pollTimer.Start();
+                }
+
+                return;
+            }
+
+            _watch.Replace(created.Value.RequestId);
+            ApplyRequest(created.Value);
+            _pollTimer.Start();
+            AppendLog($"Yêu cầu {previousId} đã hết hạn. Tiếp tục chờ thẻ với yêu cầu {created.Value.RequestId}.");
+        }
+        finally
+        {
+            _watch.FinishRenewalAttempt();
+        }
+    }
+
+    private void PickOfflineAssignment()
+    {
+        var profiles = new List<(string Path, string Label)>();
+        foreach (Choice item in _profiles.Items)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Key))
+            {
+                profiles.Add((item.Key, item.ToString()));
+            }
+        }
+
+        var snapshot = _offlineBibs.LoadCatalog(BaseUrl());
+        using var dialog = new OfflineAssignDialog(snapshot, profiles);
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Selection is not OfflineAssignPick pick)
+        {
+            return;
+        }
+
+        SelectProfile(pick.ProfilePath);
+        var readerId = DraftReaderId();
+        var profileEvent = _readerRows
+            .FirstOrDefault(item => string.Equals(item.ReaderId, readerId, StringComparison.OrdinalIgnoreCase))
+            ?.EventId;
+        var rejection = OfflineAssignmentStore.RejectStart(
+            AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled),
+            _draft is null ? null : GatewayConfigLoader.ReadString(_draft, "Api", "BaseUrl"),
+            BaseUrl(),
+            profileEvent is Guid eventId && eventId != Guid.Empty ? eventId : null,
+            pick.EventId);
+        if (rejection is not null || string.IsNullOrWhiteSpace(readerId))
+        {
+            ShowStatus(rejection ?? "Profile chưa có ReaderId. Hãy ghép đầu đọc trước.", false);
+            return;
+        }
+
+        _offlineAssign = pick;
+        _organizerId = pick.OrganizerId;
+        ShowOfflineBanner();
+        ShowStatus($"Đang thao tác offline. {pick.FullName} · BIB {pick.BibNumber} · đầu đọc {readerId}.", true);
+        UpdateButtons();
+    }
+
+    private async Task ReadOfflineTagAsync()
+    {
+        var pick = _offlineAssign;
+        if (pick is null)
+        {
+            return;
+        }
+
+        SelectProfile(pick.ProfilePath);
+        var readerId = DraftReaderId();
+        var knownEvent = _readerRows
+            .FirstOrDefault(item => string.Equals(item.ReaderId, readerId, StringComparison.OrdinalIgnoreCase))
+            ?.EventId;
+        var rejection = OfflineAssignmentStore.RejectStart(
+            AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled),
+            _draft is null ? null : GatewayConfigLoader.ReadString(_draft, "Api", "BaseUrl"),
+            BaseUrl(),
+            knownEvent is Guid eventId && eventId != Guid.Empty ? eventId : null,
+            pick.EventId);
+        if (rejection is not null || string.IsNullOrWhiteSpace(readerId))
+        {
+            ShowStatus(rejection ?? "Profile chưa có ReaderId.", false);
+            return;
+        }
+
+        if (_gatewayRunning && !string.Equals(_sessionReaderId, readerId, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowStatus("Gateway đang chạy cho đầu đọc khác. Dừng Gateway trước khi gán.", false);
+            return;
+        }
+
+        if (!_gatewayRunning)
+        {
+            var started = StartGatewayCore(assignmentWait: true);
+            if (!started.Ok)
+            {
+                ShowStatus(started.Error ?? "Không mở được Gateway.", false);
+                return;
+            }
+        }
+
+        var requestId = Guid.NewGuid();
+        _localAssign.Begin(requestId, pick.RegistrationId, readerId);
+        _watch.Begin(pick.EventId, pick.RegistrationId, readerId, requestId);
+        ApplyRequest(new ReadRequestItem
+        {
+            RequestId = requestId,
+            RegistrationId = pick.RegistrationId,
+            ReaderId = readerId,
+            Status = "Reading",
+            TagIds = []
+        });
+        ShowOfflineBanner();
+        ShowStatus("Đang chờ thẻ trên máy. Lượt rỗng sẽ đọc tiếp. Chưa lưu ánh xạ.", true);
+        await Task.CompletedTask;
+    }
+
+    private void ConfirmOfflineAssignment()
+    {
+        var pick = _offlineAssign;
+        var held = _request?.TagIds is { Count: 1 } tags ? tags[0] : _localRead?.HeldEpc;
+        if (pick is null || string.IsNullOrWhiteSpace(held) || _localAssign.Current is null)
+        {
+            ShowStatus("Chưa giữ được một EPC. Chưa lưu ánh xạ.", false);
+            return;
+        }
+
+        var result = _assignments.Confirm(
+            BaseUrl(),
+            pick.OrganizerId,
+            pick.EventId,
+            pick.DistanceId,
+            pick.RegistrationId,
+            pick.BibNumber,
+            pick.FullName,
+            held,
+            DraftReaderId(),
+            DateTime.UtcNow);
+        _localAssign.End();
+        _watch.End();
+        _request = null;
+        _localRead = null;
+        RenderRequest();
+        ShowOfflineBanner();
+        ShowStatus(result.Message, result.Outcome is OfflineAssignmentOutcome.SavedLocal or OfflineAssignmentOutcome.ServerConfirmed);
+        UpdateButtons();
+    }
+
+    private void ShowOfflineBanner()
+    {
+        if (_offlineAssign is not OfflineAssignPick pick)
+        {
+            _assignBanner.Text = "Gán online: chọn BIB và đầu đọc đã ghép trên RaceDay.";
+            return;
+        }
+
+        var saved = _assignments.List(BaseUrl(), pick.OrganizerId, pick.EventId)
+            .FirstOrDefault(item => item.RegistrationId == pick.RegistrationId);
+        var state = saved?.Status switch
+        {
+            OfflineAssignmentStatus.ServerConfirmed => "Server đã xác nhận",
+            OfflineAssignmentStatus.Conflict => "Xung đột cần xử lý",
+            OfflineAssignmentStatus.SavedLocal => "Đã lưu trên máy",
+            _ => "Chưa lưu ánh xạ"
+        };
+        _assignBanner.Text =
+            $"Đang thao tác offline. {pick.EventName} · {pick.DistanceName} · {pick.FullName} · BIB {pick.BibNumber} · đầu đọc {DraftReaderId()}. {state}. {saved?.ConflictReason}";
+    }
+
+    private async Task CancelOpenReadAsync()
+    {
+        if (_request is null || string.IsNullOrEmpty(_token) || !RfidReadRequestRules.CanCancel(_request.Status))
+        {
+            return;
+        }
+
+        var id = _request.RequestId;
+        var token = _token;
+        _watch.End();
+        await _api.CancelAsync(BaseUrl(), token, id, CancellationToken.None);
+    }
+
     private async Task ConfirmAsync()
     {
+        if (_offlineAssign is not null && _localAssign.Current is not null)
+        {
+            ConfirmOfflineAssignment();
+            return;
+        }
+
         if (_request is null || string.IsNullOrEmpty(_token) || !CanConfirmCurrent())
         {
             ShowStatus(
@@ -700,6 +980,19 @@ public sealed partial class OrganizerMainForm
 
     private async Task CancelReadAsync()
     {
+        if (_localAssign.Current is not null)
+        {
+            _localAssign.End();
+            _watch.End();
+            _request = null;
+            _localRead = null;
+            RenderRequest();
+            ShowOfflineBanner();
+            ShowStatus("Đã hủy. Chưa lưu ánh xạ.", true);
+            UpdateButtons();
+            return;
+        }
+
         if (_request is null || string.IsNullOrEmpty(_token))
         {
             return;
@@ -773,11 +1066,21 @@ public sealed partial class OrganizerMainForm
         }
 
         // Quyền quét chỉ bật ở đây, sau khi RaceDay nhận lệnh, và chỉ cho phiên đang chạy đúng đầu đọc này.
-        var scanning = plan.Kind == ScanStartKind.LocalSession && _scan.TryEnable(readerId);
+        _powerNote = null;
+        var scope = TryTimingScope(readerId);
+        var scanning = plan.Kind == ScanStartKind.LocalSession
+            && scope is not null
+            && _scan.TryEnable(readerId);
+        _timingScope = scanning ? scope : null;
+        _timingCapture.Use(_timingScope);
         var message = scanning || plan.Kind == ScanStartKind.ServerOnly
             ? plan.Message
             : "RaceDay đã nhận lệnh bật quét, nhưng Gateway trong ứng dụng đã dừng hoặc đổi đầu đọc. Chưa quét tại máy này.";
-        ShowStatus(message, scanning);
+        if (plan.Kind == ScanStartKind.LocalSession && scope is null)
+        {
+            message = "Chưa xác định được giải hoặc checkpoint của đầu đọc. Chưa bật lưu timing trên máy.";
+        }
+        ShowStatus(message, scanning || (plan.Kind == ScanStartKind.ServerOnly && scope is not null));
         AppendLog(scanning
             ? $"Bật quét checkpoint cho {readerId}. Mode: {result.Value?.Mode}"
             : $"Đã gửi lệnh bật quét cho {readerId} lên RaceDay. Gateway tại máy này chưa quét. Mode: {result.Value?.Mode}");
@@ -947,7 +1250,11 @@ public sealed partial class OrganizerMainForm
                     line => AppendLog(line),
                     readerConnected: connected => OnReaderLink(generation, options.ReaderId, connected),
                     allowCheckpointTiming: _scan.AllowsTiming,
-                    assignmentReport: report => OnAssignmentReport(generation, report));
+                    assignmentReport: report => OnAssignmentReport(generation, report),
+                    powerReport: report => OnPowerReport(generation, report),
+                    offlineTiming: _timingCapture,
+                    pollBudget: Ypd202ReaderControlLoop.PollCadence,
+                    localAssignment: () => _localAssign.Current);
                 Post(() =>
                 {
                     var failedRequest = result.ExitCode != 0 ? _failRequestId : null;
@@ -984,7 +1291,26 @@ public sealed partial class OrganizerMainForm
     {
         if (!_gatewayRunning || _gatewayCts is null)
         {
+            _watch.End();
             return;
+        }
+
+        var cancelWaiting = _watch.Active && !_watch.Holding;
+        var open = _request;
+        var token = _token;
+        _watch.End();
+        if (cancelWaiting
+            && open is not null
+            && !string.IsNullOrEmpty(token)
+            && RfidReadRequestRules.CanCancel(open.Status))
+        {
+            var cancelled = await _api.CancelAsync(BaseUrl(), token, open.RequestId, CancellationToken.None);
+            if (cancelled.Succeeded
+                && cancelled.Value is not null
+                && AssignmentSessionPolicy.IsCurrent(_request?.RequestId, open.RequestId))
+            {
+                ApplyRequest(cancelled.Value);
+            }
         }
 
         Interlocked.Increment(ref _linkGeneration);
@@ -1008,11 +1334,222 @@ public sealed partial class OrganizerMainForm
         _gatewayRunning = false;
         _runningPath = null;
         _sessionReaderId = null;
+        _powerNote = null;
         _scan.Close();
+        _timingScope = null;
+        _timingCapture.Use(null);
+        _localAssign.End();
         _liveReaderId = null;
         _liveConnected = false;
         UpdateButtons();
         BindReaders();
+        ShowTimingBoard();
+    }
+
+    private OfflineTimingScope? TryTimingScope(string readerId)
+    {
+        if (_organizerId == Guid.Empty || string.IsNullOrWhiteSpace(readerId))
+        {
+            return null;
+        }
+
+        var row = _readerRows.FirstOrDefault(item =>
+            string.Equals(item.ReaderId, readerId, StringComparison.OrdinalIgnoreCase));
+        var eventId = row?.EventId is Guid readerEvent && readerEvent != Guid.Empty
+            ? readerEvent
+            : SelectedId(_events);
+        var checkpointId = row?.CheckpointId ?? Guid.Empty;
+        if (checkpointId == Guid.Empty)
+        {
+            checkpointId = SelectedId(_checkpoints);
+        }
+
+        var distanceId = row?.DistanceId is Guid readerDistance && readerDistance != Guid.Empty
+            ? readerDistance
+            : SelectedId(_distances);
+        if (eventId == Guid.Empty || checkpointId == Guid.Empty || distanceId == Guid.Empty)
+        {
+            return null;
+        }
+
+        return new OfflineTimingScope(BaseUrl(), _organizerId, eventId, distanceId, checkpointId, readerId.Trim());
+    }
+
+    private Guid? CurrentCheckpoint(string readerId)
+    {
+        var row = _readerRows.FirstOrDefault(item =>
+            string.Equals(item.ReaderId, readerId, StringComparison.OrdinalIgnoreCase));
+        if (row is not null && row.CheckpointId != Guid.Empty)
+        {
+            return row.CheckpointId;
+        }
+
+        if (_timingScope is { } scope
+            && string.Equals(scope.ReaderId, readerId, StringComparison.OrdinalIgnoreCase))
+        {
+            return scope.CheckpointId;
+        }
+
+        return null;
+    }
+
+    private async Task SyncTimingAsync()
+    {
+        if (Interlocked.Exchange(ref _timingSync, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!string.IsNullOrEmpty(_token) && _organizerId != Guid.Empty)
+            {
+                var laps = _timingCapture.Store.List(BaseUrl(), _organizerId);
+                foreach (var sample in laps.GroupBy(item => item.EventId).Select(group => group.First()))
+                {
+                    OfflineAssignmentTiming.Annotate(
+                        _timingCapture.Store,
+                        _assignments,
+                        new OfflineTimingScope(
+                            BaseUrl(),
+                            _organizerId,
+                            sample.EventId,
+                            sample.DistanceId,
+                            sample.CheckpointId,
+                            sample.ReaderId),
+                        DateTime.UtcNow);
+                }
+
+                await LookupSavedAssignmentsAsync();
+                laps = _timingCapture.Store.List(BaseUrl(), _organizerId);
+                foreach (var readerId in laps.Select(item => item.ReaderId).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var checkpoint = CurrentCheckpoint(readerId);
+                    if (checkpoint is not Guid current)
+                    {
+                        continue;
+                    }
+
+                    var sample = laps.First(item =>
+                        string.Equals(item.ReaderId, readerId, StringComparison.OrdinalIgnoreCase));
+                    var scope = new OfflineTimingScope(
+                        BaseUrl(),
+                        _organizerId,
+                        sample.EventId,
+                        sample.DistanceId,
+                        current,
+                        readerId);
+                    await OfflineTimingSync.SendAsync(
+                        _timingCapture.Store,
+                        scope,
+                        current,
+                        (read, ct) => SendTimingAsync(scope.BaseUrl, read, ct),
+                        registrationId => _offlineBibs.FindBibNumber(BaseUrl(), _organizerId, sample.EventId, registrationId),
+                        DateTime.UtcNow,
+                        CancellationToken.None);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OfflineBibWriteException or InvalidOperationException)
+        {
+            ShowStatus(GatewayLog.Redact($"Không gửi được timing trên máy. {_timingCapture.Store.Root}. {ex.Message}", ServiceKey()), false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _timingSync, 0);
+            ShowTimingBoard();
+        }
+    }
+
+    private async Task<TimingReadAck> SendTimingAsync(string baseUrl, TimingRead read, CancellationToken cancellationToken)
+    {
+        var path = SelectedPath();
+        if (path is null || !File.Exists(path))
+        {
+            throw new HttpRequestException("Chưa có file cấu hình đầu đọc.");
+        }
+
+        var options = GatewayConfigLoader.Load(path, AppContext.BaseDirectory, Path.GetDirectoryName(path)!).Options;
+        if (!OfflineEnvironmentKey.TryCreate(baseUrl, out var saved)
+            || !OfflineEnvironmentKey.TryCreate(options.BaseUrl, out var configured)
+            || !string.Equals(saved, configured, StringComparison.Ordinal))
+        {
+            throw new HttpRequestException("URL đầu đọc không cùng môi trường với lượt đã lưu.");
+        }
+
+        using var sender = new TimingReadSender(baseUrl, options.TimingReadsPath, options.ServiceKey);
+        return await sender.SendAsync(read, cancellationToken);
+    }
+
+    private void ShowTimingBoard()
+    {
+        if (_organizerId == Guid.Empty)
+        {
+            _timingBoard.Text = "Timing trên máy: đăng nhập để xem và gửi bù các lượt đã lưu. Mở roster không bật quét.";
+            return;
+        }
+
+        var counts = _timingCapture.Store.Count(BaseUrl(), _organizerId);
+        var latest = _timingCapture.Store.List(BaseUrl(), _organizerId)
+            .OrderByDescending(item => item.ObservedAtUtc)
+            .FirstOrDefault();
+        var where = latest is null
+            ? "Chưa có lượt."
+            : latest.Status == OfflineTimingStatus.ServerConfirmed
+                ? $"Lượt mới nhất đã có trên server ({latest.ServerOutcome}).{BibNote(latest)}"
+                : $"Lượt mới nhất chỉ trên máy.{BibNote(latest)} {latest.Reason}".Trim();
+        _timingBoard.Text =
+            $"Trên máy: {counts.OnDisk} · chờ gửi: {counts.Pending} · server đã nhận: {counts.Confirmed} · cần xử lý: {counts.NeedsAttention}. {where}";
+    }
+
+    private static string BibNote(OfflineTimingLap lap)
+    {
+        var bib = string.IsNullOrWhiteSpace(lap.BibNumber) ? "" : $" BIB {lap.BibNumber}.";
+        var source = lap.MapSource switch
+        {
+            "local" => " Nguồn ánh xạ: trên máy.",
+            "server" => " Nguồn ánh xạ: server.",
+            "conflict" => " Nguồn ánh xạ: xung đột.",
+            _ => ""
+        };
+        return bib + source;
+    }
+
+    private async Task LookupSavedAssignmentsAsync()
+    {
+        if (string.IsNullOrEmpty(_token))
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var row in _assignments.List(BaseUrl(), _organizerId))
+        {
+            if (row.Status == OfflineAssignmentStatus.ServerConfirmed)
+            {
+                continue;
+            }
+
+            if (row.LastLookupUtc is DateTime seen && now - seen < TimeSpan.FromSeconds(30))
+            {
+                continue;
+            }
+
+            var found = await _api.LookupAssignmentAsync(BaseUrl(), _token, row.EventId, row.RegistrationId, CancellationToken.None);
+            if (!found.Succeeded)
+            {
+                return;
+            }
+
+            _assignments.NoteLookup(
+                BaseUrl(),
+                _organizerId,
+                row.EventId,
+                row.RegistrationId,
+                found.Value?.TagId,
+                found.Value is not null,
+                now);
+        }
     }
 
     private void OnAssignmentReport(int generation, AssignmentReadReport report)
@@ -1026,6 +1563,31 @@ public sealed partial class OrganizerMainForm
 
             // Luôn giữ báo cáo mới nhất; tab chỉ dùng khi nó thuộc đúng yêu cầu đang mở.
             _localRead = report;
+            if (_localAssign.Current is { } local && local.RequestId == report.RequestId)
+            {
+                if (report.State == AssignmentReadState.Held && !string.IsNullOrWhiteSpace(report.HeldEpc))
+                {
+                    _request = new ReadRequestItem
+                    {
+                        RequestId = local.RequestId,
+                        RegistrationId = local.RegistrationId,
+                        ReaderId = local.ReaderId,
+                        Status = "Observed",
+                        TagIds = [report.HeldEpc]
+                    };
+                    _watch.NoteHeld(local.RequestId);
+                }
+
+                RenderRequest();
+                UpdateButtons();
+                return;
+            }
+
+            if (report.State == AssignmentReadState.Held && report.EpcCount == 1)
+            {
+                _watch.NoteHeld(report.RequestId);
+            }
+
             if (!AssignmentSessionPolicy.IsCurrent(_request?.RequestId, report.RequestId))
             {
                 return;
@@ -1034,6 +1596,7 @@ public sealed partial class OrganizerMainForm
             RenderRequest();
             UpdateButtons();
             if (report.Posted || report.State == AssignmentReadState.ServerHasResult)
+
             {
                 // Kết quả đã lên RaceDay: hỏi lại ngay thay vì chờ nhịp hẹn giờ của tab.
                 _ = RefreshRequestAsync();
@@ -1087,6 +1650,11 @@ public sealed partial class OrganizerMainForm
     private void ApplyRequest(ReadRequestItem request)
     {
         _request = request;
+        if (RfidReadRequestRules.CanConfirm(request.Status, request.TagIds))
+        {
+            _watch.NoteHeld(request.RequestId);
+        }
+
         RenderRequest();
         if (!RfidReadRequestRules.BlocksNewRequest(request.Status))
         {
@@ -1104,6 +1672,7 @@ public sealed partial class OrganizerMainForm
     private void AbandonRead(bool cancelOnServer)
     {
         var open = _request;
+        _watch.End();
         _request = null;
         _pollTimer.Stop();
         RenderRequest();
@@ -1295,14 +1864,149 @@ public sealed partial class OrganizerMainForm
         }
     }
 
+    private async Task DownloadBibsAsync()
+    {
+        if (string.IsNullOrEmpty(_token))
+        {
+            ShowStatus("Cần đăng nhập trước khi tải danh sách BIB.", false);
+            return;
+        }
+
+        if (_organizerId == Guid.Empty)
+        {
+            ShowStatus("Phiên đăng nhập không có mã người tổ chức. Chưa ghi file.", false);
+            return;
+        }
+
+        var eventId = SelectedId(_events);
+        var distanceId = SelectedId(_distances);
+        if (eventId == Guid.Empty || distanceId == Guid.Empty)
+        {
+            ShowStatus("Chọn giải và cự ly trước khi tải danh sách BIB.", false);
+            return;
+        }
+
+        var scope = new OfflineDownloadScope(
+            BaseUrl(),
+            _organizerId,
+            eventId,
+            SelectedEventName(eventId),
+            SelectedEventDate(eventId),
+            distanceId,
+            SelectedDistanceName(distanceId));
+        var generation = _selection.Current;
+        var token = _token;
+        using var download = new CancellationTokenSource();
+        _downloadCts = download;
+        UpdateButtons();
+        try
+        {
+            var result = await OfflineBibDownload.RunAsync(
+                _offlineBibs,
+                scope,
+                (id, ct) => _api.ListRegistrationsAsync(scope.BaseUrl, token, id, ct),
+                () => _selection.IsCurrent(generation)
+                    && SelectedId(_events) == scope.EventId
+                    && SelectedId(_distances) == scope.DistanceId,
+                download.Token);
+            if (result.FailureKind == OrganizerFailureKind.SessionExpired)
+            {
+                SignOut(clearMessage: false);
+            }
+
+            if (result.Status == OfflineBibDownloadStatus.Saved && result.AppliesToCurrentSelection)
+            {
+                ShowSavedRosterForSelection();
+            }
+
+            ShowStatus(result.Message, result.Status == OfflineBibDownloadStatus.Saved);
+        }
+        finally
+        {
+            if (ReferenceEquals(_downloadCts, download))
+            {
+                _downloadCts = null;
+            }
+        }
+    }
+
+    private void ShowSavedBibs()
+    {
+        try
+        {
+            var snapshot = _offlineBibs.LoadCatalog(BaseUrl());
+            using var dialog = new SavedBibListDialog(snapshot);
+            dialog.ShowDialog(this);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus($"Không đọc được danh sách BIB trên máy. {_offlineBibs.Root}. {ex.Message}", false);
+        }
+    }
+
+    private void ShowSavedRosterForSelection()
+    {
+        var eventId = SelectedId(_events);
+        var distanceId = SelectedId(_distances);
+        if (eventId == Guid.Empty || distanceId == Guid.Empty || _organizerId == Guid.Empty)
+        {
+            if (eventId == Guid.Empty || distanceId == Guid.Empty)
+            {
+                ShowLocalRosterHint("Chọn giải và cự ly để tải, hoặc bấm «Mở danh sách BIB đã lưu».");
+            }
+
+            return;
+        }
+
+        var opened = _offlineBibs.Open(BaseUrl(), _organizerId, eventId, distanceId);
+        if (!opened.Ok || opened.Roster is null)
+        {
+            ShowLocalRosterHint("Danh sách BIB trên máy: chưa có bản lưu cho giải và cự ly đang chọn.");
+            return;
+        }
+
+        var count = opened.Roster.Registrations.Count;
+        var lead = count == 0 ? "Đã tải thành công 0 BIB" : $"Đã lưu {count} BIB";
+        ShowLocalRosterHint(
+            $"{lead} trên máy này. {opened.Roster.EventName} · {opened.Roster.DistanceName}. Lúc {OfflineBibClock.FormatVietnam(opened.Roster.DownloadedAtUtc)}.");
+    }
+
+    private void ShowLocalRosterHint(string text) => _savedRoster.Text = text;
+
+    private string SelectedEventName(Guid eventId)
+    {
+        var row = _eventRows.FirstOrDefault(item => item.Id == eventId);
+        if (!string.IsNullOrWhiteSpace(row?.Name))
+        {
+            return row.Name.Trim();
+        }
+
+        return _events.SelectedItem?.ToString() ?? eventId.ToString("D");
+    }
+
+    private string? SelectedEventDate(Guid eventId)
+    {
+        var row = _eventRows.FirstOrDefault(item => item.Id == eventId);
+        return string.IsNullOrWhiteSpace(row?.Date) ? null : row.Date.Trim();
+    }
+
+    private string SelectedDistanceName(Guid distanceId)
+    {
+        var row = _distanceRows.FirstOrDefault(item => item.Id == distanceId);
+        if (!string.IsNullOrWhiteSpace(row?.Name))
+        {
+            return row.Name.Trim();
+        }
+
+        return _distances.SelectedItem?.ToString() ?? distanceId.ToString("D");
+    }
+
     private void BindBibs()
     {
         var distanceId = SelectedId(_distances);
         var previous = SelectedBib()?.Id ?? Guid.Empty;
         var choices = _registrations
-            .Where(row => string.Equals(row.Status, "Confirmed", StringComparison.OrdinalIgnoreCase))
-            .Where(row => !string.IsNullOrWhiteSpace(row.BibNumber))
-            .Where(row => distanceId == Guid.Empty || row.DistanceId == distanceId)
+            .Where(row => BibRosterRules.IsSelectable(row, distanceId))
             .OrderBy(row => row.BibNumber, StringComparer.OrdinalIgnoreCase)
             .Select(row => new Choice(row.Id, row.BibNumber!.Trim(), BibLabel(row)))
             .ToList();
@@ -1354,8 +2058,11 @@ public sealed partial class OrganizerMainForm
             _suppress--;
         }
         _registrations = [];
+        _eventRows = [];
+        _distanceRows = [];
         _readerRows = [];
         _checkpointRows = [];
+        ShowLocalRosterHint("Danh sách BIB trên máy: bấm «Mở danh sách BIB đã lưu» để xem bản đã tải. Không cần mạng.");
     }
 
     private string ConnectionText(string readerId)
@@ -1403,10 +2110,14 @@ public sealed partial class OrganizerMainForm
         _revoke.Enabled = loggedIn && !busy && !_gatewayRunning;
         var openRequest = RfidReadRequestRules.BlocksNewRequest(_request?.Status);
         var scanBusy = AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled);
+        var offlineReady = _offlineAssign is not null && _localAssign.Current is null;
+        var localRead = _localAssign.Current is not null;
         _bibs.Enabled = loggedIn && !busy && !openRequest;
         _assignReaders.Enabled = loggedIn && !busy && !openRequest;
-        _read.Enabled = loggedIn && !busy && !scanBusy && !openRequest && SelectedBib() is not null && SelectedAssignReader() is not null;
-        _confirm.Enabled = loggedIn && !busy && CanConfirmCurrent();
+        _pickOfflineBib.Enabled = !busy && !localRead;
+        _read.Enabled = !busy && !scanBusy && !openRequest && (
+            (loggedIn && SelectedBib() is not null && SelectedAssignReader() is not null) || offlineReady);
+        _confirm.Enabled = !busy && ((loggedIn && CanConfirmCurrent()) || localRead && CanConfirmLocal());
         if (scanBusy && !openRequest)
         {
             _readStatus.Text = "Yêu cầu: Đầu đọc đang bận";
@@ -1421,15 +2132,22 @@ public sealed partial class OrganizerMainForm
             _gatewayRunning,
             _sessionReaderId,
             CheckpointTimingEnabled,
-            _request?.Status);
+            _request?.Status,
+            CheckpointTimingEnabled ? _powerNote : null);
         _assignGateway.Text = gatewayText;
         _gatewayState.Text = gatewayText;
-        _cancelRead.Enabled = loggedIn && !busy && RfidReadRequestRules.CanCancel(_request?.Status);
+        _cancelRead.Enabled = !busy && ((loggedIn && RfidReadRequestRules.CanCancel(_request?.Status)) || localRead);
         _retry.Enabled = loggedIn && !busy && RfidReadRequestRules.CanRetry(_request?.Status, LocalRead());
         _startGateway.Enabled = !busy && !_gatewayRunning;
         _stopGateway.Enabled = _gatewayRunning;
         _startScan.Enabled = loggedIn && !busy;
         _reloadTimeline.Enabled = loggedIn && !busy;
+        _downloadBibs.Enabled = loggedIn
+            && !busy
+            && SelectedId(_events) != Guid.Empty
+            && SelectedId(_distances) != Guid.Empty;
+        _openSavedBibs.Enabled = !busy;
+        _cancelDownload.Enabled = _downloadCts is not null;
         _host.ReadOnly = _gatewayRunning;
         _port.ReadOnly = _gatewayRunning;
     }
@@ -1543,10 +2261,28 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
+        _watch.End();
         _request = null;
         _pollTimer.Stop();
         RenderRequest();
         UpdateButtons();
+    }
+
+    private void OnPowerReport(int generation, CheckpointPowerReport report)
+    {
+        Post(() =>
+        {
+            if (generation != Volatile.Read(ref _linkGeneration))
+            {
+                return;
+            }
+
+            _powerNote = report.Display;
+            AppendLog(report.Verified
+                ? "Công suất checkpoint đã đọc lại đúng 23 dBm."
+                : "Công suất checkpoint: " + (report.Display ?? "không đọc được."));
+            UpdateButtons();
+        });
     }
 
     private bool CanConfirmCurrent() =>
@@ -1558,6 +2294,13 @@ public sealed partial class OrganizerMainForm
             _request.ReaderId,
             SelectedBib()?.Id ?? Guid.Empty,
             SelectedAssignReader());
+
+    private bool CanConfirmLocal() =>
+        _offlineAssign is not null
+        && _localAssign.Current is not null
+        && _request is not null
+        && _request.RequestId == _localAssign.Current.RequestId
+        && RfidReadRequestRules.CanConfirm(_request.Status, _request.TagIds);
 
     private bool ConfigFileReady()
     {

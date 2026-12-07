@@ -30,22 +30,21 @@ public static class RfidReadRequestRules
         status is "Expired" or "Cancelled" or "NoTag" or "Ambiguous";
 
     /// <summary>
-    /// Đầu đọc đã đóng cửa sổ 3 giây mà RaceDay không nhận kết quả nào (Unconfirmed, timeout, lỗi TCP)
-    /// thì yêu cầu vẫn là Reading trên RaceDay. Cho thử lại ngay, không bắt chờ hết hạn.
+    /// Thao tác đang tự đọc thì không bắt bấm Thử lại. Thử lại chỉ cho yêu cầu đã kết thúc.
     /// </summary>
     public static bool CanRetry(string? status, AssignmentReadReport? local) =>
-        CanRetry(status)
-        || (status is "Reading" && local is { ClosedWithoutResult: true });
+        local?.State is not (AssignmentReadState.Reading or AssignmentReadState.Connecting)
+        && CanRetry(status);
 
     public static bool BlocksNewRequest(string? status) => CanCancel(status);
 
     public static string Describe(string? status) => status switch
     {
         "Pending" => "Đang chờ Gateway nhận yêu cầu.",
-        "Reading" => "Gateway đang đọc thẻ.",
+        "Reading" => "Đang chờ thẻ…",
         "Observed" => "Đã đọc một EPC và đang giữ kết quả. Có thể lấy thẻ ra rồi bấm Xác nhận gán.",
-        "Ambiguous" => "Thấy nhiều EPC. Chỉ để một thẻ trong vùng đọc rồi bấm Thử lại, hoặc hủy.",
-        "NoTag" => "Không thấy thẻ. Đưa một thẻ vào vùng đọc rồi bấm Thử lại.",
+        "Ambiguous" => "Có nhiều thẻ. Hãy giữ lại một thẻ trước anten.",
+        "NoTag" => "Đang chờ thẻ…",
         "Confirmed" => "Đã xác nhận gán. Có thể bật quét checkpoint.",
         "Cancelled" => "Đã hủy yêu cầu.",
         "Expired" => "Yêu cầu đọc đã hết hạn. Hãy thử lại.",
@@ -65,33 +64,33 @@ public static class RfidReadRequestRules
 
         return local.State switch
         {
-            AssignmentReadState.Connecting =>
-                "Chưa kết nối được đầu đọc. Gateway đang thử nối lại. Kiểm tra IP, cổng và nguồn đầu đọc.",
+            AssignmentReadState.Connecting => local.LastRound == AssignmentRoundKind.LinkError
+                ? "Lỗi kết nối TCP tới đầu đọc. Đang nối lại. Có thể bấm Hủy."
+                : "Chưa kết nối được đầu đọc. Gateway đang thử nối lại. Có thể bấm Hủy.",
             AssignmentReadState.Reading => local.LastRound switch
             {
-                AssignmentRoundKind.Empty =>
-                    "Gateway đang đọc thẻ. Lượt vừa rồi không thấy thẻ, đang thử lại trong cửa sổ 3 giây.",
+                AssignmentRoundKind.Empty => "Đang chờ thẻ…",
+                AssignmentRoundKind.Multiple => "Có nhiều thẻ. Hãy giữ lại một thẻ trước anten.",
                 AssignmentRoundKind.UnconfirmedWithEpc =>
-                    "Đầu đọc đã trả EPC nhưng lượt đọc chưa hoàn chỉnh (Unconfirmed). Đang thử lại.",
-                AssignmentRoundKind.Unconfirmed => "Lượt đọc chưa hoàn chỉnh (Unconfirmed). Đang thử lại.",
-                AssignmentRoundKind.Timeout => "Đầu đọc chưa phản hồi (timeout). Đang thử lại.",
-                AssignmentRoundKind.LinkError => "Lỗi kết nối TCP tới đầu đọc. Đang thử nối lại.",
-                _ => Describe(status)
+                    "Có frame EPC nhưng lượt chưa có frame kết thúc. Chưa giữ EPC, vẫn đang đọc.",
+                AssignmentRoundKind.Unconfirmed =>
+                    "Lượt chưa có frame kết thúc và chưa có EPC. Vẫn đang chờ thẻ.",
+                AssignmentRoundKind.Timeout => "Đầu đọc chưa phản hồi (timeout). Vẫn đang chờ thẻ. Có thể bấm Hủy.",
+                AssignmentRoundKind.LinkError => "Lỗi kết nối TCP tới đầu đọc. Đang nối lại. Có thể bấm Hủy.",
+                AssignmentRoundKind.Corrupt => "Frame đầu đọc hỏng. Vẫn đang chờ thẻ. Có thể bấm Hủy.",
+                _ => "Đang chờ thẻ…"
             },
             AssignmentReadState.Held => local.Posted
                 ? "Đã đọc xong và đang giữ kết quả. Chờ RaceDay ghi nhận."
                 : "Đã đọc được EPC và đang giữ kết quả. Chưa gửi được lên RaceDay, Gateway đang gửi lại. Không cần đặt lại thẻ.",
-            AssignmentReadState.NoTag => local.Posted
-                ? Describe("NoTag")
-                : "Không thấy thẻ trong 3 giây. Chưa gửi được kết quả lên RaceDay, Gateway đang gửi lại.",
+            AssignmentReadState.NoTag => Describe("NoTag"),
             AssignmentReadState.Incomplete => local.EpcCount > 0
-                ? "Đầu đọc đã trả EPC nhưng không có lượt đọc hoàn chỉnh trong 3 giây (Unconfirmed). " +
-                  "EPC chưa được ghi nhận. Bấm Thử lại."
-                : "Không có lượt đọc hoàn chỉnh trong 3 giây (Unconfirmed). Bấm Thử lại.",
+                ? "Có frame EPC nhưng lượt chưa có frame kết thúc. Chưa giữ EPC."
+                : "Lượt chưa có frame kết thúc. Vẫn đang chờ thẻ.",
             AssignmentReadState.ReaderSilent =>
-                "Đầu đọc không phản hồi trong 3 giây (timeout). Kiểm tra đầu đọc rồi bấm Thử lại.",
+                "Đầu đọc chưa phản hồi (timeout). Vẫn đang chờ thẻ. Có thể bấm Hủy.",
             AssignmentReadState.LinkFailed =>
-                "Lỗi kết nối TCP tới đầu đọc. Kiểm tra mạng và đầu đọc rồi bấm Thử lại.",
+                "Lỗi kết nối TCP tới đầu đọc. Đang nối lại. Có thể bấm Hủy.",
             _ => Describe(status)
         };
     }
@@ -107,22 +106,23 @@ public static class RfidReadRequestRules
 
         var detail = local.State switch
         {
-            AssignmentReadState.Connecting => "chưa nối được đầu đọc",
+            AssignmentReadState.Connecting => "đang nối lại",
             AssignmentReadState.Held => local.Posted ? null : "đã giữ EPC, đang gửi lại",
-            AssignmentReadState.NoTag => local.Posted ? null : "không thấy thẻ, đang gửi lại",
             AssignmentReadState.Incomplete => local.EpcCount > 0
-                ? "Unconfirmed, đã nhận EPC"
-                : "Unconfirmed",
+                ? "có frame EPC, chưa kết thúc lượt"
+                : "chưa kết thúc lượt",
             AssignmentReadState.ReaderSilent => "đầu đọc timeout",
             AssignmentReadState.LinkFailed => "lỗi TCP",
             AssignmentReadState.Reading => local.LastRound switch
             {
-                AssignmentRoundKind.Empty => "lượt rỗng, đang thử lại",
-                AssignmentRoundKind.UnconfirmedWithEpc => "Unconfirmed có EPC, đang thử lại",
-                AssignmentRoundKind.Unconfirmed => "Unconfirmed, đang thử lại",
-                AssignmentRoundKind.Timeout => "timeout, đang thử lại",
+                AssignmentRoundKind.Empty => "Đang chờ thẻ…",
+                AssignmentRoundKind.Multiple => "nhiều thẻ",
+                AssignmentRoundKind.UnconfirmedWithEpc => "có frame EPC, chưa kết thúc lượt",
+                AssignmentRoundKind.Unconfirmed => "chưa kết thúc lượt",
+                AssignmentRoundKind.Timeout => "timeout, vẫn đang chờ",
                 AssignmentRoundKind.LinkError => "lỗi TCP, đang nối lại",
-                _ => null
+                AssignmentRoundKind.Corrupt => "frame hỏng",
+                _ => "Đang chờ thẻ…"
             },
             _ => null
         };

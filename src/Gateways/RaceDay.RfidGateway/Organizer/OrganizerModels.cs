@@ -74,6 +74,15 @@ public sealed class RegistrationItem
     public DateTime? CheckedInAtUtc { get; set; }
 }
 
+public sealed class ServerAssignmentItem
+{
+    public Guid AssignmentId { get; set; }
+    public Guid EventId { get; set; }
+    public Guid RegistrationId { get; set; }
+    public string? TagScheme { get; set; }
+    public string? TagId { get; set; }
+}
+
 public sealed class IssuedPairingCode
 {
     public string? ReaderId { get; set; }

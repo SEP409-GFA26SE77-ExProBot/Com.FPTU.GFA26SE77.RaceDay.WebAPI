@@ -68,6 +68,51 @@ public sealed class OrganizerApiClient : IDisposable
         string baseUrl, string accessToken, Guid eventId, CancellationToken cancellationToken) =>
         SendAsync<List<RfidReaderItem>>(baseUrl, HttpMethod.Get, RaceDayApiRoutes.Readers(eventId), accessToken, null, cancellationToken);
 
+    public async Task<ApiCall<ServerAssignmentItem?>> LookupAssignmentAsync(
+        string baseUrl,
+        string accessToken,
+        Guid eventId,
+        Guid registrationId,
+        CancellationToken cancellationToken)
+    {
+        if (!GatewayConfigRules.IsValidBaseUrl(baseUrl))
+        {
+            return ApiCall<ServerAssignmentItem?>.Fail(new OrganizerFailure(OrganizerFailureKind.Other, "API BaseUrl không hợp lệ."));
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get,
+                Root(baseUrl) + RaceDayApiRoutes.AssignmentsQuery(eventId, registrationId));
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Trim());
+            using var response = await _http.SendAsync(request, cancellationToken);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return ApiCall<ServerAssignmentItem?>.Ok(null);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var error = await ReadErrorAsync(response, cancellationToken);
+                return ApiCall<ServerAssignmentItem?>.Fail(OrganizerFailures.FromHttp((int)response.StatusCode, error));
+            }
+
+            var value = await response.Content.ReadFromJsonAsync<ServerAssignmentItem>(Json, cancellationToken);
+            return ApiCall<ServerAssignmentItem?>.Ok(value);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or NotSupportedException)
+        {
+            if (ex is JsonException)
+            {
+                return ApiCall<ServerAssignmentItem?>.Fail(new OrganizerFailure(OrganizerFailureKind.Other, "RaceDay trả dữ liệu không đọc được."));
+            }
+
+            return ApiCall<ServerAssignmentItem?>.Fail(OrganizerFailures.FromTransport(ex, cancellationToken));
+        }
+    }
+
     public Task<ApiCall<List<RegistrationItem>>> ListRegistrationsAsync(
         string baseUrl, string accessToken, Guid eventId, CancellationToken cancellationToken) =>
         SendAsync<List<RegistrationItem>>(baseUrl, HttpMethod.Get, RaceDayApiRoutes.Registrations(eventId), accessToken, null, cancellationToken);

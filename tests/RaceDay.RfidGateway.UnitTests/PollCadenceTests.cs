@@ -22,7 +22,6 @@ public class PollCadenceTests
     public void The_Cadence_Is_500_Ms_And_The_Other_Waits_Keep_Their_Own_Values()
     {
         Assert.Equal(TimeSpan.FromMilliseconds(500), Ypd202ReaderControlLoop.PollCadence);
-        Assert.Equal(TimeSpan.FromSeconds(3), Ypd202ReaderControlLoop.AssignmentWindow);
         Assert.Equal(TimeSpan.FromSeconds(2), Ypd202ReaderControlLoop.ReconnectDelay);
         Assert.Equal(TimeSpan.FromMilliseconds(2500), Ypd202InventoryExchange.DefaultBudget);
         Assert.Equal(TimeSpan.FromMilliseconds(600), Ypd202InventoryExchange.FrameGap);

@@ -62,7 +62,8 @@ public static class AssignmentSessionPolicy
         bool gatewayRunning,
         string? sessionReaderId,
         bool checkpointTimingEnabled,
-        string? openRequestStatus)
+        string? openRequestStatus,
+        string? checkpointPower = null)
     {
         if (!gatewayRunning)
         {
@@ -72,7 +73,8 @@ public static class AssignmentSessionPolicy
         var reader = string.IsNullOrWhiteSpace(sessionReaderId) ? "" : $" · {sessionReaderId.Trim()}";
         if (checkpointTimingEnabled)
         {
-            return $"Gateway: Đang quét checkpoint{reader}";
+            var power = string.IsNullOrWhiteSpace(checkpointPower) ? "" : $" · {checkpointPower.Trim()}";
+            return $"Gateway: Đang quét checkpoint{power}{reader}";
         }
 
         return RfidReadRequestRules.BlocksNewRequest(openRequestStatus)
