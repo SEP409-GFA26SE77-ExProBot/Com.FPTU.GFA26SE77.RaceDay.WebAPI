@@ -100,6 +100,12 @@ public sealed class IamAuditEventHandler(
             RegistrationRejectedIntegrationEvent e => AuditEntry.Create(
                 "RegistrationRejected", "system", "Registration", e.RegistrationId.ToString(),
                 JsonSerializer.Serialize(new { e.RaceEventId, e.UserId, e.Reason })),
+            LatePaymentRestoredIntegrationEvent e => AuditEntry.Create(
+                "LatePaymentRestored", "system", "Registration", e.RegistrationId.ToString(),
+                JsonSerializer.Serialize(new { e.PaymentId, e.RaceEventId, e.UserId })),
+            LatePaymentRefundRequiredIntegrationEvent e => AuditEntry.Create(
+                "LatePaymentRefundRequired", "system", "Refund", e.PaymentId.ToString(),
+                JsonSerializer.Serialize(new { e.RegistrationId, e.RaceEventId, e.UserId, e.Amount, e.Currency, e.Reason })),
 
             // ── Payment ──────────────────────────────────────────────
             PaymentCompletedIntegrationEvent e => AuditEntry.Create(

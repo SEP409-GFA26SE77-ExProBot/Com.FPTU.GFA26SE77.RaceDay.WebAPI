@@ -5,12 +5,29 @@ public interface IEventFinanceQuery
 {
     Task<EventFinanceInfo?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventFinanceInfo>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventFinanceInfo>> ListAllEventsAsync(CancellationToken cancellationToken = default);
     Task<RegistrationFinanceInfo?> GetRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default);
     /** Đăng ký còn hiệu lực sau thanh toán — dùng reconcile ledger. */
     Task<IReadOnlyList<Guid>> ListPaidEligibleRegistrationIdsAsync(
         Guid eventId,
         CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventRegistrationReconcileInfo>> ListEventRegistrationsForReconciliationAsync(
+        Guid eventId,
+        CancellationToken cancellationToken = default);
 }
+
+public sealed record EventRegistrationReconcileInfo(
+    Guid RegistrationId,
+    Guid EventId,
+    Guid DistanceId,
+    string DistanceName,
+    Guid UserId,
+    string FullName,
+    string Email,
+    string Status,
+    string? BibNumber,
+    decimal QuotedAmount,
+    DateTime CreatedAtUtc);
 
 public sealed record EventFinanceInfo(
     Guid EventId,

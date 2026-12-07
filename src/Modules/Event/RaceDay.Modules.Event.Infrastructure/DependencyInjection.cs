@@ -42,9 +42,10 @@ public static class DependencyInjection
         services.AddScoped<IPackageCapacityOptionRepository, PackageCapacityOptionRepository>();
         services.AddScoped<IEventStaffMemberRepository, EventStaffMemberRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
-        services.AddScoped<IEventDisputeRepository, EventDisputeRepository>();
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
+        services.AddScoped<IEventPrizeRepository, EventPrizeRepository>();
+        services.AddScoped<IEventPrizeAwardRepository, EventPrizeAwardRepository>();
         services.AddScoped<IRecentJoinedEventQuery, RaceDay.Modules.Event.Infrastructure.Events.RecentJoinedEventQuery>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<PackagePricingService>();

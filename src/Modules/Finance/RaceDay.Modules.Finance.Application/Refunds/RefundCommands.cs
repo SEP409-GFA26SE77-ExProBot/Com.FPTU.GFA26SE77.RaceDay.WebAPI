@@ -47,7 +47,7 @@ public sealed class ListMyRefundsQueryHandler(
         RefundRequest r,
         RegistrationFinanceInfo? reg = null)
     {
-        var (reasonText, evidence) = SplitSystemErrorReason(r.Reason);
+        var (reasonText, evidence, category) = SplitSystemErrorReason(r.Reason);
         return new ManagerSystemErrorRefundDto(
             r.Id,
             r.PaymentId,
@@ -68,16 +68,24 @@ public sealed class ListMyRefundsQueryHandler(
             reg?.Email,
             reg?.BibNumber,
             reasonText,
-            evidence);
+            evidence,
+            category);
     }
 
-    internal static (string ReasonText, IReadOnlyList<string> EvidenceUrls) SplitSystemErrorReason(string raw)
+    internal static (string ReasonText, IReadOnlyList<string> EvidenceUrls, string ClaimCategory) SplitSystemErrorReason(string raw)
     {
         var text = (raw ?? string.Empty).Trim();
-        const string prefix = CreateRefundCommandHandler.SystemErrorReasonPrefix;
-        if (text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        var category = "system_error";
+        const string sysPrefix = CreateRefundCommandHandler.SystemErrorReasonPrefix;
+        const string latePrefix = LatePaymentRefundHandler.LatePaymentReasonPrefix;
+        if (text.StartsWith(latePrefix, StringComparison.OrdinalIgnoreCase))
         {
-            text = text[prefix.Length..].TrimStart();
+            category = "late_payment";
+            text = text[latePrefix.Length..].TrimStart();
+        }
+        else if (text.StartsWith(sysPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            text = text[sysPrefix.Length..].TrimStart();
         }
 
         var evidence = new List<string>();
@@ -102,7 +110,7 @@ public sealed class ListMyRefundsQueryHandler(
             reasonText = text;
         }
 
-        return (reasonText, evidence);
+        return (reasonText, evidence, category);
     }
 }
 
@@ -471,5 +479,64 @@ public sealed class RejectSystemErrorRefundCommandHandler(
         await uow.SaveChangesAsync(cancellationToken);
         var reg = await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken);
         return ListMyRefundsQueryHandler.MapManager(refund, reg);
+    }
+}
+
+/// <summary>
+/// Thanh toán muộn sau khi giữ chỗ hết hạn và không còn slot → tự tạo RefundRequest 100%
+/// để Manager xem xét &amp; bấm duyệt hoàn tiền tại /refund-claims.
+/// </summary>
+public sealed class LatePaymentRefundHandler(
+    IRefundRequestRepository refunds,
+    IFinanceUnitOfWork uow,
+    ILogger<LatePaymentRefundHandler> logger) : INotificationHandler<IntegrationEventOccurred>
+{
+    public const string LatePaymentReasonPrefix = "[Thanh toán muộn]";
+
+    public async Task Handle(IntegrationEventOccurred notification, CancellationToken cancellationToken)
+    {
+        if (notification.Event is not RaceDay.Modules.Event.Contracts.Events.LatePaymentRefundRequiredIntegrationEvent late)
+        {
+            return;
+        }
+
+        if (late.Amount <= 0 || late.PaymentId == Guid.Empty || late.RegistrationId == Guid.Empty)
+        {
+            return;
+        }
+
+        if (await refunds.HasOpenForPaymentAsync(late.PaymentId, cancellationToken))
+        {
+            logger.LogInformation(
+                "Late payment {PaymentId}: open refund already exists — skip duplicate creation.",
+                late.PaymentId);
+            return;
+        }
+
+        var rawReason = string.IsNullOrWhiteSpace(late.Reason)
+            ? $"{LatePaymentReasonPrefix} Hết giữ chỗ và hết slot — hoàn 100% chờ Manager duyệt."
+            : late.Reason.Trim();
+        var reason = rawReason.StartsWith(LatePaymentReasonPrefix, StringComparison.OrdinalIgnoreCase)
+            ? rawReason
+            : $"{LatePaymentReasonPrefix} {rawReason}";
+
+        var refund = RefundRequest.Create(
+            late.PaymentId,
+            late.RegistrationId,
+            late.RaceEventId,
+            late.UserId,
+            late.Amount,
+            late.Amount,
+            100m,
+            reason,
+            autoFromOrganizerReject: false,
+            isSystemErrorClaim: true);
+
+        await refunds.AddAsync(refund, cancellationToken);
+        await uow.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation(
+            "Late payment {PaymentId} (reg {RegistrationId}) queued for Manager refund approval ({RefundId}).",
+            late.PaymentId, late.RegistrationId, refund.Id);
     }
 }

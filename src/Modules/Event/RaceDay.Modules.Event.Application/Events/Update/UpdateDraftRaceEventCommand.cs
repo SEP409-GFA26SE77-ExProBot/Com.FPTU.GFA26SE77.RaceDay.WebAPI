@@ -21,7 +21,6 @@ public sealed record UpdateDraftRaceEventCommand(
     OrganizerDto? Organizer,
     object? Rules,
     object? TicketPricing = null,
-    object? Rewards = null,
     bool SetRegistrationWindow = false,
     DateTime? RegistrationOpensAtUtc = null,
     DateTime? RegistrationClosesAtUtc = null,
@@ -96,8 +95,7 @@ public sealed class UpdateDraftRaceEventCommandHandler(
             || request.TotalRunners.HasValue
             || request.Organizer is not null
             || request.Rules is not null
-            || request.TicketPricing is not null
-            || request.Rewards is not null;
+            || request.TicketPricing is not null;
 
         // Documents: ExecuteDelete + AddRange — Clear() navigation gây concurrency (giống cự ly).
         if (request.Documents is not null)
@@ -162,7 +160,6 @@ public sealed class UpdateDraftRaceEventCommandHandler(
                 organizer,
                 request.Rules is not null ? RaceEventDtoMapper.SerializeOptional(request.Rules) : null,
                 request.TicketPricing is not null ? RaceEventDtoMapper.SerializeOptional(request.TicketPricing) : null,
-                request.Rewards is not null ? RaceEventDtoMapper.SerializeOptional(request.Rewards) : null,
                 request.EndDate,
                 request.ClearEndDate);
         }

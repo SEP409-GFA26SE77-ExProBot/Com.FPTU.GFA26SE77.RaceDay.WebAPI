@@ -25,6 +25,19 @@ public interface IPhotoAssetRepository
         Guid eventId,
         int take,
         CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PhotoAsset>> ListFailedForProcessAsync(
+        Guid eventId,
+        int take,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PhotoAsset>> ListStuckProcessingByEventAsync(
+        Guid eventId,
+        TimeSpan olderThan,
+        int take,
+        CancellationToken cancellationToken = default);
+    Task<PhotoAnalyticsSnapshot> GetEventAnalyticsSnapshotAsync(
+        Guid eventId,
+        TimeSpan stuckThreshold,
+        CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PhotoAsset>> ListQueuedAsync(
         int take,
         CancellationToken cancellationToken = default);
@@ -54,6 +67,40 @@ public interface IPhotoAssetRepository
     /// <summary>Hard-delete tags then reload aggregate (avoids EF collection concurrency on OCR apply).</summary>
     Task<PhotoAsset?> ReloadForOcrApplyAsync(Guid photoId, CancellationToken cancellationToken = default);
 }
+
+public sealed record PhotoAnalyticsSnapshot(
+    int TotalPhotos,
+    int Pending,
+    int Queued,
+    int Processing,
+    int StuckProcessing,
+    int Failed,
+    int Matched,
+    int ManualCorrected,
+    int NeedsReview,
+    int RunnerReported,
+    int Discarded,
+    int ReadyToPublish,
+    int Published,
+    int OpenDisputes,
+    int ApprovedDisputes,
+    int RejectedDisputes,
+    int OpenWrongTagDisputes,
+    int OpenRemovalDisputes,
+    long TotalStorageBytes,
+    double AvgSizeBytes,
+    double AvgProcessingSeconds,
+    double P50ProcessingSeconds,
+    double P95ProcessingSeconds,
+    double AvgOcrConfidence,
+    int OcrTagCount,
+    int ManualTagCount,
+    int LastHourProcessed,
+    int Last24HoursProcessed,
+    IReadOnlyList<(string Bucket, string Label, int Count)> ConfidenceHistogram,
+    IReadOnlyList<(string HourLabel, int Matched, int Review, int Discarded, int Failed)> HourlyThroughput,
+    IReadOnlyList<(string Zone, int Total, int Matched, int Published, int Review, int Failed, int Discarded)> ZoneBreakdown,
+    IReadOnlyList<(string Code, int Count)> TopDiscardReasons);
 
 public interface IPhotoDisputeRepository
 {

@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Shared.Domain.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -29,8 +30,6 @@ public sealed class RaceEvent : AggregateRoot
     public string MerchandiseJson { get; private set; } = "{}";
     /// <summary>EventDoc rules JSON.</summary>
     public string RulesJson { get; private set; } = "{}";
-    /// <summary>EventDoc rewards JSON.</summary>
-    public string RewardsJson { get; private set; } = "{}";
     public string? Description { get; private set; }
     public string? RejectionReason { get; private set; }
     public Guid? PackagePurchaseId { get; private set; }
@@ -82,7 +81,6 @@ public sealed class RaceEvent : AggregateRoot
         string? ticketPricingJson = null,
         string? merchandiseJson = null,
         string? rulesJson = null,
-        string? rewardsJson = null,
         string? bannerImage = null)
     {
         if (organizerUserId == Guid.Empty)
@@ -124,7 +122,6 @@ public sealed class RaceEvent : AggregateRoot
             TicketPricingJson = string.IsNullOrWhiteSpace(ticketPricingJson) ? "{}" : ticketPricingJson,
             MerchandiseJson = string.IsNullOrWhiteSpace(merchandiseJson) ? "{}" : merchandiseJson,
             RulesJson = string.IsNullOrWhiteSpace(rulesJson) ? "{}" : rulesJson,
-            RewardsJson = string.IsNullOrWhiteSpace(rewardsJson) ? "{}" : rewardsJson,
             Description = description?.Trim(),
             CreatedAtUtc = now,
             UpdatedAtUtc = now
@@ -489,9 +486,49 @@ public sealed class RaceEvent : AggregateRoot
         Touch();
     }
 
+    /// <summary>
+    /// Dời giờ xuất phát của một cự ly (ngày + giờ Việt Nam, không offset). Dùng cho mô phỏng nên không qua EnsureEditable.
+    /// </summary>
+    public void RescheduleDistanceStart(Guid distanceId, DateOnly eventDate, TimeOnly startAt)
+    {
+        var distance = GetDistance(distanceId);
+        EventDate = eventDate;
+        if (EndDate.HasValue && EndDate.Value < eventDate)
+        {
+            EndDate = null;
+        }
+
+        distance.RescheduleStart(startAt);
+        Touch();
+    }
+
     public EventDistance GetDistance(Guid distanceId)
         => _distances.FirstOrDefault(d => d.Id == distanceId)
            ?? throw new DomainException("Cự ly không thuộc giải này.");
+
+    /// <summary>
+    /// Kiểm tra trước khi thay toàn bộ giải thưởng: chỉ sửa khi nháp / bị từ chối, cự ly thuộc giải này,
+    /// mỗi (cự ly, giới tính, hạng) một dòng.
+    /// </summary>
+    public void AssertCanReplacePrizes(IReadOnlyList<EventPrize> prizes)
+    {
+        EnsureEditable();
+        var seen = new HashSet<(Guid, PrizeGender, int)>();
+        foreach (var prize in prizes)
+        {
+            if (prize.EventId != Id)
+            {
+                throw new DomainException("Giải thưởng không thuộc giải này.");
+            }
+
+            var distance = GetDistance(prize.DistanceId);
+            if (!seen.Add((prize.DistanceId, prize.Gender, prize.Rank)))
+            {
+                var gender = prize.Gender == PrizeGender.Male ? "Nam" : "Nữ";
+                throw new DomainException($"Cự ly «{distance.Name}» – {gender} có hai dòng Top {prize.Rank}.");
+            }
+        }
+    }
 
     public void EnsureAcceptsRegistration()
     {
@@ -551,7 +588,6 @@ public sealed class RaceEvent : AggregateRoot
         OrganizerInfo? organizer,
         string? rulesJson,
         string? ticketPricingJson = null,
-        string? rewardsJson = null,
         DateOnly? endDate = null,
         bool clearEndDate = false)
     {
@@ -608,8 +644,6 @@ public sealed class RaceEvent : AggregateRoot
         if (rulesJson is not null) RulesJson = string.IsNullOrWhiteSpace(rulesJson) ? "{}" : rulesJson;
         if (ticketPricingJson is not null)
             TicketPricingJson = string.IsNullOrWhiteSpace(ticketPricingJson) ? "{}" : ticketPricingJson;
-        if (rewardsJson is not null)
-            RewardsJson = string.IsNullOrWhiteSpace(rewardsJson) ? "{}" : rewardsJson;
 
         Touch();
     }

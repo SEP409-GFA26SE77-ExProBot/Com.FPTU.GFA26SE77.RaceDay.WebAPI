@@ -10,6 +10,9 @@ public interface IUserRepository : IRepository<User>
     Task<User?> GetByUsernameAsync(string username, CancellationToken cancellationToken = default);
     Task<User?> GetByIdWithProfileAsync(Guid id, CancellationToken cancellationToken = default);
     Task<(IReadOnlyList<User> Items, int Total)> ListAsync(int page, int pageSize, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<Guid, (string Username, bool IsLocked)>> ListAccessSummariesAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken cancellationToken = default);
 }
 
 public interface IRoleRepository
