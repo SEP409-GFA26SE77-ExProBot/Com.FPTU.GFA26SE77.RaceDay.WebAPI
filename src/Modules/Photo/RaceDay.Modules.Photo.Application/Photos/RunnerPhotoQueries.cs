@@ -1,10 +1,10 @@
 using MediatR;
 using RaceDay.Modules.Photo.Application.Abstractions;
-using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Photo.Application.Photos;
 
+/// <summary>Công khai: chỉ trả ảnh đã publish (IsSearchable).</summary>
 public sealed record SearchPhotosQuery(
     Guid EventId,
     string Bib,
@@ -12,14 +12,12 @@ public sealed record SearchPhotosQuery(
     int PageSize = 50) : IRequest<PagedPhotosDto>;
 
 public sealed class SearchPhotosQueryHandler(
-    IPhotoAssetRepository photos,
-    ICurrentUserAccessor currentUser) : IRequestHandler<SearchPhotosQuery, PagedPhotosDto>
+    IPhotoAssetRepository photos) : IRequestHandler<SearchPhotosQuery, PagedPhotosDto>
 {
     public async Task<PagedPhotosDto> Handle(
         SearchPhotosQuery request,
         CancellationToken cancellationToken)
     {
-        _ = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var bib = request.Bib.Trim().ToUpperInvariant();
         if (bib.Length == 0)
         {
@@ -46,14 +44,12 @@ public sealed class SearchPhotosQueryHandler(
 public sealed record GetPhotoDetailQuery(Guid PhotoId) : IRequest<PhotoDetailDto>;
 
 public sealed class GetPhotoDetailQueryHandler(
-    IPhotoAssetRepository photos,
-    ICurrentUserAccessor currentUser) : IRequestHandler<GetPhotoDetailQuery, PhotoDetailDto>
+    IPhotoAssetRepository photos) : IRequestHandler<GetPhotoDetailQuery, PhotoDetailDto>
 {
     public async Task<PhotoDetailDto> Handle(
         GetPhotoDetailQuery request,
         CancellationToken cancellationToken)
     {
-        _ = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var photo = await photos.GetByIdWithTagsAsync(request.PhotoId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy ảnh.");
 
@@ -75,14 +71,12 @@ public sealed record PhotoDownloadDto(
 
 public sealed class DownloadPhotoQueryHandler(
     IPhotoAssetRepository photos,
-    IPhotoContentFetcher contentFetcher,
-    ICurrentUserAccessor currentUser) : IRequestHandler<DownloadPhotoQuery, PhotoDownloadDto>
+    IPhotoContentFetcher contentFetcher) : IRequestHandler<DownloadPhotoQuery, PhotoDownloadDto>
 {
     public async Task<PhotoDownloadDto> Handle(
         DownloadPhotoQuery request,
         CancellationToken cancellationToken)
     {
-        _ = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var photo = await photos.GetByIdWithTagsAsync(request.PhotoId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy ảnh.");
 

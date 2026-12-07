@@ -1,5 +1,6 @@
 using FluentValidation;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Photo.Application.Abstractions;
 using RaceDay.Modules.Photo.Application.Photos;
@@ -87,7 +88,9 @@ public sealed class CreatePhotoDisputeCommandHandler(
     IPhotoAssetRepository photos,
     IPhotoDisputeRepository disputes,
     IPhotoUnitOfWork unitOfWork,
-    ICurrentUserAccessor currentUser) : IRequestHandler<CreatePhotoDisputeCommand, PhotoDisputeDto>
+    ICurrentUserAccessor currentUser,
+    IPhotoComplaintForwarder? organizerForwarder = null,
+    ILogger<CreatePhotoDisputeCommandHandler>? logger = null) : IRequestHandler<CreatePhotoDisputeCommand, PhotoDisputeDto>
 {
     public async Task<PhotoDisputeDto> Handle(
         CreatePhotoDisputeCommand request,
@@ -103,6 +106,31 @@ public sealed class CreatePhotoDisputeCommandHandler(
         var dispute = PhotoDispute.Open(photo.Id, photo.EventId, userId, request.Reason, DisputeDtoMapper.ParseKind(request.Kind));
         await disputes.AddAsync(dispute, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        // Gửi bản sao cho BTC (khiếu nại danh mục "photo"). Khiếu nại ảnh đã lưu cho photographer,
+        // nên lỗi ở bước này chỉ ghi log, không làm hỏng yêu cầu của VĐV.
+        if (organizerForwarder is not null)
+        {
+            try
+            {
+                await organizerForwarder.ForwardAsync(new PhotoComplaintForward(
+                    photo.EventId,
+                    userId,
+                    photo.Id,
+                    dispute.Id,
+                    DisputeDtoMapper.ToApi(dispute.Kind),
+                    dispute.Reason,
+                    photo.Url,
+                    photo.Tags.Select(t => t.BibNormalized).Where(b => !string.IsNullOrWhiteSpace(b)).ToList()),
+                    cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex, "Không gửi được bản sao khiếu nại ảnh {DisputeId} cho BTC giải {EventId}.",
+                    dispute.Id, photo.EventId);
+            }
+        }
+
         return DisputeDtoMapper.ToDto(dispute);
     }
 }

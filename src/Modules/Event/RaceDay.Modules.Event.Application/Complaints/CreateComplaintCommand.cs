@@ -28,7 +28,7 @@ public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateCo
 
         // Thiếu danh mục (client cũ) thì coi là "other"; có gửi thì phải là danh mục khiếu nại gửi BTC.
         RuleFor(x => x.Category)
-            .Must(x => x is null || ComplaintCategories.TryParse(x, out _))
+            .Must(x => x is null || (ComplaintCategories.TryParse(x, out var c) && c != Domain.Complaints.ComplaintCategory.Photo))
             .WithMessage("Danh mục khiếu nại không hợp lệ.");
 
         // Validate cho Title mới thêm
