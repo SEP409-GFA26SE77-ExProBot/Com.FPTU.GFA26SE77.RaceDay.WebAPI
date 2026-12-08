@@ -135,7 +135,7 @@ public sealed class PlatformFinanceSettingsRepository(FinanceDbContext db) : IPl
                     partialRefundPercent: 85m,
                     s.AllowRefundAfterEventStart,
                     notes:
-                        "Phí 5%. Giải ngân: tạm ứng 30% từ T-4 tuần; 70% còn lại sau giải. " +
+                        "Phí 10%. Giải ngân: tạm ứng 30% từ T-4 tuần; 70% còn lại sau giải. " +
                         "Hoàn VĐV: 100% nếu ≥90 ngày trước giải; 85% nếu ≥60 ngày; 0% khi <60 ngày hoặc đã xuất phát.");
                 db.PlatformSettings.Update(s);
                 await db.SaveChangesAsync(cancellationToken);
@@ -153,6 +153,26 @@ public sealed class PlatformFinanceSettingsRepository(FinanceDbContext db) : IPl
                     s.PartialRefundPercent,
                     s.AllowRefundAfterEventStart,
                     s.Notes);
+                db.PlatformSettings.Update(s);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            // One-shot align phí nền tảng mặc định cũ (5%) → 10%.
+            if (s.PlatformFeePercent == 5m)
+            {
+                var updatedNotes = string.IsNullOrWhiteSpace(s.Notes)
+                    ? "Phí 10%. Giải ngân: tạm ứng 30% từ T-4 tuần; 70% còn lại sau giải. " +
+                      "Hoàn VĐV: 100% nếu ≥90 ngày trước giải; 85% nếu ≥60 ngày; 0% khi <60 ngày hoặc đã xuất phát."
+                    : s.Notes.Replace("Phí 5%", "Phí 10%", StringComparison.OrdinalIgnoreCase);
+                s.Update(
+                    platformFeePercent: 10m,
+                    s.PreEventWithdrawPercent,
+                    s.PostEventWithdrawPercent,
+                    s.MinPayoutAmount,
+                    s.FullRefundPercent,
+                    s.PartialRefundPercent,
+                    s.AllowRefundAfterEventStart,
+                    updatedNotes);
                 db.PlatformSettings.Update(s);
                 await db.SaveChangesAsync(cancellationToken);
             }
