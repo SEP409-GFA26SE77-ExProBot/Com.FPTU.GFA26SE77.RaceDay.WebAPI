@@ -223,13 +223,20 @@ public sealed class ReconciliationAndLateRefundTests
         var refunds = new InMemoryRefundRepo();
         refunds.Items.Add(refund);
         var uow = new StubFinanceUow();
-        var bank = new BankAccountDto("VCB", "001234", "A");
-        var stranger = new SaveRefundBankAccountCommandHandler(refunds, uow, new StubUser(Guid.NewGuid(), false, false));
+        var verification = BankVerificationTests.CreateService();
+        var verified = await verification.VerifyAsync(refund.UserId, new("970422", "001234"), default);
+        var bank = new BankAccountDto("forged", "001234", "forged", Bin: "970422", VerificationToken: verified.VerificationToken);
+        var stranger = new SaveRefundBankAccountCommandHandler(refunds, uow, new StubUser(Guid.NewGuid(), false, false), verification);
         await Assert.ThrowsAsync<DomainException>(() => stranger.Handle(new(refund.Id, bank), default));
         var owner = new StubUser(refund.UserId, false, false);
-        var save = new SaveRefundBankAccountCommandHandler(refunds, uow, owner);
+        var save = new SaveRefundBankAccountCommandHandler(refunds, uow, owner, verification);
+        await Assert.ThrowsAsync<DomainException>(() => save.Handle(new(refund.Id, bank with { VerificationToken = null }), default));
+        await Assert.ThrowsAsync<DomainException>(() => save.Handle(new(refund.Id, bank with { AccountNumber = "991234" }), default));
+        Assert.False(refund.HasBankAccount);
         var result = await save.Handle(new(refund.Id, bank), default);
         Assert.Equal("001234", result.BankAccount!.AccountNumber);
+        Assert.Equal("NGUYEN VAN A", result.BankAccount.AccountHolderName);
+        Assert.Equal("970422", result.BankAccount.Bin);
         var events = new FakeEventFinanceQuery([], []);
         var list = await new ListSystemErrorRefundsQueryHandler(refunds, events, new StubUser(Guid.NewGuid(), false, true))
             .Handle(new(true), default);
@@ -255,14 +262,22 @@ public sealed class ReconciliationAndLateRefundTests
                 DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow, true, false)
         ]);
         var refunds = new InMemoryRefundRepo();
+        var verification = BankVerificationTests.CreateService();
+        var verified = await verification.VerifyAsync(userId, new("970422", "001234"), default);
         var handler = new CreateRefundCommandHandler(refunds, payments, new FakeEventFinanceQuery([ev], [], reg),
-            new StubFinanceUow(), new StubUser(userId, false, false));
+            new StubFinanceUow(), new StubUser(userId, false, false), verification);
         var body = new CreateRefundRequestDto(paymentId, "Thanh toán bị lỗi hệ thống", SystemErrorClaim: true);
         await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(body), default));
         Assert.Empty(refunds.Items);
-        var result = await handler.Handle(new(body with { BankAccount = new("VCB", "001234", "A") }), default);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(body with {
+            BankAccount = new("MB", "001234", "A", Bin: "970422") }), default));
+        Assert.Empty(refunds.Items);
+        var result = await handler.Handle(new(body with { BankAccount = new("forged", "001234", "forged",
+            Bin: "970422", VerificationToken: verified.VerificationToken) }), default);
         Assert.Equal("requested", result.Status);
         Assert.Equal("001234", result.BankAccount!.AccountNumber);
+        Assert.Equal("NGUYEN VAN A", result.BankAccount.AccountHolderName);
+        Assert.Equal("970422", result.BankAccount.Bin);
         Assert.Equal(0, payments.ManualRefundCalls);
         await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(body), default));
     }

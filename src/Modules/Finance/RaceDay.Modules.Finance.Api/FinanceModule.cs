@@ -95,6 +95,12 @@ public static class FinanceModule
 
         var runner = api.MapGroup("/runner").RequireAuthorization(AuthPolicies.PublicUser);
 
+        runner.MapGet("/banks", async (IBankVerification verification, CancellationToken ct) =>
+            Results.Ok(await verification.BanksAsync(ct)));
+        runner.MapPost("/bank-account/verify", async (VerifyBankRequest body, IBankVerification verification,
+            RaceDay.Shared.Application.Abstractions.ICurrentUserAccessor user, CancellationToken ct) =>
+            Results.Ok(await verification.VerifyAsync(user.UserId ?? throw new RaceDay.Shared.Domain.Exceptions.DomainException("Cần đăng nhập."), body, ct)));
+
         runner.MapGet("/refunds", async (IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ListMyRefundsQuery(), ct)));
 
