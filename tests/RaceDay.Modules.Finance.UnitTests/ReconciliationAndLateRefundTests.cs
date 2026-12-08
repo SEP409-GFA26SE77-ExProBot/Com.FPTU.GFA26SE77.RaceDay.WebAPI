@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using MediatR;
+using RaceDay.Modules.Finance.Application.Wallet;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Contracts.Finance;
 using RaceDay.Modules.Finance.Application.Abstractions;
@@ -149,6 +151,149 @@ public sealed class ReconciliationAndLateRefundTests
         Assert.Contains("\"'+Formula\"", csv);
     }
 
+    [Fact]
+    public async Task ManualRefund_ApprovalDoesNotRecordPayment_ConfirmationDoes_AndRetriesAreIdempotent()
+    {
+        var refund = RefundRequest.Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            500_000m, 500_000m, 100, "Lỗi hệ thống khi thanh toán", isSystemErrorClaim: true);
+        refund.SetBankAccount("VCB", "001234", "NGUYEN VAN A");
+        var refunds = new InMemoryRefundRepo();
+        refunds.Items.Add(refund);
+        var ledger = EventLedger.Create(refund.EventId, Guid.NewGuid(), "Race", "VND");
+        ledger.CreditTicketSale(1_000_000);
+        var ledgers = new InMemoryLedgerRepo([ledger]);
+        var payments = new FakePaymentFinancePort([
+            new PaymentReconcileInfo(refund.PaymentId, refund.RegistrationId, refund.UserId, 123, 500_000,
+                "VND", "Paid", "PayOS", "tx", DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow, true, false)
+        ]);
+        var capacity = new FakeCapacityPort(false);
+        var registration = new RegistrationFinanceInfo(refund.RegistrationId, refund.EventId, Guid.NewGuid(), refund.UserId,
+            "confirmed", "Race", ledger.OrganizerUserId, "RegistrationOpen", DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10)),
+            null, "A", "a@example.com", "001");
+        var events = new FakeEventFinanceQuery([], [], registration);
+        var uow = new StubFinanceUow();
+        var manager = new StubUser(Guid.NewGuid(), false, true);
+        var approve = new ApproveSystemErrorRefundCommandHandler(refunds, ledgers, payments, capacity, events, uow, manager);
+        var result = await approve.Handle(new(refund.Id), default);
+        await approve.Handle(new(refund.Id), default);
+        Assert.Equal("approved", result.Status);
+        Assert.Equal(500_000, ledger.RefundPending);
+        Assert.Equal(0, ledger.RefundedTotal);
+        Assert.Equal(0, payments.ManualRefundCalls);
+        Assert.Contains(refund.RegistrationId, capacity.Cancelled);
+        var pending = await new ListSystemErrorRefundsQueryHandler(refunds, events, manager).Handle(new(true), default);
+        Assert.Single(pending);
+
+        var publisher = new FakePublisher();
+        var confirm = new ConfirmRefundTransferCommandHandler(refunds, ledgers, payments, capacity, events, uow, publisher, manager);
+        await confirm.Handle(new(refund.Id, "https://example.com/receipt.pdf"), default);
+        await confirm.Handle(new(refund.Id, "https://example.com/receipt.pdf"), default);
+        Assert.Equal(RefundRequestStatus.Refunded, refund.Status);
+        Assert.Equal(0, ledger.RefundPending);
+        Assert.Equal(500_000, ledger.RefundedTotal);
+        Assert.Equal(1, payments.ManualRefundCalls);
+        Assert.Single(publisher.Events);
+        await Assert.ThrowsAsync<DomainException>(() => confirm.Handle(new(refund.Id, "https://example.com/other.pdf"), default));
+    }
+
+    [Fact]
+    public async Task AutoRefund_RequiresOwnerBankDetails_AndRunnerCannotApprove()
+    {
+        var refund = RefundRequest.Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            500_000, 425_000, 85, "BTC từ chối hồ sơ", autoFromOrganizerReject: true);
+        var refunds = new InMemoryRefundRepo();
+        refunds.Items.Add(refund);
+        var uow = new StubFinanceUow();
+        var bank = new BankAccountDto("VCB", "001234", "A");
+        var stranger = new SaveRefundBankAccountCommandHandler(refunds, uow, new StubUser(Guid.NewGuid(), false, false));
+        await Assert.ThrowsAsync<DomainException>(() => stranger.Handle(new(refund.Id, bank), default));
+        var owner = new StubUser(refund.UserId, false, false);
+        var save = new SaveRefundBankAccountCommandHandler(refunds, uow, owner);
+        var result = await save.Handle(new(refund.Id, bank), default);
+        Assert.Equal("001234", result.BankAccount!.AccountNumber);
+        var events = new FakeEventFinanceQuery([], []);
+        var list = await new ListSystemErrorRefundsQueryHandler(refunds, events, new StubUser(Guid.NewGuid(), false, true))
+            .Handle(new(true), default);
+        Assert.Equal("organizer_rejected", Assert.Single(list).ClaimCategory);
+        var approve = new ApproveSystemErrorRefundCommandHandler(refunds, new InMemoryLedgerRepo(),
+            new FakePaymentFinancePort([]), new FakeCapacityPort(false), events, uow, owner);
+        await Assert.ThrowsAsync<DomainException>(() => approve.Handle(new(refund.Id), default));
+    }
+
+    [Fact]
+    public async Task CreateRefund_RequiresBank_AndDoesNotCancelOrPay()
+    {
+        var userId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var regId = Guid.NewGuid();
+        var paymentId = Guid.NewGuid();
+        var ev = new EventFinanceInfo(eventId, "Race", Guid.NewGuid(), "RegistrationOpen",
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10)), null, null, null, null, null, null);
+        var reg = new RegistrationFinanceInfo(regId, eventId, Guid.NewGuid(), userId, "confirmed", "Race",
+            ev.OrganizerUserId, "RegistrationOpen", ev.EventDate, null, "A", "a@example.com", "001");
+        var payments = new FakePaymentFinancePort([
+            new PaymentReconcileInfo(paymentId, regId, userId, 123, 500_000, "VND", "Paid", "PayOS", "tx",
+                DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow, true, false)
+        ]);
+        var refunds = new InMemoryRefundRepo();
+        var handler = new CreateRefundCommandHandler(refunds, payments, new FakeEventFinanceQuery([ev], [], reg),
+            new StubFinanceUow(), new StubUser(userId, false, false));
+        var body = new CreateRefundRequestDto(paymentId, "Thanh toán bị lỗi hệ thống", SystemErrorClaim: true);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(body), default));
+        Assert.Empty(refunds.Items);
+        var result = await handler.Handle(new(body with { BankAccount = new("VCB", "001234", "A") }), default);
+        Assert.Equal("requested", result.Status);
+        Assert.Equal("001234", result.BankAccount!.AccountNumber);
+        Assert.Equal(0, payments.ManualRefundCalls);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(body), default));
+    }
+
+    [Theory]
+    [InlineData(100, 500_000)]
+    [InlineData(75, 425_000)]
+    [InlineData(10, 0)]
+    public async Task OrganizerReject_QueuesManualRefundAtExistingPolicy_AndCancelsWithoutPaying(int daysUntil, decimal expectedRefund)
+    {
+        var userId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var regId = Guid.NewGuid();
+        var paymentId = Guid.NewGuid();
+        var ev = new EventFinanceInfo(eventId, "Race", Guid.NewGuid(), "RegistrationOpen",
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(daysUntil)), null, null, null, null, null, null);
+        var payments = new FakePaymentFinancePort([
+            new PaymentReconcileInfo(paymentId, regId, userId, 123, 500_000, "VND", "Paid", "PayOS", "tx",
+                DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow, true, false)
+        ]);
+        var refunds = new InMemoryRefundRepo();
+        var capacity = new FakeCapacityPort(false);
+        var handler = new RegistrationRejectedRefundHandler(refunds, new InMemorySettingsRepo(), payments,
+            new FakeEventFinanceQuery([ev], []), capacity, new StubFinanceUow(), NullLogger<RegistrationRejectedRefundHandler>.Instance);
+        var notification = new IntegrationEventOccurred(new RegistrationRejectedIntegrationEvent(regId, eventId, userId, "Thiếu hồ sơ"));
+        await handler.Handle(notification, default);
+        await handler.Handle(notification, default);
+        Assert.Equal(0, payments.ManualRefundCalls);
+        Assert.Contains(regId, capacity.Cancelled);
+        if (expectedRefund == 0) Assert.Empty(refunds.Items);
+        else
+        {
+            var refund = Assert.Single(refunds.Items);
+            Assert.Equal(expectedRefund, refund.RefundAmount);
+            Assert.True(refund.AutoFromOrganizerReject);
+            Assert.False(refund.HasBankAccount);
+            Assert.Equal(RefundRequestStatus.Requested, refund.Status);
+        }
+    }
+
+    private sealed class FakePublisher : IPublisher
+    {
+        public List<object> Events { get; } = [];
+        public Task Publish(object notification, CancellationToken cancellationToken = default)
+        { Events.Add(notification); return Task.CompletedTask; }
+        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+            where TNotification : INotification
+        { Events.Add(notification); return Task.CompletedTask; }
+    }
+
     private sealed class StubFinanceUow : IFinanceUnitOfWork
     {
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(1);
@@ -176,7 +321,7 @@ public sealed class ReconciliationAndLateRefundTests
         public Task<IReadOnlyList<RefundRequest>> ListAllAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<RefundRequest>>(Items.ToList());
         public Task<IReadOnlyList<RefundRequest>> ListSystemErrorClaimsAsync(bool pendingOnly, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<RefundRequest>>(Items.Where(x => x.IsSystemErrorClaim && (!pendingOnly || x.Status == RefundRequestStatus.Requested)).ToList());
+            => Task.FromResult<IReadOnlyList<RefundRequest>>(Items.Where(x => !pendingOnly || x.Status is RefundRequestStatus.Requested or RefundRequestStatus.Approved).ToList());
         public Task AddAsync(RefundRequest request, CancellationToken cancellationToken = default) { Items.Add(request); return Task.CompletedTask; }
         public void Update(RefundRequest request) { }
     }
@@ -216,7 +361,9 @@ public sealed class ReconciliationAndLateRefundTests
 
     private sealed class FakeCapacityPort(bool restoreResult) : IRegistrationCapacityPort
     {
-        public Task ReleaseSlotAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public HashSet<Guid> Cancelled { get; } = [];
+        public Task CancelForRefundAsync(Guid registrationId, CancellationToken cancellationToken = default)
+        { Cancelled.Add(registrationId); return Task.CompletedTask; }
         public Task MarkRegistrationCancelledAfterRefundAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<bool> TryRestoreLateRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.FromResult(restoreResult);
     }
@@ -247,9 +394,12 @@ public sealed class ReconciliationAndLateRefundTests
             var o = orders.FirstOrDefault(x => x.PaymentId == paymentId);
             return Task.FromResult(o is null ? null : new PaymentFinanceInfo(o.PaymentId, o.RegistrationId, o.UserId, o.Amount, o.Currency, o.Status, o.PaidAtUtc));
         }
-        public Task<PaymentFinanceInfo?> GetPaidByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.FromResult<PaymentFinanceInfo?>(null);
+        public Task<PaymentFinanceInfo?> GetPaidByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default)
+            => GetByIdAsync(orders.FirstOrDefault(x => x.RegistrationId == registrationId && x.Status == "Paid")?.PaymentId ?? Guid.Empty, cancellationToken);
         public Task<PaymentFinanceInfo?> GetSettledByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.FromResult<PaymentFinanceInfo?>(null);
-        public Task MarkRefundedAsync(Guid paymentId, decimal refundAmount, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public int ManualRefundCalls { get; private set; }
+        public Task RecordManualRefundAsync(Guid paymentId, Guid refundId, decimal refundAmount, string receiptUrl, CancellationToken cancellationToken = default)
+        { ManualRefundCalls++; return Task.CompletedTask; }
         public Task<IReadOnlyList<PaymentReconcileInfo>> ListByRegistrationsAsync(IReadOnlyList<Guid> registrationIds, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<PaymentReconcileInfo>>(orders.Where(o => registrationIds.Contains(o.RegistrationId)).ToList());
         public Task<PaymentGatewaySyncSummary> SyncPendingOrExpiredWithGatewayAsync(IReadOnlyList<Guid>? registrationIds, DateTime lookbackFromUtc, int maxOrdersToCheck, CancellationToken cancellationToken = default)

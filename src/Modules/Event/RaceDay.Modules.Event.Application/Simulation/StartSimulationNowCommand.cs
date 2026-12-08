@@ -12,10 +12,16 @@ namespace RaceDay.Modules.Event.Application.Simulation;
 public sealed record SimulationStartNowDto(Guid EventId, Guid DistanceId, string EventDate, string StartAt);
 
 /// <summary>
-/// Organizer đặt ngày giải = hôm nay và giờ xuất phát của cự ly = bây giờ theo giờ Việt Nam,
-/// để mốc xuất phát chính thức của mô phỏng (EventDate + StartAt) trùng lúc bấm.
+/// Organizer đặt ngày giải = hôm nay và giờ xuất phát của cự ly = bây giờ + LeadMinutes theo giờ Việt Nam:
+/// LeadMinutes = 0 để mốc xuất phát chính thức của mô phỏng (EventDate + StartAt) trùng lúc bấm,
+/// LeadMinutes = <see cref="OpenCheckInLeadMinutes"/> để check-in nhân sự (mở 1 giờ trước xuất phát) mở ngay lúc bấm.
 /// </summary>
-public sealed record SimulationStartNowCommand(Guid EventId, Guid DistanceId) : IRequest<SimulationStartNowDto>;
+public sealed record SimulationStartNowCommand(Guid EventId, Guid DistanceId, int LeadMinutes = 0)
+    : IRequest<SimulationStartNowDto>
+{
+    /// <summary>Check-in nhân sự mở 1 giờ trước giờ xuất phát (PositioningAccess.RaceDayOpensAt).</summary>
+    public const int OpenCheckInLeadMinutes = 60;
+}
 
 public sealed class SimulationStartNowCommandValidator : AbstractValidator<SimulationStartNowCommand>
 {
@@ -23,6 +29,7 @@ public sealed class SimulationStartNowCommandValidator : AbstractValidator<Simul
     {
         RuleFor(x => x.EventId).NotEmpty();
         RuleFor(x => x.DistanceId).NotEmpty();
+        RuleFor(x => x.LeadMinutes).InclusiveBetween(0, 24 * 60);
     }
 }
 
@@ -49,9 +56,9 @@ public sealed class SimulationStartNowCommandHandler(
         }
 
         var utcNow = clock.GetUtcNow().UtcDateTime;
-        var localNow = TimeZoneInfo.ConvertTimeFromUtc(utcNow, RaceLocalTime.Zone);
-        var date = DateOnly.FromDateTime(localNow);
-        var time = new TimeOnly(localNow.Hour, localNow.Minute);
+        var localStart = TimeZoneInfo.ConvertTimeFromUtc(utcNow, RaceLocalTime.Zone).AddMinutes(request.LeadMinutes);
+        var date = DateOnly.FromDateTime(localStart);
+        var time = new TimeOnly(localStart.Hour, localStart.Minute);
 
         race.RescheduleDistanceStart(request.DistanceId, date, time);
         events.Update(race);

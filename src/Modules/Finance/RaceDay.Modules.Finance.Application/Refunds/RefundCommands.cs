@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Contracts.Finance;
 using RaceDay.Modules.Finance.Application.Abstractions;
 using RaceDay.Modules.Finance.Application.Wallet;
-using RaceDay.Modules.Finance.Contracts.Events;
 using RaceDay.Modules.Finance.Domain.Refunds;
 using RaceDay.Modules.Finance.Domain.Settings;
 using RaceDay.Modules.Payment.Contracts.Payments;
@@ -41,7 +40,11 @@ public sealed class ListMyRefundsQueryHandler(
         r.IsSystemErrorClaim,
         r.PaidAmount,
         r.RefundPercent,
-        r.UserId);
+        r.UserId,
+        Bank(r), r.ReceiptUrl, r.ApprovedAtUtc, r.TransferredAtUtc);
+
+    internal static BankAccountDto? Bank(RefundRequest r) => r.HasBankAccount
+        ? new BankAccountDto(r.BankName!, r.AccountNumber!, r.AccountHolderName!) : null;
 
     internal static ManagerSystemErrorRefundDto MapManager(
         RefundRequest r,
@@ -69,7 +72,8 @@ public sealed class ListMyRefundsQueryHandler(
             reg?.BibNumber,
             reasonText,
             evidence,
-            category);
+            r.AutoFromOrganizerReject ? "organizer_rejected" : category,
+            Bank(r), r.ReceiptUrl, r.ApprovedAtUtc, r.TransferredAtUtc);
     }
 
     internal static (string ReasonText, IReadOnlyList<string> EvidenceUrls, string ClaimCategory) SplitSystemErrorReason(string raw)
@@ -172,6 +176,7 @@ public sealed class CreateRefundCommandValidator : AbstractValidator<CreateRefun
     public CreateRefundCommandValidator()
     {
         RuleFor(x => x.Body.PaymentId).NotEmpty();
+        RuleFor(x => x.Body.BankAccount).NotNull().WithMessage("Cần tài khoản nhận hoàn tiền.");
         RuleFor(x => x.Body.Reason).NotEmpty().MaximumLength(1000);
         RuleFor(x => x.Body.Reason)
             .MinimumLength(20)
@@ -242,50 +247,14 @@ public sealed class CreateRefundCommandHandler(
             autoFromOrganizerReject: false,
             isSystemErrorClaim: true);
 
+        var bank = request.Body.BankAccount ?? throw new DomainException("Cần tài khoản nhận hoàn tiền.");
+        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName);
         await refunds.AddAsync(refund, cancellationToken);
         // Chờ Manager/Admin xác minh — chưa trừ ledger / PayOS / slot.
         await uow.SaveChangesAsync(cancellationToken);
         return ListMyRefundsQueryHandler.Map(refund);
     }
 
-    internal static async Task CompleteRefundAsync(
-        RefundRequest refund,
-        IEventLedgerRepository ledgers,
-        IPaymentFinancePort payments,
-        IRegistrationCapacityPort capacity,
-        IFinanceUnitOfWork uow,
-        IPublisher publisher,
-        CancellationToken cancellationToken)
-    {
-        refund.MarkProcessing();
-
-        // PayOS mock/payout trước — fail → không persist refund/ledger (tránh kẹt Processing).
-        await payments.MarkRefundedAsync(refund.PaymentId, refund.RefundAmount, cancellationToken);
-
-        var ledger = await ledgers.GetByEventIdAsync(refund.EventId, cancellationToken);
-        if (ledger is not null)
-        {
-            ledger.DebitRefund(refund.RefundAmount);
-            ledgers.Update(ledger);
-        }
-
-        await capacity.ReleaseSlotAsync(refund.RegistrationId, cancellationToken);
-        await capacity.MarkRegistrationCancelledAfterRefundAsync(refund.RegistrationId, cancellationToken);
-
-        refund.MarkRefunded();
-        await uow.SaveChangesAsync(cancellationToken);
-
-        await publisher.Publish(
-            new IntegrationEventOccurred(
-                new RefundCompletedIntegrationEvent(
-                    refund.Id,
-                    refund.PaymentId,
-                    refund.RegistrationId,
-                    refund.EventId,
-                    refund.UserId,
-                    refund.RefundAmount)),
-            cancellationToken);
-    }
 }
 
 /// <summary>
@@ -294,13 +263,11 @@ public sealed class CreateRefundCommandHandler(
 /// </summary>
 public sealed class RegistrationRejectedRefundHandler(
     IRefundRequestRepository refunds,
-    IEventLedgerRepository ledgers,
     IPlatformFinanceSettingsRepository settingsRepo,
     IPaymentFinancePort payments,
     IEventFinanceQuery events,
     IRegistrationCapacityPort capacity,
     IFinanceUnitOfWork uow,
-    IPublisher publisher,
     ILogger<RegistrationRejectedRefundHandler> logger) : INotificationHandler<IntegrationEventOccurred>
 {
     public async Task Handle(IntegrationEventOccurred notification, CancellationToken cancellationToken)
@@ -325,6 +292,7 @@ public sealed class RegistrationRejectedRefundHandler(
 
             if (await refunds.HasOpenForPaymentAsync(payment.PaymentId, cancellationToken))
             {
+                await capacity.CancelForRefundAsync(rejected.RegistrationId, cancellationToken);
                 logger.LogWarning(
                     "Reject {RegistrationId}: open refund already exists for payment {PaymentId} — skip auto-refund.",
                     rejected.RegistrationId,
@@ -340,8 +308,7 @@ public sealed class RegistrationRejectedRefundHandler(
 
             if (amount <= 0)
             {
-                await capacity.ReleaseSlotAsync(rejected.RegistrationId, cancellationToken);
-                await capacity.MarkRegistrationCancelledAfterRefundAsync(rejected.RegistrationId, cancellationToken);
+                await capacity.CancelForRefundAsync(rejected.RegistrationId, cancellationToken);
                 logger.LogInformation(
                     "Reject {RegistrationId}: policy refund 0% (days={Days}) — released slot, cancelled, no payout.",
                     rejected.RegistrationId,
@@ -365,11 +332,11 @@ public sealed class RegistrationRejectedRefundHandler(
                 autoFromOrganizerReject: true);
 
             await refunds.AddAsync(refund, cancellationToken);
-            await CreateRefundCommandHandler.CompleteRefundAsync(
-                refund, ledgers, payments, capacity, uow, publisher, cancellationToken);
+            await uow.SaveChangesAsync(cancellationToken);
+            await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
 
             logger.LogInformation(
-                "Reject {RegistrationId}: auto-refund {Amount} ({Percent}%) payment {PaymentId}.",
+                "Reject {RegistrationId}: queued manual refund {Amount} ({Percent}%) payment {PaymentId}.",
                 rejected.RegistrationId,
                 amount,
                 percent,
@@ -430,7 +397,6 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
     IRegistrationCapacityPort capacity,
     IEventFinanceQuery events,
     IFinanceUnitOfWork uow,
-    IPublisher publisher,
     ICurrentUserAccessor currentUser)
     : IRequestHandler<ApproveSystemErrorRefundCommand, ManagerSystemErrorRefundDto>
 {
@@ -441,10 +407,29 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
         ListSystemErrorRefundsQueryHandler.EnsureManagerOrAdmin(currentUser);
         var refund = await refunds.GetByIdAsync(request.RefundId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy khiếu nại hoàn tiền.");
-        refund.EnsureSystemErrorClaimPending();
+        if (refund.Status == RefundRequestStatus.Approved)
+        {
+            // Retry also repairs cancellation if the Event module failed after approval was saved.
+            await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
+            return ListMyRefundsQueryHandler.MapManager(refund,
+                await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken));
+        }
+        var payment = await payments.GetByIdAsync(refund.PaymentId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giao dịch.");
+        if (!string.Equals(payment.Status, "Paid", StringComparison.OrdinalIgnoreCase))
+            throw new DomainException("Chỉ duyệt hoàn giao dịch đã thanh toán.");
+        var registration = await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy đăng ký.");
+        if (registration.Status.ToLowerInvariant() is not ("pending_approval" or "confirmed" or "rejected" or "cancelled"))
+            throw new DomainException("Đăng ký hiện không thể hủy để hoàn tiền.");
+        refund.Approve(currentUser.UserId ?? throw new DomainException("Cần đăng nhập."));
+        var ledger = await ledgers.GetByEventIdAsync(refund.EventId, cancellationToken)
+            ?? throw new DomainException("Chưa có sổ cái của giải. Cần đối soát trước khi duyệt hoàn.");
+        ledger.ReserveRefund(refund.RefundAmount);
+        ledgers.Update(ledger);
         refunds.Update(refund);
-        await CreateRefundCommandHandler.CompleteRefundAsync(
-            refund, ledgers, payments, capacity, uow, publisher, cancellationToken);
+        await uow.SaveChangesAsync(cancellationToken);
+        await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
         var reg = await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken);
         return ListMyRefundsQueryHandler.MapManager(refund, reg);
     }
@@ -473,7 +458,7 @@ public sealed class RejectSystemErrorRefundCommandHandler(
         ListSystemErrorRefundsQueryHandler.EnsureManagerOrAdmin(currentUser);
         var refund = await refunds.GetByIdAsync(request.RefundId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy khiếu nại hoàn tiền.");
-        refund.EnsureSystemErrorClaimPending();
+        refund.EnsurePending();
         refund.Reject(request.Reason);
         refunds.Update(refund);
         await uow.SaveChangesAsync(cancellationToken);

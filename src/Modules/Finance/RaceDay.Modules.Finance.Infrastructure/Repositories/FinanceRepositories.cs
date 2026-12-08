@@ -87,10 +87,10 @@ public sealed class RefundRequestRepository(FinanceDbContext db) : IRefundReques
         bool pendingOnly,
         CancellationToken cancellationToken = default)
     {
-        var q = db.RefundRequests.AsQueryable().Where(x => x.IsSystemErrorClaim);
+        var q = db.RefundRequests.AsQueryable();
         if (pendingOnly)
         {
-            q = q.Where(x => x.Status == RefundRequestStatus.Requested);
+            q = q.Where(x => x.Status == RefundRequestStatus.Requested || x.Status == RefundRequestStatus.Approved);
         }
 
         return await q.OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
