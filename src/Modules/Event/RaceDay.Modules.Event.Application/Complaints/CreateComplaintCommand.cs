@@ -16,7 +16,9 @@ public sealed record CreateComplaintCommand(
     Guid DistanceId,
     string Title,
     string Content,
-    IReadOnlyList<string>? EvidenceLinks) : IRequest<EventComplaintDto>;
+    IReadOnlyList<string>? EvidenceLinks,
+    string? Category = null,
+    IReadOnlyDictionary<string, string>? Details = null) : IRequest<EventComplaintDto>;
 
 public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateComplaintCommand>
 {
@@ -29,6 +31,10 @@ public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateCo
         RuleFor(x => x.Title).NotEmpty().MaximumLength(200);
 
         RuleFor(x => x.Content).NotEmpty().MaximumLength(2000);
+
+        RuleFor(x => x.Category)
+            .Must(ComplaintCategories.IsValidOrEmpty)
+            .WithMessage("Loại khiếu nại không hợp lệ.");
 
         // Validate giới hạn tối đa 5 link bằng chứng
         RuleFor(x => x.EvidenceLinks)
@@ -56,19 +62,21 @@ public sealed class CreateComplaintCommandHandler(
 
         var distance = race.GetDistance(request.DistanceId);
 
-        // Khởi tạo entity kèm Title và EvidenceLinks
+        // Khởi tạo entity kèm Title, Category, Details và EvidenceLinks
         var complaint = EventComplaint.Create(
             race.Id,
             distance.Id,
             userId,
             request.Title,
             request.Content,
-            request.EvidenceLinks);
+            request.EvidenceLinks,
+            request.Category,
+            request.Details);
 
         await complaints.AddAsync(complaint, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Trả về DTO đã được cập nhật thêm trường Title, EvidenceLinks và ProcessingStatus
+        // Trả về DTO đã được cập nhật thêm trường Title, EvidenceLinks, Category, Details và ProcessingStatus
         return new EventComplaintDto(
             complaint.Id,
             race.Id,
@@ -85,7 +93,9 @@ public sealed class CreateComplaintCommandHandler(
             complaint.CreatedAtUtc,
             complaint.RepliedAtUtc,
             ComplaintSources.ToApi(complaint.Source),
-            complaint.BibNumber);
+            complaint.BibNumber,
+            complaint.Category,
+            complaint.GetDetails());
     }
 }
 
@@ -150,6 +160,6 @@ public sealed class CreateStaffTimingReportCommandHandler(
             complaint.Id, race.Id, race.Name, distance.Id, distance.Name, userId, complaint.Title, complaint.Content,
             complaint.GetEvidenceLinks(), complaint.Status.ToString().ToLowerInvariant(), "unprocessed",
             complaint.ResponseContent, complaint.CreatedAtUtc, complaint.RepliedAtUtc,
-            ComplaintSources.RaceStaff, complaint.BibNumber);
+            ComplaintSources.RaceStaff, complaint.BibNumber, complaint.Category, complaint.GetDetails());
     }
 }

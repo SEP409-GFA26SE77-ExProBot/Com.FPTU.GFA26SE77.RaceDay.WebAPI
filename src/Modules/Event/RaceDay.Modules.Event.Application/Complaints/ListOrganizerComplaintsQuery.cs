@@ -18,7 +18,9 @@ public sealed record ListOrganizerComplaintsQuery(
     DateTime? FromDate,
     DateTime? ToDate,
     int Page,
-    int PageSize) : IRequest<OrganizerComplaintsPagedDto>;
+    int PageSize,
+    string? Category = null,
+    string? Source = null) : IRequest<OrganizerComplaintsPagedDto>;
 
 public sealed class ListOrganizerComplaintsQueryValidator : AbstractValidator<ListOrganizerComplaintsQuery>
 {
@@ -28,6 +30,10 @@ public sealed class ListOrganizerComplaintsQueryValidator : AbstractValidator<Li
         RuleFor(x => x.PageSize).InclusiveBetween(1, 100);
         RuleFor(x => x.Status).Must(ComplaintFilterValidation.IsValidStatus)
             .WithMessage("Trạng thái phải là Pending, Accepted hoặc Rejected.");
+        RuleFor(x => x.Category).Must(Domain.Complaints.ComplaintCategories.IsValidOrEmpty)
+            .WithMessage("Loại khiếu nại không hợp lệ.");
+        RuleFor(x => x.Source).Must(ComplaintFilterValidation.IsValidSource)
+            .WithMessage("Nguồn gửi phải là runner hoặc race-staff.");
         RuleFor(x => x).Must(x => !x.FromDate.HasValue || !x.ToDate.HasValue || x.FromDate <= x.ToDate)
             .WithMessage("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
     }
@@ -72,11 +78,13 @@ public sealed class ListOrganizerComplaintsQueryHandler(
             request.ToDate,
             request.Page,
             request.PageSize,
-            cancellationToken);
+            cancellationToken,
+            request.Category,
+            request.Source);
 
         var resultItems = new List<EventComplaintDto>();
 
-        // 4. Map dữ liệu sang DTO (Bổ sung Title, EvidenceLinks, ProcessingStatus)
+        // 4. Map dữ liệu sang DTO (Bổ sung Title, EvidenceLinks, Category, Details, ProcessingStatus)
         foreach (var c in dbItems)
         {
             var race = await events.GetByIdWithDetailsAsync(c.EventId, cancellationToken);
@@ -106,7 +114,9 @@ public sealed class ListOrganizerComplaintsQueryHandler(
                 c.CreatedAtUtc,
                 c.RepliedAtUtc,
                 ComplaintSources.ToApi(c.Source),
-                c.BibNumber));
+                c.BibNumber,
+                c.Category,
+                c.GetDetails()));
         }
 
         return new OrganizerComplaintsPagedDto(resultItems, request.Page, request.PageSize, total, pending);

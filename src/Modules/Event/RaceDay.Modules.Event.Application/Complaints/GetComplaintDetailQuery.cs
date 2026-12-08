@@ -35,6 +35,7 @@ public sealed class GetComplaintDetailQueryHandler(
             complaint.UserId, complaint.Title, complaint.Content, complaint.GetEvidenceLinks(),
             complaint.Status.ToString(), complaint.Status == ComplaintStatus.Pending ? "Unprocessed" : "Processed",
             complaint.ResponseContent, complaint.CreatedAtUtc, complaint.RepliedAtUtc,
-            ComplaintSources.ToApi(complaint.Source), complaint.BibNumber);
+            ComplaintSources.ToApi(complaint.Source), complaint.BibNumber,
+            complaint.Category, complaint.GetDetails());
     }
 }

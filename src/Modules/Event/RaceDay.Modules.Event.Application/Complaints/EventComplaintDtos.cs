@@ -20,7 +20,9 @@ public sealed record EventComplaintDto(
     DateTime? RepliedAtUtc,
     /// <summary>"runner" (khiếu nại VĐV) hoặc "race-staff" (Race-staff báo lỗi thời gian).</summary>
     string Source = "runner",
-    string? BibNumber = null);
+    string? BibNumber = null,
+    string Category = "other",
+    IReadOnlyDictionary<string, string>? Details = null);
 
 public sealed record OrganizerComplaintsPagedDto(
     IReadOnlyList<EventComplaintDto> Items,

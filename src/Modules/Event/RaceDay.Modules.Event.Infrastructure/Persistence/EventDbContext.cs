@@ -7,6 +7,7 @@ using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Reports;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Modules.Event.Domain.Complaints;
+using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Domain.Supplies;
 
 namespace RaceDay.Modules.Event.Infrastructure.Persistence;
@@ -36,6 +37,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventSuspensionAppeal> SuspensionAppeals => Set<EventSuspensionAppeal>();
     public DbSet<EventReport> Reports => Set<EventReport>();
     public DbSet<RegistrationTimelineEntry> RegistrationTimeline => Set<RegistrationTimelineEntry>();
+    public DbSet<EventPrizeTier> PrizeTiers => Set<EventPrizeTier>();
+    public DbSet<EventPrizeAward> PrizeAwards => Set<EventPrizeAward>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
@@ -686,6 +689,11 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.ToTable("event_complaints");
             entity.HasKey(x => x.Id);
 
+            entity.Property(x => x.Category)
+                .IsRequired()
+                .HasMaxLength(40)
+                .HasDefaultValue(ComplaintCategories.Other);
+
             entity.Property(x => x.Title)
                 .IsRequired()
                 .HasMaxLength(200);
@@ -693,6 +701,9 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.Content)
                 .IsRequired()
                 .HasMaxLength(2000);
+
+            entity.Property(x => x.DetailsJson)
+                .HasColumnType("jsonb");
 
             entity.Property(x => x.EvidenceLinksJson)
                 .IsRequired()
@@ -746,6 +757,57 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.HasIndex(x => x.EventId);
 
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        // EventPrizeTier
+        modelBuilder.Entity<EventPrizeTier>(entity =>
+        {
+            entity.ToTable("event_prize_tiers");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Title).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.ItemReward).HasMaxLength(300);
+            entity.Property(x => x.Currency).HasMaxLength(10).IsRequired();
+            entity.Property(x => x.CashAmount).HasColumnType("numeric(18,2)");
+            entity.Property(x => x.GenderGroup).HasConversion<string>().HasMaxLength(20);
+
+            entity.HasIndex(x => new { x.EventId, x.SortOrder });
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        // EventPrizeAward
+        modelBuilder.Entity<EventPrizeAward>(entity =>
+        {
+            entity.ToTable("event_prize_awards");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.RunnerName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.RunnerEmail).HasMaxLength(256).IsRequired();
+            entity.Property(x => x.BibNumber).HasMaxLength(32);
+            entity.Property(x => x.DistanceName).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Gender).HasMaxLength(20);
+            entity.Property(x => x.PrizeTitle).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.CashAmount).HasColumnType("numeric(18,2)");
+            entity.Property(x => x.ItemReward).HasMaxLength(300);
+            entity.Property(x => x.Currency).HasMaxLength(10).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+
+            entity.Property(x => x.BankName).HasMaxLength(120);
+            entity.Property(x => x.BankAccountNumber).HasMaxLength(40);
+            entity.Property(x => x.BankAccountHolder).HasMaxLength(120);
+            entity.Property(x => x.BankNote).HasMaxLength(300);
+
+            entity.Property(x => x.PaymentMethod).HasMaxLength(30);
+            entity.Property(x => x.TransferReference).HasMaxLength(120);
+            entity.Property(x => x.ReceiptUrl).HasMaxLength(1000);
+            entity.Property(x => x.PaidNote).HasMaxLength(500);
+            entity.Property(x => x.RunnerConfirmNote).HasMaxLength(500);
+            entity.Property(x => x.CancelReason).HasMaxLength(500);
+
+            entity.HasIndex(x => new { x.EventId, x.Status });
+            entity.HasIndex(x => new { x.RunnerUserId, x.Status });
+            entity.HasIndex(x => x.RegistrationId);
             entity.Ignore(x => x.DomainEvents);
         });
     }

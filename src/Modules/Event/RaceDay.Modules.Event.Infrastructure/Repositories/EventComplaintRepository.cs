@@ -21,7 +21,16 @@ public sealed class EventComplaintRepository(EventDbContext db) : IEventComplain
         => db.Complaints.Update(complaint);
 
     public async Task<(IReadOnlyList<EventComplaint> Items, int TotalCount, int PendingCount)> SearchOrganizerComplaintsAsync(
-        IEnumerable<Guid> eventIds, bool isAdmin, string? status, DateTime? fromDate, DateTime? toDate, int page, int pageSize, CancellationToken ct)
+        IEnumerable<Guid> eventIds,
+        bool isAdmin,
+        string? status,
+        DateTime? fromDate,
+        DateTime? toDate,
+        int page,
+        int pageSize,
+        CancellationToken ct,
+        string? category = null,
+        string? source = null)
     {
         var query = db.Complaints.AsQueryable();
 
@@ -42,6 +51,21 @@ public sealed class EventComplaintRepository(EventDbContext db) : IEventComplain
         if (!string.IsNullOrEmpty(status) && Enum.TryParse<ComplaintStatus>(status, true, out var parsedStatus))
             query = query.Where(x => x.Status == parsedStatus);
 
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            var normalizedCategory = category.Trim().ToLowerInvariant();
+            query = query.Where(x => x.Category == normalizedCategory);
+        }
+
+        if (!string.IsNullOrWhiteSpace(source))
+        {
+            var src = source.Trim().ToLowerInvariant();
+            if (src is "race-staff" or "racestaff")
+                query = query.Where(x => x.Source == ComplaintSource.RaceStaff);
+            else if (src == "runner")
+                query = query.Where(x => x.Source == ComplaintSource.Runner);
+        }
+
         if (fromDate.HasValue) query = query.Where(x => x.CreatedAtUtc >= fromDate.Value);
         if (toDate.HasValue) query = query.Where(x => x.CreatedAtUtc <= toDate.Value);
 
@@ -55,7 +79,13 @@ public sealed class EventComplaintRepository(EventDbContext db) : IEventComplain
     }
 
     public async Task<(IReadOnlyList<EventComplaint> Items, int TotalCount)> SearchMyComplaintsAsync(
-        Guid userId, Guid? eventId, string? status, int page, int pageSize, CancellationToken ct)
+        Guid userId,
+        Guid? eventId,
+        string? status,
+        int page,
+        int pageSize,
+        CancellationToken ct,
+        string? category = null)
     {
         var query = db.Complaints.Where(x => x.UserId == userId);
 
@@ -63,6 +93,12 @@ public sealed class EventComplaintRepository(EventDbContext db) : IEventComplain
 
         if (!string.IsNullOrEmpty(status) && Enum.TryParse<ComplaintStatus>(status, true, out var parsedStatus))
             query = query.Where(x => x.Status == parsedStatus);
+
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            var normalizedCategory = category.Trim().ToLowerInvariant();
+            query = query.Where(x => x.Category == normalizedCategory);
+        }
 
         int totalCount = await query.CountAsync(ct);
         var items = await query.OrderByDescending(x => x.CreatedAtUtc)

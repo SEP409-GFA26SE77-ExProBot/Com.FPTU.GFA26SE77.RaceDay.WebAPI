@@ -15,12 +15,19 @@ public interface IPhotoAssetRepository
         int skip,
         int take,
         CancellationToken cancellationToken = default,
-        bool? isPublished = null);
+        bool? isPublished = null,
+        string? bibFilter = null,
+        string? zoneFilter = null);
     Task<int> CountByEventAndStatusesAsync(
         Guid eventId,
         IReadOnlyCollection<PhotoStatus> statuses,
         CancellationToken cancellationToken = default,
-        bool? isPublished = null);
+        bool? isPublished = null,
+        string? bibFilter = null,
+        string? zoneFilter = null);
+    Task<PhotoAsset?> ClaimNextQueuedAsync(
+        string ocrJobId,
+        CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PhotoAsset>> ListPendingForProcessAsync(
         Guid eventId,
         int take,
@@ -37,7 +44,9 @@ public interface IPhotoAssetRepository
     Task<PhotoAnalyticsSnapshot> GetEventAnalyticsSnapshotAsync(
         Guid eventId,
         TimeSpan stuckThreshold,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? window = null,
+        DateOnly? date = null);
     Task<IReadOnlyList<PhotoAsset>> ListQueuedAsync(
         int take,
         CancellationToken cancellationToken = default);
@@ -100,7 +109,11 @@ public sealed record PhotoAnalyticsSnapshot(
     IReadOnlyList<(string Bucket, string Label, int Count)> ConfidenceHistogram,
     IReadOnlyList<(string HourLabel, int Matched, int Review, int Discarded, int Failed)> HourlyThroughput,
     IReadOnlyList<(string Zone, int Total, int Matched, int Published, int Review, int Failed, int Discarded)> ZoneBreakdown,
-    IReadOnlyList<(string Code, int Count)> TopDiscardReasons);
+    IReadOnlyList<(string Code, int Count)> TopDiscardReasons,
+    string Window = "all",
+    string? SelectedDate = null,
+    IReadOnlyList<(string Date, string Label, int Matched, int Review, int Discarded, int Failed)>? DailyThroughput = null,
+    IReadOnlyList<(string Date, string Label, int Count)>? AvailableDates = null);
 
 public interface IPhotoDisputeRepository
 {
@@ -110,6 +123,13 @@ public interface IPhotoDisputeRepository
         CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PhotoDispute>> ListByReporterAsync(
         Guid reporterUserId,
+        CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<(PhotoDispute Dispute, string? PhotoUrl)> Items, int TotalCount, int OpenCount)> SearchByReporterPagedAsync(
+        Guid reporterUserId,
+        string? status,
+        string? kind,
+        int page,
+        int pageSize,
         CancellationToken cancellationToken = default);
     Task AddAsync(PhotoDispute dispute, CancellationToken cancellationToken = default);
     void Update(PhotoDispute dispute);

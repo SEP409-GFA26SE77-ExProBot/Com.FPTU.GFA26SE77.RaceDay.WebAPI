@@ -191,4 +191,31 @@ public class OcrResultAndSearchTests
         Assert.Equal("open", dto.Status);
         await disputes.Received(1).AddAsync(Arg.Any<PhotoDispute>(), Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task PublicShare_Returns_Data_Only_When_Published_And_Searchable()
+    {
+        var published = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/pub.jpg", null, "pub.jpg", "image/jpeg", 10);
+        published.ApplyOcrMatched([("50001", 0.99, null)]);
+        published.Publish();
+
+        var unpublished = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/unpub.jpg", null, "unpub.jpg", "image/jpeg", 10);
+        unpublished.ApplyOcrMatched([("50002", 0.99, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(published.Id, Arg.Any<CancellationToken>()).Returns(published);
+        photos.GetByIdWithTagsAsync(unpublished.Id, Arg.Any<CancellationToken>()).Returns(unpublished);
+
+        var handler = new GetPublicPhotoShareQueryHandler(photos);
+
+        var ok = await handler.Handle(new GetPublicPhotoShareQuery(published.Id), CancellationToken.None);
+        Assert.NotNull(ok);
+        Assert.Equal(published.Url, ok.Url);
+        Assert.Equal(["50001"], ok.Bibs);
+
+        var hidden = await handler.Handle(new GetPublicPhotoShareQuery(unpublished.Id), CancellationToken.None);
+        Assert.Null(hidden);
+    }
 }
