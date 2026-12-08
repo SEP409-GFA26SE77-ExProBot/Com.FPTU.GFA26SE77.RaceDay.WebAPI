@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -19,6 +20,63 @@ public class RunnerRaceDayProgressTests
 
     private static List<string> Steps(EventRegistration reg) =>
         reg.TakePendingTimeline().Select(x => x.Step).ToList();
+
+    [Fact]
+    public void Finish_read_uses_chip_elapsed_time_and_is_idempotent()
+    {
+        var reg = Confirmed();
+        reg.RecordChipStart(Gun.AddSeconds(25));
+        reg.TakePendingTimeline();
+
+        Assert.True(reg.RecordChipFinish(Gun.AddSeconds(3625.5)));
+        Assert.Equal(3601, reg.ResultSeconds);
+        Assert.Equal(Gun.AddSeconds(3625.5), reg.FinishedAtUtc);
+        Assert.Equal(RegistrationStatus.Finished, reg.Status);
+        Assert.Equal(RaceStatus.Finished, reg.RaceStatus);
+        Assert.Equal([RegistrationTimelineSteps.Finished], Steps(reg));
+
+        Assert.False(reg.RecordChipFinish(Gun.AddHours(2)));
+        Assert.Equal(3601, reg.ResultSeconds);
+        Assert.Empty(Steps(reg));
+    }
+
+    [Fact]
+    public void Finish_without_chip_start_does_not_use_gun_time()
+    {
+        var reg = Confirmed();
+        reg.CheckIn(Staff, Gun.AddHours(-2));
+        reg.ConfirmKitCollected(Staff, Gun.AddHours(-2));
+        reg.MarkGunStart(Gun);
+
+        Assert.False(reg.RecordChipFinish(Gun.AddHours(1)));
+        Assert.Null(reg.ResultSeconds);
+        Assert.Null(reg.FinishedAtUtc);
+    }
+
+    [Fact]
+    public void Finish_before_start_is_ignored()
+    {
+        var reg = Confirmed();
+        reg.RecordChipStart(Gun);
+        Assert.False(reg.RecordChipFinish(Gun.AddSeconds(-1)));
+        Assert.Null(reg.ResultSeconds);
+        Assert.Equal(RaceStatus.Running, reg.RaceStatus);
+    }
+
+    [Theory]
+    [InlineData(RaceStatus.DNS)]
+    [InlineData(RaceStatus.DNF)]
+    [InlineData(RaceStatus.DQ)]
+    public void Finish_read_does_not_overwrite_a_race_decision(RaceStatus status)
+    {
+        var reg = Confirmed();
+        if (status != RaceStatus.DNS) reg.RecordChipStart(Gun);
+        reg.ChangeRaceStatus(status, "Quyết định của trọng tài", Staff, Gun.AddMinutes(10), Gun);
+
+        Assert.False(reg.RecordChipFinish(Gun.AddHours(1)));
+        Assert.Equal(status, reg.RaceStatus);
+        Assert.Null(reg.ResultSeconds);
+    }
 
     [Fact]
     public void Kit_needs_check_in_first_and_is_recorded_once()

@@ -8,6 +8,8 @@ public sealed record GatewaySessionResult(int ExitCode, string? Message);
 /// <summary>
 /// Vòng YPD và client API dùng chung cho CLI và ứng dụng Organizer.
 /// Hủy token thì vòng đọc thoát và đóng TCP trong finally của control loop.
+/// Đầu đọc thật luôn chạy nhịp <see cref="Ypd202ReaderControlLoop.PollCadence"/>;
+/// Reader:PollIntervalMs trong file cấu hình không đổi được nhịp này.
 /// </summary>
 public static class GatewaySession
 {
@@ -19,7 +21,14 @@ public static class GatewaySession
         Func<CancellationToken, Task<IYpd202Session>>? connect = null,
         IRfidCommandClient? commands = null,
         ITimingReadSender? timing = null,
-        Action<bool>? readerConnected = null)
+        Action<bool>? readerConnected = null,
+        Func<bool>? allowCheckpointTiming = null,
+        Action<AssignmentReadReport>? assignmentReport = null,
+        IControlClock? clock = null,
+        Action<CheckpointPowerReport>? powerReport = null,
+        IOfflineTimingCapture? offlineTiming = null,
+        TimeSpan? pollBudget = null,
+        Func<LocalAssignmentOrder?>? localAssignment = null)
     {
         var ownsCommands = commands is null;
         var ownsTiming = timing is null;
@@ -28,17 +37,34 @@ public static class GatewaySession
             commands ??= new RfidCommandClient(options.BaseUrl, options.ReadRequestsPath, options.ServiceKey);
             timing ??= new TimingReadSender(options.BaseUrl, options.TimingReadsPath, options.ServiceKey);
             connect ??= token => Connect(options.Host, options.Port, token);
+            var cadence = Ypd202ReaderControlLoop.PollCadence;
+            var write = log ?? Console.WriteLine;
+            write($"Nhịp đọc: nghỉ {cadence.TotalMilliseconds:0} ms sau mỗi chu kỳ.");
+            if (options.PollInterval != cadence)
+            {
+                write(
+                    $"Reader:PollIntervalMs = {options.PollInterval.TotalMilliseconds:0} trong cấu hình " +
+                    "không áp dụng cho đầu đọc thật.");
+            }
+
             await Ypd202ReaderControlLoop.RunAsync(
                 connect,
                 commands,
                 timing,
                 options.ReaderId,
                 TimeSpan.FromSeconds(options.RepeatSuppressSeconds),
-                options.PollInterval,
+                cadence,
                 maxPolls,
                 cancellationToken,
                 log,
-                readerConnected);
+                readerConnected,
+                allowCheckpointTiming,
+                clock,
+                assignmentReport: assignmentReport,
+                powerReport: powerReport,
+                offlineTiming: offlineTiming,
+                pollBudget: pollBudget,
+                localAssignment: localAssignment);
             return new GatewaySessionResult(0, null);
         }
         catch (OperationCanceledException)

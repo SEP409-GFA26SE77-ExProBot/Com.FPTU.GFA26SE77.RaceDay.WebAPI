@@ -19,6 +19,9 @@ public static class RaceDayApiRoutes
     public static string Readers(Guid eventId) =>
         $"/api/v1/race-monitoring/rfid/readers?eventId={eventId:D}";
 
+    public static string AssignmentsQuery(Guid eventId, Guid registrationId) =>
+        $"{Assignments}?eventId={eventId:D}&registrationId={registrationId:D}";
+
     public static string Reissue(string readerId) =>
         $"/api/v1/race-monitoring/rfid/readers/{Uri.EscapeDataString(readerId)}/pairing-codes";
 

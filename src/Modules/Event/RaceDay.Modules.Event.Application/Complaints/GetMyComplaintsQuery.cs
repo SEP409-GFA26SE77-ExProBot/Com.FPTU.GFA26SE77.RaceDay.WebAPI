@@ -15,8 +15,7 @@ public sealed record GetMyComplaintsQuery(
     Guid? EventId,
     string? Status,
     int Page,
-    int PageSize,
-    string? Category = null) : IRequest<MyComplaintsPagedDto>;
+    int PageSize) : IRequest<MyComplaintsPagedDto>;
 
 public sealed class GetMyComplaintsQueryValidator : AbstractValidator<GetMyComplaintsQuery>
 {
@@ -26,8 +25,6 @@ public sealed class GetMyComplaintsQueryValidator : AbstractValidator<GetMyCompl
         RuleFor(x => x.PageSize).InclusiveBetween(1, 100);
         RuleFor(x => x.Status).Must(ComplaintFilterValidation.IsValidStatus)
             .WithMessage("Trạng thái phải là Pending, Accepted hoặc Rejected.");
-        RuleFor(x => x.Category).Must(Domain.Complaints.ComplaintCategories.IsValidOrEmpty)
-            .WithMessage("Loại khiếu nại không hợp lệ.");
     }
 }
 
@@ -37,10 +34,6 @@ internal static class ComplaintFilterValidation
         || string.Equals(status, "Pending", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "Accepted", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "Rejected", StringComparison.OrdinalIgnoreCase);
-
-    public static bool IsValidSource(string? source) => string.IsNullOrWhiteSpace(source)
-        || string.Equals(source, "runner", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(source, "race-staff", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class GetMyComplaintsQueryHandler(
@@ -60,12 +53,11 @@ public sealed class GetMyComplaintsQueryHandler(
             request.Status,
             request.Page,
             request.PageSize,
-            cancellationToken,
-            request.Category);
+            cancellationToken);
 
         var resultItems = new List<EventComplaintDto>();
 
-        // 3. Map dữ liệu sang DTO (Bổ sung Title, EvidenceLinks, Category, Details, ProcessingStatus)
+        // 3. Map dữ liệu sang DTO (Bổ sung Title, EvidenceLinks, ProcessingStatus)
         foreach (var c in dbItems)
         {
             var race = await events.GetByIdWithDetailsAsync(c.EventId, cancellationToken);
@@ -95,9 +87,7 @@ public sealed class GetMyComplaintsQueryHandler(
                 c.CreatedAtUtc,
                 c.RepliedAtUtc,
                 ComplaintSources.ToApi(c.Source),
-                c.BibNumber,
-                c.Category,
-                c.GetDetails()));
+                c.BibNumber, ComplaintCategories.ToApi(c.Category)));
         }
 
         return new MyComplaintsPagedDto(resultItems, request.Page, request.PageSize, total);

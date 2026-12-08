@@ -17,8 +17,7 @@ public sealed record CreateComplaintCommand(
     string Title,
     string Content,
     IReadOnlyList<string>? EvidenceLinks,
-    string? Category = null,
-    IReadOnlyDictionary<string, string>? Details = null) : IRequest<EventComplaintDto>;
+    string? Category = null) : IRequest<EventComplaintDto>;
 
 public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateComplaintCommand>
 {
@@ -27,14 +26,15 @@ public sealed class CreateComplaintCommandValidator : AbstractValidator<CreateCo
         RuleFor(x => x.EventId).NotEmpty();
         RuleFor(x => x.DistanceId).NotEmpty();
 
+        // Thiếu danh mục (client cũ) thì coi là "other"; có gửi thì phải là danh mục khiếu nại gửi BTC.
+        RuleFor(x => x.Category)
+            .Must(x => x is null || (ComplaintCategories.TryParse(x, out var c) && c != Domain.Complaints.ComplaintCategory.Photo))
+            .WithMessage("Danh mục khiếu nại không hợp lệ.");
+
         // Validate cho Title mới thêm
         RuleFor(x => x.Title).NotEmpty().MaximumLength(200);
 
         RuleFor(x => x.Content).NotEmpty().MaximumLength(2000);
-
-        RuleFor(x => x.Category)
-            .Must(ComplaintCategories.IsValidOrEmpty)
-            .WithMessage("Loại khiếu nại không hợp lệ.");
 
         // Validate giới hạn tối đa 5 link bằng chứng
         RuleFor(x => x.EvidenceLinks)
@@ -62,7 +62,7 @@ public sealed class CreateComplaintCommandHandler(
 
         var distance = race.GetDistance(request.DistanceId);
 
-        // Khởi tạo entity kèm Title, Category, Details và EvidenceLinks
+        // Khởi tạo entity kèm Title và EvidenceLinks
         var complaint = EventComplaint.Create(
             race.Id,
             distance.Id,
@@ -70,13 +70,12 @@ public sealed class CreateComplaintCommandHandler(
             request.Title,
             request.Content,
             request.EvidenceLinks,
-            request.Category,
-            request.Details);
+            ComplaintCategories.TryParse(request.Category, out var category) ? category : ComplaintCategory.Other);
 
         await complaints.AddAsync(complaint, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Trả về DTO đã được cập nhật thêm trường Title, EvidenceLinks, Category, Details và ProcessingStatus
+        // Trả về DTO đã được cập nhật thêm trường Title, EvidenceLinks và ProcessingStatus
         return new EventComplaintDto(
             complaint.Id,
             race.Id,
@@ -93,9 +92,7 @@ public sealed class CreateComplaintCommandHandler(
             complaint.CreatedAtUtc,
             complaint.RepliedAtUtc,
             ComplaintSources.ToApi(complaint.Source),
-            complaint.BibNumber,
-            complaint.Category,
-            complaint.GetDetails());
+            complaint.BibNumber, ComplaintCategories.ToApi(complaint.Category));
     }
 }
 
@@ -160,6 +157,6 @@ public sealed class CreateStaffTimingReportCommandHandler(
             complaint.Id, race.Id, race.Name, distance.Id, distance.Name, userId, complaint.Title, complaint.Content,
             complaint.GetEvidenceLinks(), complaint.Status.ToString().ToLowerInvariant(), "unprocessed",
             complaint.ResponseContent, complaint.CreatedAtUtc, complaint.RepliedAtUtc,
-            ComplaintSources.RaceStaff, complaint.BibNumber, complaint.Category, complaint.GetDetails());
+            ComplaintSources.RaceStaff, complaint.BibNumber, ComplaintCategories.ToApi(complaint.Category));
     }
 }

@@ -81,6 +81,9 @@ public sealed class ChangeRaceStatusCommandHandler(
             throw new DomainException("Không thể thay đổi lý do của quyết định đã ghi nhận.");
         }
 
+        // Kết quả đã công bố là cơ sở trao giải — khóa đổi trạng thái thi đấu cho tới khi BTC hủy công bố.
+        race.GetDistance(reg.DistanceId).EnsureResultsEditable();
+
         // EventDate + distance/event start time are Vietnam wall-clock values.
         var startTime = race.GetDistance(reg.DistanceId).StartAt ?? race.StartTime;
         DateTime? scheduledStart = startTime.HasValue

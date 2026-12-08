@@ -6,6 +6,13 @@ public interface ICheckpointScanRepository
 {
     Task<CheckpointScan?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
+    /// <summary>Earliest real scan at any of these checkpoints for one runner, optionally after a start.</summary>
+    Task<DateTime?> GetFirstPassageAtAsync(
+        Guid registrationId,
+        IReadOnlyCollection<Guid> checkpointIds,
+        DateTime? notBeforeUtc,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<CheckpointPassageInfo>> ListFirstPassagesAsync(
         Guid checkpointId,
         IReadOnlyCollection<Guid> registrationIds,

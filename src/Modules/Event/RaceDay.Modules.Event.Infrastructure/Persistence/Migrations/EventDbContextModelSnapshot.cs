@@ -36,9 +36,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<string>("Category")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)")
-                        .HasDefaultValue("other");
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("Other");
 
                     b.Property<string>("Content")
                         .IsRequired()
@@ -47,9 +47,6 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("DetailsJson")
-                        .HasColumnType("jsonb");
 
                     b.Property<Guid>("DistanceId")
                         .HasColumnType("uuid");
@@ -93,50 +90,13 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Category");
+
                     b.HasIndex("EventId");
 
                     b.HasIndex("UserId");
 
                     b.ToTable("event_complaints", "event");
-                });
-
-            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Disputes.EventDispute", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Description")
-                        .IsRequired()
-                        .HasMaxLength(4000)
-                        .HasColumnType("character varying(4000)");
-
-                    b.Property<Guid>("EventId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("RunnerUserId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("Title")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("EventId");
-
-                    b.HasIndex("RunnerUserId", "CreatedAtUtc");
-
-                    b.ToTable("event_disputes", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Events.EventCheckpoint", b =>
@@ -478,10 +438,6 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("ReviewedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("RewardsJson")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
                     b.Property<string>("RulesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -729,74 +685,94 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.ToTable("promo_codes", "event");
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrize", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DistanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Gender")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<int>("Rank")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reward")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId");
+
+                    b.HasIndex("DistanceId", "Gender", "Rank")
+                        .IsUnique();
+
+                    b.ToTable("event_prizes", "event");
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrizeAward", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime>("AwardedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid>("AwardedByUserId")
-                        .HasColumnType("uuid");
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("BankAccountHolder")
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
                     b.Property<string>("BankAccountNumber")
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("BankName")
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
-                    b.Property<string>("BankNote")
-                        .HasMaxLength(300)
-                        .HasColumnType("character varying(300)");
-
-                    b.Property<DateTime?>("BankSubmittedAtUtc")
+                    b.Property<DateTime?>("BankUpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("BibNumber")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("CancelReason")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<DateTime?>("CancelledAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<decimal>("CashAmount")
-                        .HasColumnType("numeric(18,2)");
-
-                    b.Property<string>("Currency")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)");
 
                     b.Property<Guid>("DistanceId")
                         .HasColumnType("uuid");
-
-                    b.Property<string>("DistanceName")
-                        .IsRequired()
-                        .HasMaxLength(120)
-                        .HasColumnType("character varying(120)");
 
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Gender")
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
-                    b.Property<string>("ItemReward")
-                        .HasMaxLength(300)
-                        .HasColumnType("character varying(300)");
+                    b.Property<DateTime?>("NotReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("NotReceivedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("NotifiedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("PaidAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -804,126 +780,50 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("PaidByUserId")
                         .HasColumnType("uuid");
 
-                    b.Property<string>("PaidNote")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<string>("PaymentMethod")
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
-
-                    b.Property<Guid?>("PrizeTierId")
+                    b.Property<Guid>("PrizeId")
                         .HasColumnType("uuid");
-
-                    b.Property<string>("PrizeTitle")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)");
 
                     b.Property<int>("Rank")
                         .HasColumnType("integer");
 
-                    b.Property<string>("ReceiptUrl")
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
+                    b.Property<DateTime?>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("RegistrationId")
                         .HasColumnType("uuid");
 
-                    b.Property<string>("RunnerConfirmNote")
+                    b.Property<string>("Reward")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
-
-                    b.Property<DateTime?>("RunnerConfirmedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("RunnerEmail")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("RunnerName")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
 
                     b.Property<Guid>("RunnerUserId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
-
-                    b.Property<string>("TransferReference")
-                        .HasMaxLength(120)
-                        .HasColumnType("character varying(120)");
-
-                    b.Property<DateTime>("UpdatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("RegistrationId");
-
-                    b.HasIndex("EventId", "Status");
-
-                    b.HasIndex("RunnerUserId", "Status");
-
-                    b.ToTable("event_prize_awards", "event");
-                });
-
-            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrizeTier", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("CashAmount")
-                        .HasColumnType("numeric(18,2)");
-
-                    b.Property<DateTime>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Currency")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)");
-
-                    b.Property<Guid?>("DistanceId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("EventId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("GenderGroup")
-                        .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
-                    b.Property<string>("ItemReward")
-                        .HasMaxLength(300)
-                        .HasColumnType("character varying(300)");
-
-                    b.Property<int>("Rank")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("SortOrder")
-                        .HasColumnType("integer");
-
                     b.Property<string>("Title")
                         .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)");
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("EventId", "SortOrder");
+                    b.HasIndex("DistanceId");
 
-                    b.ToTable("event_prize_tiers", "event");
+                    b.HasIndex("PrizeId");
+
+                    b.HasIndex("RegistrationId")
+                        .IsUnique();
+
+                    b.HasIndex("EventId", "Status");
+
+                    b.ToTable("event_prize_awards", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", b =>
@@ -1405,15 +1305,6 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.ToTable("event_supplies", "event");
                 });
 
-            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Disputes.EventDispute", b =>
-                {
-                    b.HasOne("RaceDay.Modules.Event.Domain.Events.RaceEvent", null)
-                        .WithMany()
-                        .HasForeignKey("EventId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-                });
-
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Events.EventCheckpoint", b =>
                 {
                     b.HasOne("RaceDay.Modules.Event.Domain.Events.EventDistance", null)
@@ -1638,6 +1529,42 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Navigation("Permit");
 
                     b.Navigation("Weather");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrize", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Events.EventDistance", null)
+                        .WithMany()
+                        .HasForeignKey("DistanceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("RaceDay.Modules.Event.Domain.Events.RaceEvent", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrizeAward", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Events.RaceEvent", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RaceDay.Modules.Event.Domain.Prizes.EventPrize", null)
+                        .WithMany()
+                        .HasForeignKey("PrizeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", null)
+                        .WithMany()
+                        .HasForeignKey("RegistrationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.RaceStatusChange", b =>

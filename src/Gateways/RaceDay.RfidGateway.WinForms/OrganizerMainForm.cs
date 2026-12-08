@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using RaceDay.RfidGateway.Organizer;
 using RaceDay.RfidGateway.Setup;
+using RaceDay.RfidGateway.Ypd202;
 
 namespace RaceDay.RfidGateway.WinForms;
 
@@ -9,6 +10,7 @@ public sealed partial class OrganizerMainForm : Form
     private readonly OrganizerApiClient _api = new();
     private readonly GatewayRunGate _gate = new();
     private readonly SelectionGeneration _selection = new();
+    private readonly CheckpointScanSwitch _scan = new();
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 1200 };
     private readonly System.Windows.Forms.Timer _timelineTimer = new() { Interval = 3000 };
 
@@ -32,7 +34,10 @@ public sealed partial class OrganizerMainForm : Form
     private readonly Label _keyState = new() { AutoSize = true, Text = "ServiceKey: (chưa cấu hình)" };
     private readonly Label _readStatus = new() { AutoSize = true, Text = "Yêu cầu: —" };
     private readonly Label _epc = new() { AutoSize = true, Font = new Font("Consolas", 12f), Text = "EPC: —" };
-    private readonly Label _hint = new() { AutoSize = true, MaximumSize = new Size(980, 0), Text = "Chọn BIB và đầu đọc đã ghép, rồi bấm Đọc thẻ." };
+    private readonly Label _hint = new() { AutoSize = true, MaximumSize = new Size(980, 0), Text = AssignmentSessionPolicy.ReadPrompt };
+    // Hai nhãn cùng một nội dung: trạng thái phiên Gateway dùng chung, hiện trên cả hai tab.
+    private readonly Label _assignGateway = new() { AutoSize = true, MaximumSize = new Size(980, 0), Text = "Gateway: Đang dừng" };
+    private readonly Label _gatewayState = new() { AutoSize = true, Margin = new Padding(12, 8, 0, 0), Text = "Gateway: Đang dừng" };
     private readonly Label _status = new() { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(8), Text = "" };
 
     private readonly ComboBox _events = new() { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left | AnchorStyles.Right };
@@ -60,6 +65,7 @@ public sealed partial class OrganizerMainForm : Form
 
     private readonly Button _login = new() { Text = "Đăng nhập", AutoSize = true };
     private readonly Button _logout = new() { Text = "Đăng xuất", AutoSize = true };
+    private readonly Button _setOfflinePin = new() { Text = "Thiết lập PIN offline", AutoSize = true };
     private readonly Button _probeApi = new() { Text = "Kiểm tra RaceDay", AutoSize = true };
     private readonly Button _probeReader = new() { Text = "Kiểm tra TCP đầu đọc", AutoSize = true };
     private readonly Button _saveHost = new() { Text = "Lưu IP/cổng", AutoSize = true };
@@ -105,18 +111,62 @@ public sealed partial class OrganizerMainForm : Form
         Text = "Kết nối Windows vào Wi-Fi do đầu đọc phát, rồi chọn đúng adapter. Tìm đầu đọc chỉ thử một địa chỉ gateway IPv4 của adapter đó, một lần TCP, không gửi lệnh thiết bị."
     };
     private readonly Button _read = new() { Text = "Đọc thẻ", AutoSize = true };
+    private readonly Button _pickOfflineBib = new() { Text = "Gán từ danh sách đã lưu", AutoSize = true };
+    private readonly Label _assignBanner = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(980, 0),
+        Text = "Gán online: chọn BIB và đầu đọc đã ghép trên RaceDay."
+    };
     private readonly Button _confirm = new() { Text = "Xác nhận gán", AutoSize = true };
     private readonly Button _cancelRead = new() { Text = "Hủy yêu cầu", AutoSize = true };
     private readonly Button _retry = new() { Text = "Thử lại", AutoSize = true };
+    private readonly Button _syncAssignments = new() { Text = "Đồng bộ", AutoSize = true };
     private readonly Button _startGateway = new() { Text = "Chạy Gateway", AutoSize = true };
     private readonly Button _stopGateway = new() { Text = "Dừng Gateway", AutoSize = true };
     private readonly Button _startScan = new() { Text = "Bật quét checkpoint", AutoSize = true };
     private readonly Button _reloadTimeline = new() { Text = "Xem timeline", AutoSize = true };
+    private readonly Button _exportScans = new() { Text = "Xuất CSV lượt quét", AutoSize = true };
+    private readonly Label _timingBoard = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(980, 0),
+        Text = "Timing trên máy: chưa có lượt."
+    };
+    private readonly OfflineTimingRecorder _timingCapture = new(new OfflineTimingStore(OfflineBibPaths.Root()));
+    private readonly OfflineAssignmentStore _assignments = new(OfflineBibPaths.Root());
+    private readonly LocalAssignmentGate _localAssign = new();
+    private readonly System.Windows.Forms.Timer _timingTimer = new() { Interval = 1000 };
+    private readonly Button _downloadBibs = new() { Text = "Tải danh sách BIB", AutoSize = true };
+    private readonly Button _cancelDownload = new() { Text = "Hủy tải BIB", AutoSize = true };
+    private readonly Button _openSavedBibs = new() { Text = "Mở danh sách BIB đã lưu", AutoSize = true };
+    private readonly Label _savedRoster = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(980, 0),
+        Text = "Danh sách BIB trên máy: bấm «Mở danh sách BIB đã lưu» để xem bản đã tải. Không cần mạng."
+    };
+    private readonly OfflineBibStore _offlineBibs = new(OfflineBibPaths.Root());
+    private readonly OfflineOperatorLock _operatorLock = new(OfflineBibPaths.Root());
 
     private string? _token;
+    private Guid _authenticatedOrganizerId;
+    private string? _authenticatedEnvironmentKey;
+    private Guid _unlockedOrganizerId;
+    private string? _unlockedEnvironmentKey;
     private JsonObject? _draft;
+    private readonly AssignmentWatch _watch = new();
     private ReadRequestItem? _request;
+    private AssignmentReadReport? _localRead;
+    private string? _powerNote;
     private List<RegistrationItem> _registrations = [];
+    private List<OrganizerEventItem> _eventRows = [];
+    private List<OrganizerDistanceItem> _distanceRows = [];
+    private Guid _organizerId;
+    private CancellationTokenSource? _downloadCts;
+    private OfflineTimingScope? _timingScope;
+    private int _timingSync;
+    private readonly OrganizerAssignmentSession _assignment = new();
     private List<RfidReaderItem> _readerRows = [];
     private List<RfidCheckpointItem> _checkpointRows = [];
     private int _busy;
@@ -132,6 +182,8 @@ public sealed partial class OrganizerMainForm : Form
     private bool? _probeOk;
     private string? _liveReaderId;
     private bool _liveConnected;
+    private string? _sessionReaderId;
+    private Guid? _failRequestId;
     private CancellationTokenSource? _gatewayCts;
     private Task? _gatewayTask;
     private CancellationTokenSource? _discoverCts;
@@ -170,6 +222,7 @@ public sealed partial class OrganizerMainForm : Form
 
         _login.Click += async (_, _) => await RunAction(LoginAsync);
         _logout.Click += (_, _) => SignOut(clearMessage: true);
+        _setOfflinePin.Click += (_, _) => SetOfflinePin();
         _probeApi.Click += async (_, _) => await RunAction(ProbeRaceDayAsync);
         _probeReader.Click += async (_, _) =>
         {
@@ -213,17 +266,25 @@ public sealed partial class OrganizerMainForm : Form
         _modeSta.CheckedChanged += (_, _) => OnNetworkModeChanged();
         _adapters.SelectedIndexChanged += (_, _) => OnAdapterChanged();
         _read.Click += async (_, _) => await RunAction(ReadTagAsync);
+        _pickOfflineBib.Click += (_, _) => PickOfflineAssignment();
         _confirm.Click += async (_, _) => await RunAction(ConfirmAsync);
         _cancelRead.Click += async (_, _) => await RunAction(CancelReadAsync);
         _retry.Click += async (_, _) => await RunAction(RetryReadAsync);
+        _syncAssignments.Click += async (_, _) => await RunAction(SyncSavedAssignmentsAsync);
         _startGateway.Click += async (_, _) => await StartGatewayAsync();
         _stopGateway.Click += async (_, _) => await StopGatewayAsync();
         _startScan.Click += async (_, _) => await RunAction(StartScanAsync);
         _reloadTimeline.Click += async (_, _) => await RunAction(() => LoadTimelineAsync(showEmpty: true));
+        _exportScans.Click += async (_, _) => await RunAction(ExportScansAsync);
+        _downloadBibs.Click += async (_, _) => await RunAction(DownloadBibsAsync);
+        _cancelDownload.Click += (_, _) => _downloadCts?.Cancel();
+        _openSavedBibs.Click += (_, _) => ShowSavedBibs();
         _events.SelectedIndexChanged += (_, _) => OnEventChanged();
         _distances.SelectedIndexChanged += (_, _) => OnDistanceChanged();
         _checkpoints.SelectedIndexChanged += (_, _) => OnCheckpointChanged();
         _profiles.SelectedIndexChanged += (_, _) => OnProfileChanged();
+        AssignmentBibCombo.WireUserChoice(_bibs, () => OnAssignmentSelectionChanged(bibChanged: true));
+        _assignReaders.SelectedIndexChanged += (_, _) => OnAssignmentSelectionChanged(bibChanged: false);
         _password.KeyDown += async (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -234,11 +295,14 @@ public sealed partial class OrganizerMainForm : Form
         };
         _pollTimer.Tick += async (_, _) => await RefreshRequestAsync();
         _timelineTimer.Tick += async (_, _) => await LoadTimelineAsync(showEmpty: false);
+        _timingTimer.Tick += async (_, _) => await SyncTimingAsync();
         Load += (_, _) =>
         {
             LoadPreferences();
             ReloadAdapters();
             ApplyNetworkMode();
+            _timingTimer.Start();
+            ShowTimingBoard();
         };
         UpdateButtons();
     }
@@ -256,6 +320,8 @@ public sealed partial class OrganizerMainForm : Form
             }
 
             _closing = true;
+            await CancelOpenReadAsync();
+            _watch.End();
             await StopGatewayAsync();
             _allowClose = true;
             _closing = false;

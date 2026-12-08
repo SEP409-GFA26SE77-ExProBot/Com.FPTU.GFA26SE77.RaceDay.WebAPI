@@ -14,24 +14,9 @@ public interface IEventComplaintRepository
 
     // API Organizer
     Task<(IReadOnlyList<EventComplaint> Items, int TotalCount, int PendingCount)> SearchOrganizerComplaintsAsync(
-        IEnumerable<Guid> eventIds,
-        bool isAdmin,
-        string? status,
-        DateTime? fromDate,
-        DateTime? toDate,
-        int page,
-        int pageSize,
-        CancellationToken ct,
-        string? category = null,
-        string? source = null);
+        IEnumerable<Guid> eventIds, bool isAdmin, string? status, DateTime? fromDate, DateTime? toDate, int page, int pageSize, CancellationToken ct);
 
     // API Runner
     Task<(IReadOnlyList<EventComplaint> Items, int TotalCount)> SearchMyComplaintsAsync(
-        Guid userId,
-        Guid? eventId,
-        string? status,
-        int page,
-        int pageSize,
-        CancellationToken ct,
-        string? category = null);
+        Guid userId, Guid? eventId, string? status, int page, int pageSize, CancellationToken ct);
 }

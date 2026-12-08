@@ -76,7 +76,8 @@ internal static class LeaderboardCommandHelper
             throw new DomainException("Đăng ký không thuộc giải hoặc cự ly này.");
         }
 
-        race.GetDistance(distanceId);
+        // Kết quả đã công bố là cơ sở trao giải — khóa sửa cho tới khi BTC hủy công bố.
+        race.GetDistance(distanceId).EnsureResultsEditable();
         return (race, registration);
     }
 

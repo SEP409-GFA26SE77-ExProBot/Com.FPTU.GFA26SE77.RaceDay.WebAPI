@@ -20,38 +20,32 @@ public enum ComplaintSource
     RaceStaff = 1
 }
 
-public static class ComplaintCategories
+/// <summary>
+/// Danh mục khiếu nại VĐV gửi BTC. Danh mục gửi Manager (an toàn, gian lận, sai thông tin) đi qua báo cáo
+/// <c>EventReport</c>; lỗi thanh toán do hệ thống đi qua yêu cầu hoàn tiền (Finance), không lưu ở đây.
+/// </summary>
+public enum ComplaintCategory
 {
-    public const string TimingResult = "timing_result";
-    public const string BibCheckin = "bib_checkin";
-    public const string CourseOrganization = "course_organization";
-    public const string PrizeAward = "prize_award";
-    public const string Other = "other";
-
-    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        TimingResult,
-        BibCheckin,
-        CourseOrganization,
-        PrizeAward,
-        Other
-    };
-
-    public static string Normalize(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return Other;
-        }
-
-        var trimmed = raw.Trim().ToLowerInvariant();
-        return All.Contains(trimmed)
-            ? trimmed
-            : throw new DomainException("Loại khiếu nại không hợp lệ.");
-    }
-
-    public static bool IsValidOrEmpty(string? raw)
-        => string.IsNullOrWhiteSpace(raw) || All.Contains(raw.Trim());
+    /// <summary>Khác (mặc định cho dữ liệu cũ).</summary>
+    Other = 0,
+    /// <summary>Sai thời gian thi đấu.</summary>
+    ResultTime = 1,
+    /// <summary>Sai thứ hạng / giới tính.</summary>
+    Ranking = 2,
+    /// <summary>Thiếu checkpoint / bị ghi DNF sai.</summary>
+    MissingCheckpoint = 3,
+    /// <summary>Phản đối quyết định DQ.</summary>
+    Disqualification = 4,
+    /// <summary>Sai giấy chứng nhận.</summary>
+    Certificate = 5,
+    /// <summary>Sai thông tin đăng ký / BIB.</summary>
+    RegistrationInfo = 6,
+    /// <summary>Check-in / nhận race kit.</summary>
+    CheckinKit = 7,
+    /// <summary>Tổ chức và vận hành giải (bao gồm chưa nhận tiền thưởng).</summary>
+    Organization = 8,
+    /// <summary>Ảnh sự kiện: bản sao khiếu nại ảnh (sai BIB / yêu cầu gỡ ảnh) VĐV gửi photographer. Hệ thống tạo, VĐV không chọn.</summary>
+    Photo = 9
 }
 
 public sealed class EventComplaint : AggregateRoot
@@ -59,10 +53,8 @@ public sealed class EventComplaint : AggregateRoot
     public Guid EventId { get; private set; }
     public Guid DistanceId { get; private set; }
     public Guid UserId { get; private set; }
-    public string Category { get; private set; } = ComplaintCategories.Other;
     public string Title { get; private set; } = string.Empty;
     public string Content { get; private set; } = string.Empty;
-    public string? DetailsJson { get; private set; }
     public string EvidenceLinksJson { get; private set; } = "[]";
     public string? ResponseContent { get; private set; }
     public ComplaintStatus Status { get; private set; } = ComplaintStatus.Pending;
@@ -72,6 +64,7 @@ public sealed class EventComplaint : AggregateRoot
     public ComplaintSource Source { get; private set; } = ComplaintSource.Runner;
     /// <summary>Race-staff timing reports: BIB of the runner whose time looks wrong (optional).</summary>
     public string? BibNumber { get; private set; }
+    public ComplaintCategory Category { get; private set; } = ComplaintCategory.Other;
 
     public const int MaxBibLength = 20;
 
@@ -84,9 +77,13 @@ public sealed class EventComplaint : AggregateRoot
         string title,
         string content,
         IEnumerable<string>? evidenceLinks,
-        string? category = null,
-        IReadOnlyDictionary<string, string>? details = null)
+        ComplaintCategory category = ComplaintCategory.Other)
     {
+        if (!Enum.IsDefined(category))
+        {
+            throw new DomainException("Danh mục khiếu nại không hợp lệ.");
+        }
+
         if (eventId == Guid.Empty)
         {
             throw new DomainException("Giải đấu không hợp lệ.");
@@ -112,9 +109,7 @@ public sealed class EventComplaint : AggregateRoot
             throw new DomainException("Nội dung khiếu nại không được để trống.");
         }
 
-        var normalizedCategory = ComplaintCategories.Normalize(category);
         var links = evidenceLinks != null ? new List<string>(evidenceLinks) : new List<string>();
-        var sanitizedDetails = SanitizeDetails(details);
 
         return new EventComplaint
         {
@@ -122,31 +117,13 @@ public sealed class EventComplaint : AggregateRoot
             EventId = eventId,
             DistanceId = distanceId,
             UserId = userId,
-            Category = normalizedCategory,
             Title = title.Trim(),
             Content = content.Trim(),
-            DetailsJson = sanitizedDetails.Count > 0 ? JsonSerializer.Serialize(sanitizedDetails) : null,
             EvidenceLinksJson = JsonSerializer.Serialize(links),
+            Category = category,
             Status = ComplaintStatus.Pending,
             CreatedAtUtc = DateTime.UtcNow
         };
-    }
-
-    private static Dictionary<string, string> SanitizeDetails(IReadOnlyDictionary<string, string>? raw)
-    {
-        var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (raw is null) return clean;
-        foreach (var (key, value) in raw)
-        {
-            var k = (key ?? string.Empty).Trim();
-            var v = (value ?? string.Empty).Trim();
-            if (k.Length == 0 || v.Length == 0) continue;
-            if (k.Length > 60) k = k[..60];
-            if (v.Length > 300) v = v[..300];
-            clean[k] = v;
-            if (clean.Count >= 10) break;
-        }
-        return clean;
     }
 
     /// <summary>
@@ -162,14 +139,7 @@ public sealed class EventComplaint : AggregateRoot
         string content,
         IEnumerable<string>? evidenceLinks)
     {
-        var complaint = Create(
-            eventId,
-            distanceId,
-            staffUserId,
-            title,
-            content,
-            evidenceLinks,
-            ComplaintCategories.TimingResult);
+        var complaint = Create(eventId, distanceId, staffUserId, title, content, evidenceLinks, ComplaintCategory.ResultTime);
         var bib = string.IsNullOrWhiteSpace(bibNumber) ? null : bibNumber.Trim();
         if (bib is { Length: > MaxBibLength })
         {
@@ -178,6 +148,24 @@ public sealed class EventComplaint : AggregateRoot
 
         complaint.Source = ComplaintSource.RaceStaff;
         complaint.BibNumber = bib;
+        return complaint;
+    }
+
+    /// <summary>
+    /// Bản sao khiếu nại ảnh gửi BTC (photographer vẫn xử lý ảnh). BIB lấy từ tag của ảnh nếu có.
+    /// </summary>
+    public static EventComplaint CreatePhotoComplaint(
+        Guid eventId,
+        Guid distanceId,
+        Guid userId,
+        string? bibNumber,
+        string title,
+        string content,
+        IEnumerable<string>? evidenceLinks)
+    {
+        var complaint = Create(eventId, distanceId, userId, title, content, evidenceLinks, ComplaintCategory.Photo);
+        var bib = string.IsNullOrWhiteSpace(bibNumber) ? null : bibNumber.Trim();
+        complaint.BibNumber = bib is { Length: > MaxBibLength } ? bib[..MaxBibLength] : bib;
         return complaint;
     }
 
@@ -218,24 +206,6 @@ public sealed class EventComplaint : AggregateRoot
         catch
         {
             return new List<string>();
-        }
-    }
-
-    public IReadOnlyDictionary<string, string> GetDetails()
-    {
-        if (string.IsNullOrWhiteSpace(DetailsJson))
-        {
-            return new Dictionary<string, string>();
-        }
-
-        try
-        {
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(DetailsJson)
-                ?? new Dictionary<string, string>();
-        }
-        catch
-        {
-            return new Dictionary<string, string>();
         }
     }
 }

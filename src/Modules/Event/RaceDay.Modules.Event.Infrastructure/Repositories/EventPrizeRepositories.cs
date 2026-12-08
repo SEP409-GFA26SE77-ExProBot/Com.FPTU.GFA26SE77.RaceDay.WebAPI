@@ -5,35 +5,36 @@ using RaceDay.Modules.Event.Infrastructure.Persistence;
 
 namespace RaceDay.Modules.Event.Infrastructure.Repositories;
 
-public sealed class EventPrizeTierRepository(EventDbContext db) : IEventPrizeTierRepository
+public sealed class EventPrizeRepository(EventDbContext db) : IEventPrizeRepository
 {
-    public async Task<IReadOnlyList<EventPrizeTier>> ListByEventAsync(
-        Guid eventId,
-        CancellationToken cancellationToken = default)
-        => await db.PrizeTiers.AsNoTracking()
-            .Where(x => x.EventId == eventId)
-            .OrderBy(x => x.SortOrder)
-            .ThenBy(x => x.Rank)
-            .ToListAsync(cancellationToken);
-
-    public async Task ReplaceEventTiersAsync(
-        Guid eventId,
-        IReadOnlyList<EventPrizeTier> tiers,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<EventPrize>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default)
     {
-        var existing = await db.PrizeTiers
-            .Where(x => x.EventId == eventId)
+        var rows = await (
+                from p in db.Prizes.AsNoTracking()
+                join d in db.Distances.AsNoTracking() on p.DistanceId equals d.Id
+                where p.EventId == eventId
+                select new { Prize = p, d.DistanceKm, d.Name })
             .ToListAsync(cancellationToken);
+        return rows
+            .OrderBy(x => x.DistanceKm)
+            .ThenBy(x => x.Name)
+            .ThenBy(x => x.Prize.Gender)
+            .ThenBy(x => x.Prize.Rank)
+            .Select(x => x.Prize)
+            .ToList();
+    }
 
-        if (existing.Count > 0)
+    public async Task ReplaceForEventAsync(Guid eventId, IReadOnlyList<EventPrize> prizes, CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Prizes.Where(p => p.EventId == eventId).ExecuteDeleteAsync(cancellationToken);
+        if (prizes.Count > 0)
         {
-            db.PrizeTiers.RemoveRange(existing);
+            db.Prizes.AddRange(prizes);
+            await db.SaveChangesAsync(cancellationToken);
         }
 
-        if (tiers.Count > 0)
-        {
-            await db.PrizeTiers.AddRangeAsync(tiers, cancellationToken);
-        }
+        await transaction.CommitAsync(cancellationToken);
     }
 }
 
@@ -42,189 +43,33 @@ public sealed class EventPrizeAwardRepository(EventDbContext db) : IEventPrizeAw
     public Task<EventPrizeAward?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => db.PrizeAwards.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
 
-    public async Task<IReadOnlyList<EventPrizeAward>> ListActiveByEventAsync(
-        Guid eventId,
-        CancellationToken cancellationToken = default)
+    public Task<EventPrizeAward?> GetByRegistrationIdAsync(Guid registrationId, CancellationToken cancellationToken = default)
+        => db.PrizeAwards.FirstOrDefaultAsync(x => x.RegistrationId == registrationId, cancellationToken);
+
+    public async Task<IReadOnlyList<EventPrizeAward>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default)
         => await db.PrizeAwards.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.Status != PrizeAwardStatus.Cancelled)
-            .OrderBy(x => x.DistanceName)
-            .ThenBy(x => x.Rank)
-            .ToListAsync(cancellationToken);
-
-    public async Task<IReadOnlyList<EventPrizeAward>> ListPendingBankByRunnerAsync(
-        Guid runnerUserId,
-        CancellationToken cancellationToken = default)
-        => await db.PrizeAwards
-            .Where(x => x.RunnerUserId == runnerUserId
-                        && (x.Status == PrizeAwardStatus.Awarded || x.Status == PrizeAwardStatus.BankSubmitted))
-            .ToListAsync(cancellationToken);
-
-    public async Task<(IReadOnlyList<EventPrizeAward> Items, int TotalCount)> SearchByEventPagedAsync(
-        Guid eventId,
-        Guid? distanceId,
-        string? status,
-        string? search,
-        int page,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-    {
-        var query = db.PrizeAwards.AsNoTracking()
-            .Where(x => x.EventId == eventId);
-
-        if (distanceId.HasValue)
-        {
-            query = query.Where(x => x.DistanceId == distanceId.Value);
-        }
-
-        if (TryParseAwardStatus(status, out var parsed))
-        {
-            query = query.Where(x => x.Status == parsed);
-        }
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var term = search.Trim().ToLowerInvariant();
-            query = query.Where(x =>
-                x.RunnerName.ToLower().Contains(term)
-                || (x.BibNumber != null && x.BibNumber.ToLower().Contains(term))
-                || x.PrizeTitle.ToLower().Contains(term));
-        }
-
-        var total = await query.CountAsync(cancellationToken);
-        var items = await query
-            .OrderByDescending(x => x.AwardedAtUtc)
-            .ThenBy(x => x.Rank)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        return (items, total);
-    }
-
-    public async Task<(IReadOnlyList<(EventPrizeAward Award, string EventName)> Items, int TotalCount)> SearchByRunnerPagedAsync(
-        Guid runnerUserId,
-        string? status,
-        int page,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-    {
-        var query = db.PrizeAwards.AsNoTracking()
-            .Where(x => x.RunnerUserId == runnerUserId && x.Status != PrizeAwardStatus.Cancelled);
-
-        if (TryParseAwardStatus(status, out var parsed))
-        {
-            query = query.Where(x => x.Status == parsed);
-        }
-
-        var total = await query.CountAsync(cancellationToken);
-        var awards = await query
-            .OrderByDescending(x => x.AwardedAtUtc)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        var eventIds = awards.Select(a => a.EventId).Distinct().ToList();
-        var eventNames = eventIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await db.RaceEvents.AsNoTracking()
-                .Where(e => eventIds.Contains(e.Id))
-                .ToDictionaryAsync(e => e.Id, e => e.Name, cancellationToken);
-
-        var items = awards
-            .Select(a => (a, eventNames.TryGetValue(a.EventId, out var n) ? n : "Giải chạy"))
-            .ToList();
-
-        return (items, total);
-    }
-
-    public async Task<EventPrizeFinanceStats> GetEventStatsAsync(
-        Guid eventId,
-        CancellationToken cancellationToken = default)
-    {
-        var tierAmounts = await db.PrizeTiers.AsNoTracking()
             .Where(x => x.EventId == eventId)
-            .Select(x => x.CashAmount)
+            .OrderBy(x => x.DistanceId)
+            .ThenBy(x => x.Gender)
+            .ThenBy(x => x.Rank)
             .ToListAsync(cancellationToken);
 
-        var activeAwards = await db.PrizeAwards.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.Status != PrizeAwardStatus.Cancelled)
-            .Select(x => new { x.Status, x.CashAmount })
+    /// <summary>Tracked — dùng khi hủy công bố để xóa.</summary>
+    public async Task<IReadOnlyList<EventPrizeAward>> ListByDistanceAsync(Guid distanceId, CancellationToken cancellationToken = default)
+        => await db.PrizeAwards
+            .Where(x => x.DistanceId == distanceId)
             .ToListAsync(cancellationToken);
 
-        var plannedBudget = tierAmounts.Sum();
-        var awardedTotal = activeAwards.Sum(x => x.CashAmount);
-        var paidTotal = activeAwards
-            .Where(x => x.Status is PrizeAwardStatus.Paid or PrizeAwardStatus.ConfirmedByRunner)
-            .Sum(x => x.CashAmount);
-        var pendingPayTotal = Math.Max(0, awardedTotal - paidTotal);
+    public async Task<IReadOnlyList<EventPrizeAward>> ListByRegistrationIdsAsync(
+        IReadOnlyCollection<Guid> registrationIds, CancellationToken cancellationToken = default)
+        => registrationIds.Count == 0
+            ? []
+            : await db.PrizeAwards.AsNoTracking()
+                .Where(x => registrationIds.Contains(x.RegistrationId))
+                .ToListAsync(cancellationToken);
 
-        return new EventPrizeFinanceStats(
-            plannedBudget,
-            awardedTotal,
-            paidTotal,
-            pendingPayTotal,
-            tierAmounts.Count,
-            activeAwards.Count,
-            activeAwards.Count(x => x.Status == PrizeAwardStatus.BankSubmitted),
-            activeAwards.Count(x => x.Status == PrizeAwardStatus.Paid),
-            activeAwards.Count(x => x.Status == PrizeAwardStatus.ConfirmedByRunner));
-    }
+    public Task AddRangeAsync(IEnumerable<EventPrizeAward> awards, CancellationToken cancellationToken = default)
+        => db.PrizeAwards.AddRangeAsync(awards, cancellationToken);
 
-    public async Task<RunnerPrizeStats> GetRunnerStatsAsync(
-        Guid runnerUserId,
-        CancellationToken cancellationToken = default)
-    {
-        var activeAwards = await db.PrizeAwards.AsNoTracking()
-            .Where(x => x.RunnerUserId == runnerUserId && x.Status != PrizeAwardStatus.Cancelled)
-            .Select(x => new { x.Status, x.CashAmount })
-            .ToListAsync(cancellationToken);
-
-        var received = activeAwards
-            .Where(x => x.Status is PrizeAwardStatus.Paid or PrizeAwardStatus.ConfirmedByRunner)
-            .Sum(x => x.CashAmount);
-        var pending = activeAwards
-            .Where(x => x.Status is PrizeAwardStatus.Awarded or PrizeAwardStatus.BankSubmitted)
-            .Sum(x => x.CashAmount);
-
-        return new RunnerPrizeStats(
-            received,
-            pending,
-            activeAwards.Count,
-            activeAwards.Count(x => x.Status == PrizeAwardStatus.Paid),
-            activeAwards.Count(x => x.Status == PrizeAwardStatus.ConfirmedByRunner),
-            activeAwards.Count(x => x.Status == PrizeAwardStatus.Awarded && x.CashAmount > 0));
-    }
-
-    public async Task AddRangeAsync(
-        IEnumerable<EventPrizeAward> awards,
-        CancellationToken cancellationToken = default)
-        => await db.PrizeAwards.AddRangeAsync(awards, cancellationToken);
-
-    public void Update(EventPrizeAward award) => db.PrizeAwards.Update(award);
-
-    private static bool TryParseAwardStatus(string? raw, out PrizeAwardStatus status)
-    {
-        status = default;
-        if (string.IsNullOrWhiteSpace(raw)) return false;
-        switch (raw.Trim().ToLowerInvariant())
-        {
-            case "awarded":
-                status = PrizeAwardStatus.Awarded;
-                return true;
-            case "bank_submitted" or "banksubmitted":
-                status = PrizeAwardStatus.BankSubmitted;
-                return true;
-            case "paid":
-                status = PrizeAwardStatus.Paid;
-                return true;
-            case "confirmed" or "confirmed_by_runner" or "confirmedbyrunner":
-                status = PrizeAwardStatus.ConfirmedByRunner;
-                return true;
-            case "cancelled" or "canceled":
-                status = PrizeAwardStatus.Cancelled;
-                return true;
-            default:
-                return false;
-        }
-    }
+    public void RemoveRange(IEnumerable<EventPrizeAward> awards) => db.PrizeAwards.RemoveRange(awards);
 }

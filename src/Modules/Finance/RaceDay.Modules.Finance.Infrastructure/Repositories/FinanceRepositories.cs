@@ -141,6 +141,22 @@ public sealed class PlatformFinanceSettingsRepository(FinanceDbContext db) : IPl
                 await db.SaveChangesAsync(cancellationToken);
             }
 
+            // One-shot align mức rút tối thiểu cũ (500.000đ) → 1.000đ.
+            if (s.MinPayoutAmount == 500_000m)
+            {
+                s.Update(
+                    s.PlatformFeePercent,
+                    s.PreEventWithdrawPercent,
+                    s.PostEventWithdrawPercent,
+                    minPayoutAmount: 1_000m,
+                    s.FullRefundPercent,
+                    s.PartialRefundPercent,
+                    s.AllowRefundAfterEventStart,
+                    s.Notes);
+                db.PlatformSettings.Update(s);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
             return s;
         }
 

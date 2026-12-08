@@ -41,7 +41,8 @@ internal static class RfidEndpoints
                 + "Tra reader → event/checkpoint và tag → registration trong phạm vi giải, "
                 + "rồi ghi một lượt checkpoint qua CheckpointScanRecorder. "
                 + "Cùng readId trả outcome Duplicate và không tạo dòng timeline thứ hai. "
-                + "Không ghi passage chính thức và không gọi nghiệp vụ Start/Finish.");
+                + "Checkpoint Start ghi giờ chip; Finish có giờ Start hợp lệ tự tính kết quả và đưa VĐV lên BXH organizer. "
+                + "Kết quả dùng thời điểm quét, không dùng thời điểm upload. Không tự công bố BXH public.");
     }
 
     internal static void MapRfidGatewayEndpoints(this RouteGroupBuilder api)
@@ -179,6 +180,20 @@ internal static class RfidEndpoints
                 "Body: { requestId, tagId }. Chỉ khi yêu cầu Observed với đúng một EPC. "
                 + "Cùng cặp đăng ký và EPC trả dòng hiện có. Xung đột trả 409. "
                 + "Không tạo checkpoint_scans.");
+
+        organizer.MapPut("/assignments", async (
+            SyncRfidAssignmentCommand body,
+            IMediator mediator,
+            CancellationToken ct) =>
+            await Send(mediator, body, ct))
+            .WithSummary("Đồng bộ một cặp EPC đã gán trên máy")
+            .WithDescription(
+                "JWT chủ giải hoặc admin. Body: { eventId, registrationId, tagId }. "
+                + "Không tạo read request hay observation. Service key của đầu đọc không gọi được lệnh này. "
+                + "Registration phải thuộc đúng giải, Confirmed và có BIB. BIB lấy từ đăng ký, giữ dạng chuỗi. "
+                + "Chưa có cặp thì tạo và created=true. Đúng cặp đã có, kể cả gửi lại sau khi mất phản hồi, trả cùng assignmentId và created=false. "
+                + "Cùng đăng ký khác EPC, hoặc cùng EPC khác đăng ký trong giải, trả 409 và giữ dòng đang có. "
+                + "Chưa Confirmed hoặc thiếu BIB trả 400. Không thấy giải, sai giải hoặc không phải chủ giải dùng cùng lỗi với GET.");
 
         organizer.MapGet("/assignments", async (
             Guid eventId,

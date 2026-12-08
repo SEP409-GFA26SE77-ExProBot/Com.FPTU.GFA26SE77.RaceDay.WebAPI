@@ -40,7 +40,8 @@ public sealed class CheckpointScanRecorder(
     RaceEventLogChipStarts chipStarts,
     ICutoffWarningPassageResolver cutoffWarnings,
     ILogger<CheckpointScanRecorder> logger,
-    IRegistrationChipStartRecorder? chipStartRecorder = null) : ICheckpointScanRecorder
+    IRegistrationChipStartRecorder? chipStartRecorder = null,
+    IRegistrationChipFinishRecorder? chipFinishRecorder = null) : ICheckpointScanRecorder
 {
     public const string AcceptedOutcome = "Accepted";
     public const string DuplicateOutcome = "Duplicate";
@@ -62,6 +63,8 @@ public sealed class CheckpointScanRecorder(
         var existing = await scans.GetByIdAsync(scan.ScanId, cancellationToken);
         if (existing is not null)
         {
+            // A previous request may have saved the scan but failed to update the Event module.
+            await RecordFinishAsync(existing, cancellationToken);
             return await DuplicateAsync(existing.Id, scan.EventId, cancellationToken);
         }
 
@@ -121,6 +124,8 @@ public sealed class CheckpointScanRecorder(
         var saved = await unitOfWork.SaveChangesAsync(cancellationToken);
         if (saved == 0)
         {
+            var stored = await scans.GetByIdAsync(scan.ScanId, cancellationToken);
+            if (stored is not null) await RecordFinishAsync(stored, cancellationToken);
             return await DuplicateAsync(scan.ScanId, scan.EventId, cancellationToken);
         }
 
@@ -168,6 +173,10 @@ public sealed class CheckpointScanRecorder(
             }
         }
 
+        // Let persistence failures reach the caller. Retrying the same ReadId repairs the result
+        // without adding another scan or timeline row. Start uploads can arrive after Finish.
+        await RecordFinishAsync(raw, cancellationToken);
+
         logger.LogInformation(
             "Đã ghi checkpoint {ScanId} và log {LogId} cho giải {EventId}.",
             raw.Id,
@@ -180,6 +189,28 @@ public sealed class CheckpointScanRecorder(
             log.Id,
             log.Sequence,
             log.EventId);
+    }
+
+    private async Task RecordFinishAsync(CheckpointScan scan, CancellationToken ct)
+    {
+        if (chipFinishRecorder is null) return;
+        var checkpoint = await checkpoints.GetAsync(scan.CheckpointId, ct);
+        if (checkpoint is null
+            || !(string.Equals(checkpoint.Type, "Start", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(checkpoint.Type, "Finish", StringComparison.OrdinalIgnoreCase))) return;
+
+        var course = (await checkpoints.ListByEventAsync(checkpoint.EventId, ct))
+            .Where(c => c.DistanceId == checkpoint.DistanceId).ToList();
+        var starts = course.Where(c => string.Equals(c.Type, "Start", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.CheckpointId).ToArray();
+        var finishes = course.Where(c => string.Equals(c.Type, "Finish", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.CheckpointId).ToArray();
+        var start = await scans.GetFirstPassageAtAsync(scan.RegistrationId, starts, null, ct);
+        var finish = await scans.GetFirstPassageAtAsync(scan.RegistrationId, finishes, start, ct);
+        if (finish.HasValue)
+        {
+            await chipFinishRecorder.RecordAsync(scan.RegistrationId, checkpoint.EventId, start, finish.Value, ct);
+        }
     }
 
     private async Task<RecordCheckpointScanResult> DuplicateAsync(

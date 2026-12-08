@@ -2,78 +2,23 @@ using RaceDay.Modules.Event.Domain.Prizes;
 
 namespace RaceDay.Modules.Event.Application.Abstractions;
 
-public interface IEventPrizeTierRepository
+public interface IEventPrizeRepository
 {
-    Task<IReadOnlyList<EventPrizeTier>> ListByEventAsync(
-        Guid eventId,
-        CancellationToken cancellationToken = default);
+    /// <summary>Giải thưởng của giải, theo cự ly → giới tính → hạng.</summary>
+    Task<IReadOnlyList<EventPrize>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default);
 
-    Task ReplaceEventTiersAsync(
-        Guid eventId,
-        IReadOnlyList<EventPrizeTier> tiers,
-        CancellationToken cancellationToken = default);
+    /// <summary>Thay toàn bộ giải thưởng của giải (ExecuteDelete + AddRange), lưu ngay.</summary>
+    Task ReplaceForEventAsync(Guid eventId, IReadOnlyList<EventPrize> prizes, CancellationToken cancellationToken = default);
 }
 
 public interface IEventPrizeAwardRepository
 {
-    Task<EventPrizeAward?> GetByIdAsync(
-        Guid id,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<EventPrizeAward>> ListActiveByEventAsync(
-        Guid eventId,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<EventPrizeAward>> ListPendingBankByRunnerAsync(
-        Guid runnerUserId,
-        CancellationToken cancellationToken = default);
-
-    Task<(IReadOnlyList<EventPrizeAward> Items, int TotalCount)> SearchByEventPagedAsync(
-        Guid eventId,
-        Guid? distanceId,
-        string? status,
-        string? search,
-        int page,
-        int pageSize,
-        CancellationToken cancellationToken = default);
-
-    Task<(IReadOnlyList<(EventPrizeAward Award, string EventName)> Items, int TotalCount)> SearchByRunnerPagedAsync(
-        Guid runnerUserId,
-        string? status,
-        int page,
-        int pageSize,
-        CancellationToken cancellationToken = default);
-
-    Task<EventPrizeFinanceStats> GetEventStatsAsync(
-        Guid eventId,
-        CancellationToken cancellationToken = default);
-
-    Task<RunnerPrizeStats> GetRunnerStatsAsync(
-        Guid runnerUserId,
-        CancellationToken cancellationToken = default);
-
-    Task AddRangeAsync(
-        IEnumerable<EventPrizeAward> awards,
-        CancellationToken cancellationToken = default);
-
-    void Update(EventPrizeAward award);
+    Task<EventPrizeAward?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<EventPrizeAward?> GetByRegistrationIdAsync(Guid registrationId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventPrizeAward>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventPrizeAward>> ListByDistanceAsync(Guid distanceId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventPrizeAward>> ListByRegistrationIdsAsync(
+        IReadOnlyCollection<Guid> registrationIds, CancellationToken cancellationToken = default);
+    Task AddRangeAsync(IEnumerable<EventPrizeAward> awards, CancellationToken cancellationToken = default);
+    void RemoveRange(IEnumerable<EventPrizeAward> awards);
 }
-
-public sealed record EventPrizeFinanceStats(
-    decimal PlannedBudget,
-    decimal AwardedTotal,
-    decimal PaidTotal,
-    decimal PendingPayTotal,
-    int TierCount,
-    int AwardCount,
-    int BankSubmittedCount,
-    int PaidCount,
-    int ConfirmedCount);
-
-public sealed record RunnerPrizeStats(
-    decimal TotalReceivedAmount,
-    decimal PendingAmount,
-    int TotalAwards,
-    int PaidCount,
-    int ConfirmedCount,
-    int AwaitingBankCount);

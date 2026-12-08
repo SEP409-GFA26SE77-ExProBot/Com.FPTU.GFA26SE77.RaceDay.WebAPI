@@ -17,6 +17,7 @@ using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Application.Registrations;
+using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Application.Reports;
 using RaceDay.Modules.Event.Application.Staff;
 using RaceDay.Modules.Event.Application.Supplies;
@@ -171,7 +172,7 @@ public static class EventModule
                 eventId, body.Name, body.Tagline, body.Location, body.Date,
                 body.StartTime, body.Description, body.BannerImage,
                 body.TotalRunners, body.Organizer, body.Rules,
-                body.TicketPricing, body.Rewards,
+                body.TicketPricing,
                 body.SetRegistrationWindow,
                 body.RegistrationOpensAtUtc, body.RegistrationClosesAtUtc,
                 body.Documents, body.EndDate, body.ClearEndDate,
@@ -181,9 +182,35 @@ public static class EventModule
         .WithSummary("Cập nhật hồ sơ giải draft/rejected (partial update)")
         .WithDescription(
             "Organizer điền dần: name, tagline, location, date, startTime, description, bannerImage, "
-            + "totalRunners, organizer (bank), rules, ticketPricing, rewards, documents. "
+            + "totalRunners, organizer (bank), rules, ticketPricing, documents (giải thưởng: PUT /organizer/{eventId}/prizes). "
             + "setRegistrationWindow + registrationOpensAtUtc/ClosesAtUtc (closes ≤ packageExpires). "
             + "setBibConfig đã ngưng — dùng PUT /organizer/{eventId}/bib-configs (dải theo từng cự ly).");
+
+        organizerApi.MapPut("/{eventId:guid}/prizes", async (
+            Guid eventId, ReplaceEventPrizesRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ReplaceEventPrizesCommand(eventId, body.Prizes ?? []), ct)))
+            .WithSummary("Thay toàn bộ giải thưởng của giải")
+            .WithDescription(
+                "Body: { prizes: [{ distanceId, gender: male|female, rank, title, amount, reward? }] }. "
+                + "Mỗi (cự ly, giới tính, hạng) một dòng; amount là VNĐ nguyên (0 = chỉ hiện vật, cần reward). "
+                + "Chủ giải / Admin, chỉ khi giải ở trạng thái nháp hoặc bị từ chối. Đọc qua GET /event/{eventId} (prizes).")
+            .Produces<IReadOnlyList<EventPrizeDto>>();
+
+        organizerApi.MapGet("/{eventId:guid}/prize-awards", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListOrganizerPrizeAwardsQuery(eventId), ct)))
+            .WithSummary("Trao giải: danh sách VĐV trúng giải + STK nhận tiền")
+            .WithDescription(
+                "Chủ giải / Admin. Danh sách tạo khi công bố kết quả cự ly. "
+                + "status = notified (chờ chuyển) | paid | not_received (VĐV báo chưa nhận) | received.")
+            .Produces<OrganizerPrizeAwardsDto>();
+
+        organizerApi.MapPost("/{eventId:guid}/prize-awards/{awardId:guid}/confirm-paid", async (
+            Guid eventId, Guid awardId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ConfirmPrizePaidCommand(eventId, awardId), ct)))
+            .WithSummary("BTC xác nhận đã chuyển tiền thưởng")
+            .WithDescription("notified hoặc not_received → paid. Cần VĐV đã nhập số tài khoản.")
+            .Produces<OrganizerPrizeAwardDto>();
 
         organizerApi.MapGet("/{eventId:guid}/distances", async (
             Guid eventId, IMediator mediator, CancellationToken ct) =>
@@ -306,6 +333,14 @@ public static class EventModule
             .WithSummary("BTC đặt giờ mở/đóng và địa điểm nhận race kit")
             .WithDescription("Body { opensAt, closesAt, location } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
                 + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát).");
+
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
+            .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
+            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
+            .Produces<SimulationStartNowDto>();
 
         organizerApi.MapGet("/{eventId:guid}/suspension", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetOrganizerSuspensionQuery(eventId), ct)))
@@ -494,14 +529,11 @@ public static class EventModule
             [FromQuery] DateTime? toDate,
             [FromQuery] int? page,
             [FromQuery] int? pageSize,
-            [FromQuery] string? category,
-            [FromQuery] string? source,
             IMediator mediator,
             CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListOrganizerComplaintsQuery(
-                eventId, status, fromDate, toDate, page ?? 1, pageSize ?? 10, category, source), ct)))
+            Results.Ok(await mediator.Send(new ListOrganizerComplaintsQuery(eventId, status, fromDate, toDate, page ?? 1, pageSize ?? 10), ct)))
             .WithSummary("Organizer xem danh sách khiếu nại gom nhóm theo giải")
-            .WithDescription("Hỗ trợ lọc theo giải, loại khiếu nại, nguồn gửi (runner/race-staff), trạng thái (Pending/Accepted/Rejected), khoảng thời gian và phân trang.");
+            .WithDescription("Hỗ trợ lọc theo trạng thái (Pending/Accepted/Rejected), khoảng thời gian và phân trang.");
 
         organizerApi.MapPost("/complaints/{complaintId:guid}/reply", async (
             Guid complaintId,
@@ -510,56 +542,6 @@ public static class EventModule
             CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ReplyComplaintCommand(complaintId, body.ResponseContent, body.Decision), ct)))
             .WithSummary("Organizer gửi phản hồi và quyết định khiếu nại (Accepted/Rejected)");
-
-        // ── Endpoints Trao Giải & Chi Thưởng cho Organizer ──
-        organizerApi.MapGet("/{eventId:guid}/prizes/tiers", async (
-            Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new GetOrganizerPrizeTiersQuery(eventId), ct)))
-            .WithSummary("Cơ cấu giải thưởng và dự toán quỹ giải thưởng của giải");
-
-        organizerApi.MapPut("/{eventId:guid}/prizes/tiers", async (
-            Guid eventId, SavePrizeTiersRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new SaveOrganizerPrizeTiersCommand(eventId, body.Tiers ?? []), ct)))
-            .WithSummary("Lưu cơ cấu giải thưởng (cự ly / giới tính / hạng / tiền thưởng)");
-
-        organizerApi.MapGet("/{eventId:guid}/prizes/summary", async (
-            Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new GetOrganizerPrizeSummaryQuery(eventId), ct)))
-            .WithSummary("Tổng hợp tiền chi trao giải của giải (tiền ra cho BTC)");
-
-        organizerApi.MapGet("/{eventId:guid}/prizes/awards/suggest", async (
-            Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new SuggestPrizeAwardsQuery(eventId), ct)))
-            .WithSummary("Đề xuất VĐV đạt giải tự động từ BXH theo cơ cấu giải thưởng");
-
-        organizerApi.MapGet("/{eventId:guid}/prizes/awards", async (
-            Guid eventId,
-            [FromQuery] Guid? distanceId,
-            [FromQuery] string? status,
-            [FromQuery] string? search,
-            [FromQuery] int? page,
-            [FromQuery] int? pageSize,
-            IMediator mediator,
-            CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListOrganizerPrizeAwardsQuery(
-                eventId, distanceId, status, search, page ?? 1, pageSize ?? 10), ct)))
-            .WithSummary("Danh sách trao thưởng của giải (lọc cự ly, trạng thái, tìm BIB/tên, phân trang)");
-
-        organizerApi.MapPost("/{eventId:guid}/prizes/awards", async (
-            Guid eventId, GrantPrizeAwardsRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new GrantPrizeAwardsCommand(eventId, body.Items ?? []), ct)))
-            .WithSummary("Chốt trao giải cho VĐV và gửi email thông báo");
-
-        organizerApi.MapPost("/{eventId:guid}/prizes/awards/{awardId:guid}/mark-paid", async (
-            Guid eventId, Guid awardId, MarkPrizePaidRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new MarkPrizeAwardPaidCommand(
-                eventId, awardId, body.PaymentMethod, body.TransferReference, body.ReceiptUrl, body.Note), ct)))
-            .WithSummary("Xác nhận đã chi thưởng (chuyển khoản/tiền mặt ngoài) + gửi email báo VĐV");
-
-        organizerApi.MapPost("/{eventId:guid}/prizes/awards/{awardId:guid}/cancel", async (
-            Guid eventId, Guid awardId, CancelPrizeAwardRequest? body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new CancelPrizeAwardCommand(eventId, awardId, body?.Reason), ct)))
-            .WithSummary("Hủy suất trao giải khi chưa chi trả");
 
         var userApi = app.MapGroup("/api/v1/event")
             .WithTags(ApiTags.EventRunner)
@@ -598,18 +580,6 @@ public static class EventModule
             .WithDescription("Theo ngày diễn ra giải, từ ngày UTC hiện tại lùi 1 tháng đến hôm nay (bao gồm hai đầu). Chỉ lấy đăng ký confirmed/finished; mỗi giải xuất hiện một lần. Có phân trang.")
             .Produces<RunnerPageDto<RecentJoinedEventDto>>();
 
-        userApi.MapGet("/disputes/mine", async (int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListMyEventDisputesQuery(page ?? 1, pageSize ?? 10), ct)))
-            .WithSummary("Danh sách khiếu nại của runner đang đăng nhập (có phân trang)")
-            .Produces<RunnerPageDto<EventDisputeDto>>();
-
-        userApi.MapPost("/disputes", async (CreateEventDisputeCommand body, IMediator mediator, CancellationToken ct) =>
-        {
-            var result = await mediator.Send(body, ct);
-            return Results.Created("/api/v1/event/disputes/mine", result);
-        })
-            .WithSummary("Runner gửi khiếu nại cho giải đã tham gia trong 1 tháng gần đây")
-            .Produces<EventDisputeDto>(StatusCodes.Status201Created);
         userApi.MapGet("/leaderboards/mine", async (
                 Guid? eventId, Guid? distanceId, string? gender, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetMyLeaderboardResultsQuery(eventId, distanceId, gender), ct)))
@@ -731,6 +701,30 @@ public static class EventModule
                 + "Sau khi xác nhận, VĐV thấy nút «Chưa nhận kit» trên /my-registrations đến khi chuyển Running. "
                 + "Quyền giống POST /check-in.");
 
+        userApi.MapPut("/registrations/{registrationId:guid}/prize/bank-account", async (
+                Guid registrationId, SubmitPrizeBankAccountRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SubmitPrizeBankAccountCommand(
+                registrationId, body.BankName, body.AccountNumber, body.AccountHolder), ct)))
+            .WithSummary("VĐV trúng giải nhập / sửa số tài khoản nhận tiền thưởng")
+            .WithDescription("Body: { bankName, accountNumber, accountHolder }. Chỉ chủ đăng ký, khi status notified hoặc not_received.")
+            .Produces<RegistrationPrizeDto>();
+
+        userApi.MapPost("/registrations/{registrationId:guid}/prize/received", async (
+                Guid registrationId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ConfirmPrizeReceivedCommand(registrationId), ct)))
+            .WithSummary("VĐV xác nhận đã nhận tiền thưởng (paid → received)")
+            .Produces<RegistrationPrizeDto>();
+
+        userApi.MapPost("/registrations/{registrationId:guid}/prize/not-received", async (
+                Guid registrationId, ReportPrizeNotReceivedRequest? body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ReportPrizeNotReceivedCommand(
+                registrationId, body?.Note, body?.EvidenceLinks), ct)))
+            .WithSummary("VĐV báo chưa nhận được tiền thưởng (paid → not_received)")
+            .WithDescription(
+                "Body: { note? (≤ 500), evidenceLinks? (≤ 5 URL) }. Tạo báo cáo gửi Manager và khiếu nại gửi BTC "
+                + "(tiêu đề «Người chạy chưa nhận thưởng»).")
+            .Produces<RegistrationPrizeDto>();
+
         userApi.MapPost("/registrations/{registrationId:guid}/kit-not-received", async (
                 Guid registrationId, ReportKitNotReceivedRequest? body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ReportKitNotReceivedCommand(registrationId, body?.Note), ct)))
@@ -763,12 +757,12 @@ public static class EventModule
             IMediator mediator,
             CancellationToken ct) =>
         {
-            var result = await mediator.Send(new CreateComplaintCommand(
-                body.EventId, body.DistanceId, body.Title, body.Content, body.EvidenceLinks, body.Category, body.Details), ct);
+            var result = await mediator.Send(new CreateComplaintCommand(body.EventId, body.DistanceId, body.Title, body.Content, body.EvidenceLinks, body.Category), ct);
             return Results.Created($"/api/v1/event/complaints/detail?complaintId={result.Id}", result);
         })
         .WithSummary("VĐV gửi thông tin khiếu nại tới BTC")
-        .WithDescription("Body: { eventId, distanceId, category?, title, content, details?, evidenceLinks (1–5 URL HTTP/HTTPS) }.")
+        .WithDescription("Body: { eventId, distanceId, category?, title, content, evidenceLinks (1–5 URL HTTP/HTTPS) }. "
+            + "category: result-time | ranking | missing-checkpoint | disqualification | certificate | registration-info | checkin-kit | organization | other (mặc định other).")
         .Produces<EventComplaintDto>(StatusCodes.Status201Created);
 
         userApi.MapPost("/{eventId:guid}/timing-reports", async (
@@ -788,12 +782,11 @@ public static class EventModule
             [FromQuery] string? status,
             [FromQuery] int? page,
             [FromQuery] int? pageSize,
-            [FromQuery] string? category,
             IMediator mediator,
             CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new GetMyComplaintsQuery(eventId, status, page ?? 1, pageSize ?? 10, category), ct)))
+            Results.Ok(await mediator.Send(new GetMyComplaintsQuery(eventId, status, page ?? 1, pageSize ?? 10), ct)))
         .WithSummary("VĐV xem danh sách khiếu nại của chính mình")
-        .WithDescription("Trả về danh sách khiếu nại có phân trang và lọc theo loại, trạng thái (Pending/Accepted/Rejected).");
+        .WithDescription("Trả về danh sách khiếu nại có phân trang và lọc theo trạng thái (Pending/Accepted/Rejected).");
 
         userApi.MapGet("/complaints/detail", async (
             [FromQuery] Guid complaintId, IMediator mediator, CancellationToken ct) =>
@@ -808,27 +801,6 @@ public static class EventModule
         .Produces<EventComplaintDto>()
         .Produces(StatusCodes.Status404NotFound)
         .Produces(StatusCodes.Status401Unauthorized);
-
-        // ── Endpoints Giải thưởng cho Runner ──
-        userApi.MapGet("/runner/awards", async (
-            [FromQuery] string? status,
-            [FromQuery] int? page,
-            [FromQuery] int? pageSize,
-            IMediator mediator,
-            CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListMyPrizeAwardsQuery(status, page ?? 1, pageSize ?? 10), ct)))
-            .WithSummary("VĐV xem danh sách giải thưởng, tổng tiền đã nhận và trạng thái chi thưởng (phân trang)");
-
-        userApi.MapPut("/runner/awards/{awardId:guid}/bank-info", async (
-            Guid awardId, SubmitRunnerAwardBankRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new SubmitRunnerAwardBankInfoCommand(
-                awardId, body.BankName, body.BankAccountNumber, body.BankAccountHolder, body.BankNote, body.ApplyToAllPending), ct)))
-            .WithSummary("VĐV gửi/cập nhật tài khoản ngân hàng nhận thưởng");
-
-        userApi.MapPost("/runner/awards/{awardId:guid}/confirm-received", async (
-            Guid awardId, ConfirmRunnerAwardRequest? body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ConfirmRunnerAwardReceivedCommand(awardId, body?.Note), ct)))
-            .WithSummary("VĐV xác nhận đã nhận tiền/quà thưởng từ Ban tổ chức");
 
         // Manager: duyệt/từ chối giải + catalog gói (promo / duration / capacity). Admin giữ IAM + hệ thống.
         var managerApi = app.MapGroup("/api/v1/event/manager")
@@ -1025,6 +997,9 @@ public static class EventModule
     private sealed record DecideAppealRequest(string? Note);
     private sealed record StaffTimingReportRequest(
         Guid DistanceId, string? BibNumber, string Title, string Content, IReadOnlyList<string>? EvidenceLinks);
+    private sealed record ReplaceEventPrizesRequest(IReadOnlyList<EventPrizeInput>? Prizes);
+    private sealed record SubmitPrizeBankAccountRequest(string BankName, string AccountNumber, string AccountHolder);
+    private sealed record ReportPrizeNotReceivedRequest(string? Note, IReadOnlyList<string>? EvidenceLinks);
     private sealed record CreateReportRequest(string Category, string Title, string Content, IReadOnlyList<string>? EvidenceLinks);
     private sealed record HandleReportRequest(string Decision, string Note);
     private sealed record SubmitAppealRequest(string Message, IReadOnlyList<string>? EvidenceLinks);
@@ -1049,7 +1024,6 @@ public static class EventModule
         OrganizerDto? Organizer,
         object? Rules,
         object? TicketPricing = null,
-        object? Rewards = null,
         bool SetRegistrationWindow = false,
         DateTime? RegistrationOpensAtUtc = null,
         DateTime? RegistrationClosesAtUtc = null,
@@ -1122,25 +1096,7 @@ public static class EventModule
     }
 
     // ĐÃ CHUYỂN VÀO TRONG CLASS EventModule
-    private sealed record CreateComplaintRequest(
-        Guid EventId,
-        Guid DistanceId,
-        string Title,
-        string Content,
-        IReadOnlyList<string>? EvidenceLinks,
-        string? Category = null,
-        IReadOnlyDictionary<string, string>? Details = null);
+    private sealed record CreateComplaintRequest(Guid EventId, Guid DistanceId, string Title, string Content, IReadOnlyList<string>? EvidenceLinks, string? Category = null);
     private sealed record ReplyComplaintRequest(string ResponseContent, string Decision);
     private sealed record SetDistanceResultsPublishedRequest(bool Published);
-    private sealed record SavePrizeTiersRequest(IReadOnlyList<SavePrizeTierInput>? Tiers);
-    private sealed record GrantPrizeAwardsRequest(IReadOnlyList<GrantPrizeAwardInput>? Items);
-    private sealed record MarkPrizePaidRequest(string? PaymentMethod, string? TransferReference, string? ReceiptUrl, string? Note);
-    private sealed record CancelPrizeAwardRequest(string? Reason);
-    private sealed record SubmitRunnerAwardBankRequest(
-        string BankName,
-        string BankAccountNumber,
-        string BankAccountHolder,
-        string? BankNote = null,
-        bool ApplyToAllPending = false);
-    private sealed record ConfirmRunnerAwardRequest(string? Note = null);
 }

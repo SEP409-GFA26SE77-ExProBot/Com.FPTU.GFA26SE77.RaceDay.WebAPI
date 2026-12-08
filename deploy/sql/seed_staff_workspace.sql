@@ -48,7 +48,7 @@ INSERT INTO event.race_events (
   "Id", "OrganizerUserId", "Name", "Tagline", "Location", coord_lat, coord_lng,
   "EventDate", "EndDate", "StartTime", "Status", org_name, org_email, org_phone,
   org_verified, "TotalRunnersCap", "TicketPricingJson", "MerchandiseJson",
-  "RulesJson", "RewardsJson", "Description", "CreatedAtUtc", "UpdatedAtUtc",
+  "RulesJson", "Description", "CreatedAtUtc", "UpdatedAtUtc",
   "RegistrationOpensAtUtc", "RegistrationClosesAtUtc"
 )
 SELECT '5aff0000-0000-4000-8000-000000000100', user_id,
@@ -56,7 +56,7 @@ SELECT '5aff0000-0000-4000-8000-000000000100', user_id,
   'Hồ Hoàn Kiếm, Hà Nội', 21.0285, 105.8542,
   DATE '2026-12-20', DATE '2026-12-20', TIME '06:00:00', 'RegistrationOpen',
   'RaceDay Demo', 'cuong.le@raceday.vn', '0904000004', true, 20,
-  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
+  '{"currency":"VND"}'::jsonb, '{}'::jsonb, '{}'::jsonb,
   'Dữ liệu local dành riêng để kiểm thử staff checkpoint trong simulation.',
   now(), now(), TIMESTAMPTZ '2026-11-01 00:00:00+00', TIMESTAMPTZ '2026-12-19 00:00:00+00'
 FROM iam.users WHERE username = 'cuong.le'

@@ -140,7 +140,6 @@ public sealed class CreateRaceEventCommandHandler(
             ticketPricingJson: null,
             merchandiseJson: null,
             rulesJson: RaceEventDtoMapper.SerializeOptional(request.Rules),
-            rewardsJson: null,
             bannerImage: request.BannerImage);
 
         var distances = request.Distances.Select(d =>

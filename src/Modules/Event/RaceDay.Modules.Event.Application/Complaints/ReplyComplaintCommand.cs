@@ -81,8 +81,6 @@ public sealed class ReplyComplaintCommandHandler(
             complaint.CreatedAtUtc,
             complaint.RepliedAtUtc,
             ComplaintSources.ToApi(complaint.Source),
-            complaint.BibNumber,
-            complaint.Category,
-            complaint.GetDetails());
+            complaint.BibNumber, ComplaintCategories.ToApi(complaint.Category));
     }
 }

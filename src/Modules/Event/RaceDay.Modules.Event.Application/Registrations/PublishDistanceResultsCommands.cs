@@ -1,6 +1,7 @@
 using FluentValidation;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -96,9 +97,15 @@ public sealed class GetDistanceResultsPublishStatusQueryHandler(
             finishedCount);
 }
 
+/// <summary>
+/// Công bố: tạo danh sách trúng giải (nếu cự ly chưa có). Hủy công bố: xóa danh sách trúng giải, bị chặn khi BTC
+/// đã chuyển tiền thưởng cho ít nhất một VĐV của cự ly.
+/// </summary>
 public sealed class SetDistanceResultsPublishedCommandHandler(
     IRaceEventRepository events,
     IEventRegistrationRepository registrations,
+    IEventPrizeRepository prizes,
+    IEventPrizeAwardRepository prizeAwards,
     IEventUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
     IEventBus eventBus)
@@ -111,18 +118,48 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
         var race = await GetDistanceResultsPublishStatusQueryHandler.LoadAuthorizedEventAsync(
             request.EventId, events, currentUser, cancellationToken);
         var distance = race.GetDistance(request.DistanceId);
+        var now = DateTime.UtcNow;
+        var existingAwards = await prizeAwards.ListByDistanceAsync(distance.Id, cancellationToken);
+        IReadOnlyList<Domain.Prizes.EventPrizeAward> createdAwards = [];
 
         if (request.Published)
         {
-            distance.PublishResults(DateTime.UtcNow);
+            distance.PublishResults(now);
+            // Cự ly công bố trước khi có tính năng trao giải (hoặc chưa có ai trúng): tính lúc này.
+            if (existingAwards.Count == 0)
+            {
+                var eventPrizes = await prizes.ListByEventAsync(race.Id, cancellationToken);
+                var eventRegistrations = await registrations.ListByEventAsync(race.Id, cancellationToken);
+                createdAwards = PrizeAwarding.Compute(distance.Id, eventPrizes, eventRegistrations, now);
+                await prizeAwards.AddRangeAsync(createdAwards, cancellationToken);
+            }
         }
         else
         {
+            if (existingAwards.Any(a => a.HasBeenPaid))
+            {
+                throw new DomainException(
+                    $"Đã có VĐV cự ly «{distance.Name}» được chuyển tiền thưởng nên không thể hủy công bố kết quả.");
+            }
+
+            prizeAwards.RemoveRange(existingAwards);
             distance.UnpublishResults();
         }
 
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        if (createdAwards.Count > 0)
+        {
+            await EventAudit.PublishAsync(eventBus, EventAudit.PrizeAwardsCreated, currentUser.UserId!.Value,
+                "EventDistance", distance.Id,
+                new { request.EventId, distanceName = distance.Name, count = createdAwards.Count }, cancellationToken);
+        }
+        else if (!request.Published && existingAwards.Count > 0)
+        {
+            await EventAudit.PublishAsync(eventBus, EventAudit.PrizeAwardsCleared, currentUser.UserId!.Value,
+                "EventDistance", distance.Id,
+                new { request.EventId, distanceName = distance.Name, count = existingAwards.Count }, cancellationToken);
+        }
 
         var finished = await GetDistanceResultsPublishStatusQueryHandler.CountFinishedAsync(
             registrations, request.EventId, request.DistanceId, cancellationToken);
