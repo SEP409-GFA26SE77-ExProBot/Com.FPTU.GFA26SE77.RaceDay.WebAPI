@@ -20,6 +20,25 @@ namespace RaceDay.Modules.Finance.UnitTests;
 public sealed class ReconciliationAndLateRefundTests
 {
     [Fact]
+    public async Task PayoutConfirmationRetryDoesNotDebitTwice()
+    {
+        var owner = Guid.NewGuid(); var eventId = Guid.NewGuid();
+        var payout = PayoutRequest.Create(eventId, owner, "Race", 570000, null, "MB", "0012345678", "A", null, null, "970422");
+        payout.Approve();
+        var ledger = EventLedger.Create(eventId, owner, "Race", "VND");
+        ledger.CreditTicketSale(2000000); ledger.ReservePayout(570000);
+        var handler = new RaceDay.Modules.Finance.Application.Admin.ConfirmTransferAdminPayoutCommandHandler(
+            new InMemoryPayoutRepo(payout), new InMemoryLedgerRepo([ledger]), new FakeEventFinanceQuery([], []),
+            new StubFinanceUow(), new StubUser(Guid.NewGuid(), false, true));
+        var command = new RaceDay.Modules.Finance.Application.Admin.ConfirmTransferAdminPayoutCommand(payout.Id, "https://example.invalid/receipt");
+        await handler.Handle(command, default);
+        await handler.Handle(command, default);
+        Assert.Equal(570000, ledger.WithdrawnTotal);
+        Assert.Equal(0, ledger.PayoutPending);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(command with { ReceiptUrl="https://example.invalid/other" }, default));
+    }
+
+    [Fact]
     public async Task LatePaymentRefundHandler_Creates_Pending_Manager_Claim_And_Is_Idempotent()
     {
         var refunds = new InMemoryRefundRepo();
@@ -339,9 +358,9 @@ public sealed class ReconciliationAndLateRefundTests
         public void Update(EventLedger ledger) { }
     }
 
-    private sealed class InMemoryPayoutRepo : IPayoutRequestRepository
+    private sealed class InMemoryPayoutRepo(PayoutRequest? payout = null) : IPayoutRequestRepository
     {
-        public Task<PayoutRequest?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => Task.FromResult<PayoutRequest?>(null);
+        public Task<PayoutRequest?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => Task.FromResult(payout?.Id == id ? payout : null);
         public Task<IReadOnlyList<PayoutRequest>> ListByOrganizerAsync(Guid organizerUserId, Guid? eventId, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<PayoutRequest>>([]);
         public Task<IReadOnlyList<PayoutRequest>> ListPendingAsync(CancellationToken cancellationToken = default)

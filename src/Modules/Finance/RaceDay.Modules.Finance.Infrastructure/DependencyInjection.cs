@@ -14,6 +14,9 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddFinanceInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
+        services.AddMemoryCache();
+        services.AddHttpClient("bank-verification", client => client.Timeout = TimeSpan.FromSeconds(15));
+        services.AddSingleton<RaceDay.Modules.Finance.Application.Wallet.IBankVerification, BankVerification>();
         services.AddDbContext<FinanceDbContext>(options =>
             options.UseNpgsql(
                 configuration.GetConnectionString("Postgres"),

@@ -6,7 +6,9 @@ public sealed record BankAccountDto(
     string AccountHolderName,
     string? Branch = null,
     string? TransferNote = null,
-    string? Bin = null);
+    string? Bin = null,
+    DateTime? VerifiedAtUtc = null,
+    string? VerificationToken = null);
 
 public sealed record EventLedgerDto(
     Guid EventId,
