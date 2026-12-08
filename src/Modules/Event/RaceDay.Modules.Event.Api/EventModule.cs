@@ -339,7 +339,18 @@ public static class EventModule
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
             .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
             .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
+                + "StartTime của giải = giờ xuất phát sớm nhất của các cự ly; giải đang mở ĐK chuyển sang Closed. "
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
+            .Produces<SimulationStartNowDto>();
+
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-check-in", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SimulationStartNowCommand(
+                eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
+            .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
+            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
+                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. StartTime của giải được cập nhật, giải đang mở ĐK chuyển sang Closed. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật.")
             .Produces<SimulationStartNowDto>();
 
         organizerApi.MapGet("/{eventId:guid}/suspension", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
@@ -921,7 +932,13 @@ public static class EventModule
         durationApi.MapPost("/", async (CreatePackageDurationRequest body, IMediator mediator, CancellationToken ct) =>
         {
             var result = await mediator.Send(
-                new CreatePackageDurationCommand(body.Name, body.Months, body.Price, body.SortOrder), ct);
+                new CreatePackageDurationCommand(
+                    body.Name,
+                    body.Months,
+                    body.Price,
+                    body.SortOrder,
+                    body.EffectiveFromUtc,
+                    body.EffectiveToUtc), ct);
             return Results.Created($"/api/v1/event/manager/package-durations/{result.Id}", result);
         })
         .WithSummary("Tạo thời hạn gói (Manager)")
@@ -929,8 +946,24 @@ public static class EventModule
 
         durationApi.MapPatch("/{id:guid}", async (Guid id, UpdatePackageDurationRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpdatePackageDurationCommand(
-                id, body.Name, body.Price, body.SortOrder, body.Active), ct)))
+                id,
+                body.Name,
+                body.Price,
+                body.SortOrder,
+                body.Active,
+                body.EffectiveFromUtc,
+                body.ClearEffectiveFrom ?? false,
+                body.EffectiveToUtc,
+                body.ClearEffectiveTo ?? false), ct)))
             .WithSummary("Cập nhật thời hạn gói (Manager)");
+
+        durationApi.MapDelete("/{id:guid}", async (Guid id, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new DeletePackageDurationCommand(id), ct);
+            return Results.NoContent();
+        })
+        .WithSummary("Xóa thời hạn gói chưa có đơn đăng ký (Manager)")
+        .Produces(StatusCodes.Status204NoContent);
 
         var capacityApi = app.MapGroup("/api/v1/event/manager/package-capacities")
             .WithTags(ApiTags.EventManager)
@@ -944,7 +977,13 @@ public static class EventModule
         capacityApi.MapPost("/", async (CreatePackageCapacityRequest body, IMediator mediator, CancellationToken ct) =>
         {
             var result = await mediator.Send(
-                new CreatePackageCapacityCommand(body.Name, body.MaxParticipants, body.AddOnFee, body.SortOrder), ct);
+                new CreatePackageCapacityCommand(
+                    body.Name,
+                    body.MaxParticipants,
+                    body.AddOnFee,
+                    body.SortOrder,
+                    body.EffectiveFromUtc,
+                    body.EffectiveToUtc), ct);
             return Results.Created($"/api/v1/event/manager/package-capacities/{result.Id}", result);
         })
         .WithSummary("Tạo quy mô VĐV gói (Manager)")
@@ -952,8 +991,24 @@ public static class EventModule
 
         capacityApi.MapPatch("/{id:guid}", async (Guid id, UpdatePackageCapacityRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpdatePackageCapacityCommand(
-                id, body.Name, body.AddOnFee, body.SortOrder, body.Active), ct)))
+                id,
+                body.Name,
+                body.AddOnFee,
+                body.SortOrder,
+                body.Active,
+                body.EffectiveFromUtc,
+                body.ClearEffectiveFrom ?? false,
+                body.EffectiveToUtc,
+                body.ClearEffectiveTo ?? false), ct)))
             .WithSummary("Cập nhật quy mô VĐV gói (Manager)");
+
+        capacityApi.MapDelete("/{id:guid}", async (Guid id, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new DeletePackageCapacityCommand(id), ct);
+            return Results.NoContent();
+        })
+        .WithSummary("Xóa quy mô VĐV gói chưa có đơn đăng ký (Manager)")
+        .Produces(StatusCodes.Status204NoContent);
 
         return app;
     }
@@ -1007,10 +1062,38 @@ public static class EventModule
     private sealed record ApproveRegistrationRequest(string? BibNumber);
     private sealed record CreatePromoCodeRequest(string Code, decimal PercentOff, DateTime? ExpiresAtUtc, int? MaxRedemptions);
     private sealed record UpdatePromoCodeRequest(bool? Active, DateTime? ExpiresAtUtc, bool? ClearExpiry, int? MaxRedemptions, bool? ClearMaxRedemptions);
-    private sealed record CreatePackageDurationRequest(string Name, int Months, decimal Price, int? SortOrder);
-    private sealed record UpdatePackageDurationRequest(string? Name, decimal? Price, int? SortOrder, bool? Active);
-    private sealed record CreatePackageCapacityRequest(string Name, int MaxParticipants, decimal AddOnFee, int? SortOrder);
-    private sealed record UpdatePackageCapacityRequest(string? Name, decimal? AddOnFee, int? SortOrder, bool? Active);
+    private sealed record CreatePackageDurationRequest(
+        string Name,
+        int Months,
+        decimal Price,
+        int? SortOrder,
+        DateTime? EffectiveFromUtc = null,
+        DateTime? EffectiveToUtc = null);
+    private sealed record UpdatePackageDurationRequest(
+        string? Name,
+        decimal? Price,
+        int? SortOrder,
+        bool? Active,
+        DateTime? EffectiveFromUtc = null,
+        bool? ClearEffectiveFrom = null,
+        DateTime? EffectiveToUtc = null,
+        bool? ClearEffectiveTo = null);
+    private sealed record CreatePackageCapacityRequest(
+        string Name,
+        int MaxParticipants,
+        decimal AddOnFee,
+        int? SortOrder,
+        DateTime? EffectiveFromUtc = null,
+        DateTime? EffectiveToUtc = null);
+    private sealed record UpdatePackageCapacityRequest(
+        string? Name,
+        decimal? AddOnFee,
+        int? SortOrder,
+        bool? Active,
+        DateTime? EffectiveFromUtc = null,
+        bool? ClearEffectiveFrom = null,
+        DateTime? EffectiveToUtc = null,
+        bool? ClearEffectiveTo = null);
 
     private sealed record UpdateDraftProfileRequest(
         string? Name,

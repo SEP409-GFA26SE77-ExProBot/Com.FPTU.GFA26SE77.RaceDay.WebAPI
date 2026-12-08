@@ -20,6 +20,7 @@ public sealed class PayoutRequest : AggregateRoot
     public string? Note { get; private set; }
     public PayoutRequestStatus Status { get; private set; } = PayoutRequestStatus.Pending;
     public string? RejectReason { get; private set; }
+    public string? Bin { get; private set; }
     public string BankName { get; private set; } = string.Empty;
     public string AccountNumber { get; private set; } = string.Empty;
     public string AccountHolderName { get; private set; } = string.Empty;
@@ -44,7 +45,7 @@ public sealed class PayoutRequest : AggregateRoot
         string accountNumber,
         string accountHolderName,
         string? branch,
-        string? transferNote)
+        string? transferNote, string? bin = null)
     {
         if (amount <= 0)
         {
@@ -54,6 +55,7 @@ public sealed class PayoutRequest : AggregateRoot
         var now = DateTime.UtcNow;
         return new PayoutRequest
         {
+            Bin = bin,
             EventId = eventId,
             OrganizerUserId = organizerUserId,
             EventName = eventName.Trim(),

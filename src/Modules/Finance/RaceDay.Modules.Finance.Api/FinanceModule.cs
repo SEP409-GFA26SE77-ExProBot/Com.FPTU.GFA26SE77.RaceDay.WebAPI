@@ -54,6 +54,13 @@ public static class FinanceModule
         organizer.MapGet("/events/ledgers", async (IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ListEventLedgersQuery(), ct)));
 
+        organizer.MapGet("/banks", async (IBankVerification verification, CancellationToken ct) =>
+            Results.Ok(await verification.BanksAsync(ct))).RequireAuthorization(AuthPolicies.HumanUser);
+        organizer.MapPost("/bank-account/verify", async (VerifyBankRequest body, IBankVerification verification,
+            RaceDay.Shared.Application.Abstractions.ICurrentUserAccessor user, CancellationToken ct) =>
+            Results.Ok(await verification.VerifyAsync(user.UserId ?? throw new RaceDay.Shared.Domain.Exceptions.DomainException("Cần đăng nhập."), body, ct)))
+            .RequireAuthorization(AuthPolicies.HumanUser);
+
         organizer.MapPut("/bank-account", async (BankAccountDto body, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new SaveOrganizerBankAccountCommand(body), ct)))
             .WithSummary("Lưu TKNH giải ngân (user-level; fallback event beneficiary)");
@@ -105,6 +112,10 @@ public static class FinanceModule
             Results.Ok(await m.Send(new CreateRefundCommand(body), ct)))
             .WithSummary("Chỉ SystemErrorClaim — tạo khiếu nại chờ Manager/Admin duyệt (100%); lý do khác từ chối");
 
+        runner.MapPut("/refunds/{id:guid}/bank-account", async (Guid id, BankAccountDto body, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new SaveRefundBankAccountCommand(id, body), ct)))
+            .WithSummary("Runner bổ sung/sửa tài khoản nhận hoàn khi yêu cầu còn chờ duyệt");
+
         // Manager (hoặc Admin) duyệt giải ngân — không để PublicUser.
         var manager = app.MapGroup("/api/v1/finance/manager")
             .WithTags(ApiTags.Finance)
@@ -129,17 +140,19 @@ public static class FinanceModule
 
         manager.MapGet("/system-error-refunds", async (bool? pendingOnly, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ListSystemErrorRefundsQuery(pendingOnly != false), ct)))
-            .WithSummary("Danh sách khiếu nại hoàn 100% do lỗi hệ thống (chờ duyệt mặc định)");
+            .WithSummary("Danh sách hoàn tiền (lỗi hệ thống, thanh toán muộn, BTC từ chối); chờ xử lý mặc định");
 
         manager.MapPost("/system-error-refunds/{id:guid}/approve", async (Guid id, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ApproveSystemErrorRefundCommand(id), ct)))
-            .WithSummary("Xác minh lỗi hệ thống → hoàn 100% + hủy slot/BIB");
+            .WithSummary("Duyệt hoàn → giữ tiền, hủy vé/BIB; chưa ghi nhận đã chuyển tiền");
+
+        manager.MapPost("/system-error-refunds/{id:guid}/confirm-transfer", async (Guid id, ConfirmTransferBody body, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new ConfirmRefundTransferCommand(id, body.ReceiptUrl), ct)))
+            .WithSummary("Xác nhận đã chuyển khoản hoàn tiền thủ công, bắt buộc URL biên nhận");
 
         manager.MapPost("/system-error-refunds/{id:guid}/reject", async (Guid id, RejectBody body, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new RejectSystemErrorRefundCommand(id, body.Reason), ct)))
             .WithSummary("Từ chối khiếu nại lỗi hệ thống");
-
-        MapOpsReconciliationAndSettlement(manager, requireAdmin: false);
 
         // Admin-only reconciliation & settlement under /admin/v1/finance (blocked on public Gateway).
         var admin = app.MapGroup("/admin/v1/finance")

@@ -30,7 +30,7 @@ public sealed class ListPayoutRequestsQueryHandler(
         p.Note,
         p.Status.ToString().ToLowerInvariant(),
         p.RejectReason,
-        new BankAccountDto(p.BankName, p.AccountNumber, p.AccountHolderName, p.Branch, p.TransferNote),
+        new BankAccountDto(p.BankName, p.AccountNumber, p.AccountHolderName, p.Branch, p.TransferNote, p.Bin),
         p.CreatedAtUtc,
         p.UpdatedAtUtc,
         p.TransferredAtUtc,
@@ -44,7 +44,8 @@ public sealed class CreatePayoutCommandValidator : AbstractValidator<CreatePayou
     public CreatePayoutCommandValidator()
     {
         RuleFor(x => x.Body.EventId).NotEmpty();
-        RuleFor(x => x.Body.Amount).GreaterThan(0);
+        RuleFor(x => x.Body.Amount).GreaterThan(0).LessThanOrEqualTo(9999999999999m)
+            .Must(amount => amount == decimal.Truncate(amount));
     }
 }
 
@@ -75,28 +76,13 @@ public sealed class CreatePayoutCommandHandler(
         }
 
         var bank = await banks.GetByUserAsync(userId, cancellationToken);
-        // Fallback: event beneficiary from create-event wizard
-        string bankName, accountNumber, holder, branch, note;
-        if (bank is not null)
-        {
-            bankName = bank.BankName;
-            accountNumber = bank.AccountNumber;
-            holder = bank.AccountHolderName;
-            branch = bank.Branch ?? "";
-            note = bank.TransferNote ?? "";
-        }
-        else if (!string.IsNullOrWhiteSpace(ev.AccountNumber) && !string.IsNullOrWhiteSpace(ev.BankName))
-        {
-            bankName = ev.BankName!;
-            accountNumber = ev.AccountNumber!;
-            holder = ev.AccountHolder ?? ev.Name;
-            branch = ev.BankBranch ?? "";
-            note = ev.TransferNote ?? "";
-        }
-        else
-        {
-            throw new DomainException("Cần lưu tài khoản ngân hàng trước khi rút.");
-        }
+        if (bank?.VerifiedAtUtc is null || string.IsNullOrWhiteSpace(bank.Bin))
+            throw new DomainException("Vui lòng kiểm tra và lưu tài khoản ngân hàng tại Ví & giải ngân trước khi gửi yêu cầu.");
+        var bankName = bank.BankName;
+        var accountNumber = bank.AccountNumber;
+        var holder = bank.AccountHolderName;
+        var branch = bank.Branch;
+        var note = bank.TransferNote;
 
         var ledger = await ledgers.GetByEventIdAsync(body.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy túi tiền của giải (chưa có vé paid).");
@@ -128,7 +114,7 @@ public sealed class CreatePayoutCommandHandler(
             accountNumber,
             holder,
             string.IsNullOrWhiteSpace(branch) ? null : branch,
-            string.IsNullOrWhiteSpace(note) ? null : note);
+            string.IsNullOrWhiteSpace(note) ? null : note, bank.Bin);
         await payouts.AddAsync(payout, cancellationToken);
         await uow.SaveChangesAsync(cancellationToken);
         return ListPayoutRequestsQueryHandler.Map(payout);

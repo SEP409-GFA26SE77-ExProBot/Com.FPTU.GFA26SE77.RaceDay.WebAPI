@@ -39,6 +39,18 @@ public sealed class SubmitRaceEventCommandHandler(
             throw new DomainException("Cần cập nhật email ban tổ chức thật trước khi gửi duyệt.");
         }
 
+        if (!race.RegistrationOpensAtUtc.HasValue || !race.RegistrationClosesAtUtc.HasValue)
+        {
+            throw new DomainException(
+                "Cần thiết lập đầy đủ thời điểm mở và đóng đăng ký ở mục Thông tin cơ bản trước khi gửi duyệt.");
+        }
+
+        RaceDay.Modules.Event.Domain.Events.TicketPricingValidator.Validate(
+            race.TicketPricingJson,
+            race.RegistrationOpensAtUtc,
+            race.RegistrationClosesAtUtc,
+            requireRegistrationWindow: true);
+
         race.SubmitForApproval();
         events.Update(race);
         await eventBus.PublishAsync(

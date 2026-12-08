@@ -6,7 +6,9 @@ public sealed record BankAccountDto(
     string AccountHolderName,
     string? Branch = null,
     string? TransferNote = null,
-    string? Bin = null);
+    string? Bin = null,
+    DateTime? VerifiedAtUtc = null,
+    string? VerificationToken = null);
 
 public sealed record EventLedgerDto(
     Guid EventId,
@@ -80,7 +82,11 @@ public sealed record RefundRequestDto(
     bool IsSystemErrorClaim = false,
     decimal PaidAmount = 0,
     decimal RefundPercent = 0,
-    Guid? UserId = null);
+    Guid? UserId = null,
+    BankAccountDto? BankAccount = null,
+    string? ReceiptUrl = null,
+    DateTime? ApprovedAt = null,
+    DateTime? TransferredAt = null);
 
 public sealed record ManagerSystemErrorRefundDto(
     Guid Id,
@@ -105,7 +111,11 @@ public sealed record ManagerSystemErrorRefundDto(
     string? ReasonText = null,
     IReadOnlyList<string>? EvidenceUrls = null,
     /// <summary>system_error | late_payment</summary>
-    string ClaimCategory = "system_error");
+    string ClaimCategory = "system_error",
+    BankAccountDto? BankAccount = null,
+    string? ReceiptUrl = null,
+    DateTime? ApprovedAt = null,
+    DateTime? TransferredAt = null);
 
 public sealed record CreateRefundRequestDto(
     Guid PaymentId,
@@ -113,7 +123,8 @@ public sealed record CreateRefundRequestDto(
     Guid? EventId = null,
     decimal? Amount = null,
     /// <summary>Khiếu nại lỗi hệ thống → hoàn 100% (bỏ qua mốc ngày).</summary>
-    bool SystemErrorClaim = false);
+    bool SystemErrorClaim = false,
+    BankAccountDto? BankAccount = null);
 
 public sealed record AdminPayoutRequestDto(
     Guid Id,

@@ -41,7 +41,7 @@ services:
     env_file:
       - ../.env
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_URLS: http://+:8080
       # Override host .env (localhost) → tên service trong Docker network
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=postgres;Username=postgres;Password=postgres
@@ -53,13 +53,15 @@ services:
       Frontend__UserAppUrl: http://localhost:3000/login
       PayOS__PublicApiBaseUrl: http://localhost:5080
       PayOS__LinkTtlMinutes: "15"
-      # OCR service chạy trên host (:8089). Windows/Mac Docker → host.docker.internal
-      Photo__Ocr__BaseUrl: http://host.docker.internal:8089
-      Photo__Ocr__ServiceKey: dev-ocr-key-change-me
+      # OCR service:
+      # - Host Windows (.venv): http://host.docker.internal:8089 (mac dinh)
+      # - Docker chung compose (--profile ocr): set PHOTO_OCR_BASE_URL=http://photo-ocr:8089
+      Photo__Ocr__BaseUrl: ${PHOTO_OCR_BASE_URL:-http://host.docker.internal:8089}
+      Photo__Ocr__ServiceKey: ${PHOTO_OCR_SERVICE_KEY:-dev-ocr-key-change-me}
       Photo__Ocr__ThresholdAuto: "0.85"
       Photo__Ocr__ThresholdReviewMin: "0.50"
-      # Khớp OCR MAX_INFLIGHT=3 (overlap YOLO CUDA + Paddle CPU).
-      Photo__Ocr__WorkerMaxParallel: "3"
+      # Khớp OCR MAX_INFLIGHT (3 khi host CUDA+CPU; 2 khi chạy Docker CPU/VPS).
+      Photo__Ocr__WorkerMaxParallel: "${PHOTO_OCR_MAX_INFLIGHT:-3}"
       Photo__Ocr__WorkerIdleDelaySeconds: "1"
       # 0 = không sleep giữa wave OCR
       Photo__Ocr__WorkerBusyDelaySeconds: "0"
@@ -76,5 +78,43 @@ services:
       rabbitmq:
         condition: service_started
 
+  # Optional: chạy chung OCR trong Docker:
+  #   PHOTO_OCR_BASE_URL=http://photo-ocr:8089 docker compose -f deploy/docker-compose.yml --profile api --profile ocr up -d --build
+  # Hoặc trên Windows: .\deploy\dev-up.ps1 -PhotoOcrDocker
+  photo-ocr:
+    profiles: ["ocr"]
+    build:
+      context: ../../SEP_Service_Photo
+      dockerfile: Dockerfile
+      args:
+        TORCH_INDEX_URL: ${PHOTO_OCR_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+    restart: unless-stopped
+    ports:
+      - "8089:8089"
+    mem_limit: ${PHOTO_OCR_MEM_LIMIT:-3584m}
+    cpus: ${PHOTO_OCR_CPUS:-2.5}
+    environment:
+      OCR_SERVICE_KEY: ${PHOTO_OCR_SERVICE_KEY:-dev-ocr-key-change-me}
+      OCR_AUTH_DISABLED: ${PHOTO_OCR_AUTH_DISABLED:-false}
+      OCR_MOCK: ${PHOTO_OCR_MOCK:-0}
+      OCR_DEVICE: ${PHOTO_OCR_DEVICE:-auto}
+      YOLO_DEVICE: ${PHOTO_OCR_YOLO_DEVICE:-}
+      MAX_INFLIGHT: ${PHOTO_OCR_MAX_INFLIGHT:-2}
+      MAX_IMAGE_SIDE: ${PHOTO_OCR_MAX_IMAGE_SIDE:-1280}
+      OCR_WARMUP_ON_START: "true"
+      HOST: 0.0.0.0
+      PORT: "8089"
+    volumes:
+      - photo_ocr_cache:/root/.paddlex
+      - photo_ocr_ultralytics:/root/.config/Ultralytics
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8089/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 18
+      start_period: 60s
+
 volumes:
   pgdata:
+  photo_ocr_cache:
+  photo_ocr_ultralytics:

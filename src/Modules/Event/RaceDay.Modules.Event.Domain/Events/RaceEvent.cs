@@ -181,7 +181,13 @@ public sealed class RaceEvent : AggregateRoot
     public void SetTicketPricingJson(string? ticketPricingJson)
     {
         EnsureEditable();
-        TicketPricingJson = string.IsNullOrWhiteSpace(ticketPricingJson) ? "{}" : ticketPricingJson;
+        var normalized = string.IsNullOrWhiteSpace(ticketPricingJson) ? "{}" : ticketPricingJson;
+        TicketPricingValidator.Validate(
+            normalized,
+            RegistrationOpensAtUtc,
+            RegistrationClosesAtUtc,
+            requireRegistrationWindow: normalized != "{}");
+        TicketPricingJson = normalized;
         Touch();
     }
 
@@ -466,23 +472,59 @@ public sealed class RaceEvent : AggregateRoot
     public void SetRegistrationWindow(DateTime? opensAtUtc, DateTime? closesAtUtc)
     {
         EnsurePackageNotExpired(DateTime.UtcNow);
-        if (Status is RaceEventStatus.Suspended or RaceEventStatus.Cancelled or RaceEventStatus.Completed)
+        if (Status is not (RaceEventStatus.Draft or RaceEventStatus.Rejected))
         {
-            throw new DomainException("Không thể đặt lịch ĐK ở trạng thái hiện tại.");
+            throw new DomainException(
+                "Chỉ có thể chỉnh sửa thời gian mở/đóng đăng ký khi giải ở trạng thái nháp hoặc bị từ chối. " +
+                "Sau khi gửi duyệt hoặc đã mở bán, hãy dùng nút Mở/Đóng đăng ký thủ công nếu cần.");
         }
 
-        if (opensAtUtc.HasValue && closesAtUtc.HasValue && closesAtUtc.Value < opensAtUtc.Value)
+        DateTime? normOpen = opensAtUtc is { } o
+            ? (o.Kind == DateTimeKind.Utc ? o : o.Kind == DateTimeKind.Local ? o.ToUniversalTime() : DateTime.SpecifyKind(o, DateTimeKind.Utc))
+            : null;
+        DateTime? normClose = closesAtUtc is { } c
+            ? (c.Kind == DateTimeKind.Utc ? c : c.Kind == DateTimeKind.Local ? c.ToUniversalTime() : DateTime.SpecifyKind(c, DateTimeKind.Utc))
+            : null;
+
+        if (normOpen.HasValue != normClose.HasValue)
         {
-            throw new DomainException("Thời điểm đóng ĐK phải sau thời điểm mở ĐK.");
+            throw new DomainException(
+                "Cần nhập đầy đủ cả thời điểm mở và thời điểm đóng đăng ký, hoặc bỏ trống cả hai.");
         }
 
-        if (closesAtUtc.HasValue && PackageExpiresAtUtc.HasValue && closesAtUtc.Value > PackageExpiresAtUtc.Value)
+        if (normOpen.HasValue && normClose.HasValue)
         {
-            throw new DomainException("Đóng đăng ký không được sau hạn gói tổ chức.");
+            if (normClose.Value <= normOpen.Value)
+            {
+                throw new DomainException("Thời điểm đóng đăng ký phải sau thời điểm mở đăng ký.");
+            }
+
+            var openDateVn = DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(normOpen.Value));
+            var closeDateVn = DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(normClose.Value));
+            if (openDateVn >= EventDate)
+            {
+                throw new DomainException("Thời điểm mở đăng ký phải trước ngày tổ chức giải.");
+            }
+
+            if (closeDateVn >= EventDate)
+            {
+                throw new DomainException("Thời điểm đóng đăng ký phải trước ngày tổ chức giải.");
+            }
+
+            if (PackageExpiresAtUtc.HasValue && normClose.Value > PackageExpiresAtUtc.Value)
+            {
+                throw new DomainException("Đóng đăng ký không được sau hạn gói tổ chức.");
+            }
         }
 
-        RegistrationOpensAtUtc = opensAtUtc;
-        RegistrationClosesAtUtc = closesAtUtc;
+        TicketPricingValidator.Validate(
+            TicketPricingJson,
+            normOpen,
+            normClose,
+            requireRegistrationWindow: false);
+
+        RegistrationOpensAtUtc = normOpen;
+        RegistrationClosesAtUtc = normClose;
         Touch();
     }
 
@@ -499,7 +541,30 @@ public sealed class RaceEvent : AggregateRoot
         }
 
         distance.RescheduleStart(startAt);
+        // Giờ xuất phát của giải = giờ xuất phát sớm nhất của các cự ly, để race_events.StartTime không còn null / lệch.
+        StartTime = EarliestStartTime;
         Touch();
+    }
+
+    /// <summary>
+    /// Mô phỏng: tới ngày thi đấu thì đóng đăng ký (RegistrationOpen → Closed) và kéo mốc đóng ĐK về <paramref name="utcNow"/>
+    /// nếu nó còn ở tương lai. Trạng thái khác giữ nguyên. Trả về true khi đã đóng.
+    /// </summary>
+    public bool CloseRegistrationForRaceDay(DateTime utcNow)
+    {
+        if (Status != RaceEventStatus.RegistrationOpen)
+        {
+            return false;
+        }
+
+        Status = RaceEventStatus.Closed;
+        if (!RegistrationClosesAtUtc.HasValue || RegistrationClosesAtUtc.Value > utcNow)
+        {
+            RegistrationClosesAtUtc = utcNow;
+        }
+
+        Touch();
+        return true;
     }
 
     public EventDistance GetDistance(Guid distanceId)

@@ -11,7 +11,9 @@ public sealed record ListPhotographerPhotosQuery(
     Guid EventId,
     string Bucket,
     int Page = 1,
-    int PageSize = 50) : IRequest<PagedPhotosDto>;
+    int PageSize = 50,
+    string? Bib = null,
+    string? Zone = null) : IRequest<PagedPhotosDto>;
 
 public sealed class ListPhotographerPhotosQueryHandler(
     IPhotoAssetRepository photos,
@@ -74,9 +76,9 @@ public sealed class ListPhotographerPhotosQueryHandler(
         var skip = (page - 1) * pageSize;
 
         var total = await photos.CountByEventAndStatusesAsync(
-            request.EventId, statuses, cancellationToken, publishedFilter);
+            request.EventId, statuses, cancellationToken, publishedFilter, request.Bib, request.Zone);
         var items = await photos.ListByEventAndStatusesAsync(
-            request.EventId, statuses, skip, pageSize, cancellationToken, publishedFilter);
+            request.EventId, statuses, skip, pageSize, cancellationToken, publishedFilter, request.Bib, request.Zone);
 
         return new PagedPhotosDto(
             items.Select(PhotoDtoMapper.ToListItem).ToList(),
@@ -114,7 +116,10 @@ public sealed class GetPhotographerPhotoDetailQueryHandler(
     }
 }
 
-public sealed record GetPhotoAnalyticsQuery(Guid EventId) : IRequest<PhotoAnalyticsDto>;
+public sealed record GetPhotoAnalyticsQuery(
+    Guid EventId,
+    string? Window = null,
+    DateOnly? Date = null) : IRequest<PhotoAnalyticsDto>;
 
 public sealed class GetPhotoAnalyticsQueryHandler(
     IPhotoAssetRepository photos,
@@ -133,7 +138,9 @@ public sealed class GetPhotoAnalyticsQueryHandler(
         var snap = await photos.GetEventAnalyticsSnapshotAsync(
             request.EventId,
             TimeSpan.FromMinutes(4),
-            cancellationToken);
+            cancellationToken,
+            request.Window,
+            request.Date);
 
         return new PhotoAnalyticsDto(
             TotalPhotos: snap.TotalPhotos,
@@ -178,6 +185,14 @@ public sealed class GetPhotoAnalyticsQueryHandler(
                 .ToList(),
             TopDiscardReasons: snap.TopDiscardReasons
                 .Select(r => new PhotoReasonCountDto(r.Code, r.Count))
+                .ToList(),
+            Window: snap.Window,
+            SelectedDate: snap.SelectedDate,
+            DailyThroughput: (snap.DailyThroughput ?? [])
+                .Select(d => new PhotoDailyPointDto(d.Date, d.Label, d.Matched, d.Review, d.Discarded, d.Failed))
+                .ToList(),
+            AvailableDates: (snap.AvailableDates ?? [])
+                .Select(d => new PhotoAvailableDateDto(d.Date, d.Label, d.Count))
                 .ToList());
     }
 }

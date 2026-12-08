@@ -25,16 +25,11 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
         int skip,
         int take,
         CancellationToken cancellationToken = default,
-        bool? isPublished = null)
+        bool? isPublished = null,
+        string? bibFilter = null,
+        string? zoneFilter = null)
     {
-        var q = db.Photos.AsNoTracking()
-            .Include(x => x.Tags)
-            .Where(x => x.EventId == eventId && statuses.Contains(x.Status));
-        if (isPublished is not null)
-        {
-            q = q.Where(x => x.IsPublished == isPublished.Value);
-        }
-
+        var q = BuildPhotographerFilterQuery(eventId, statuses, isPublished, bibFilter, zoneFilter);
         return await q
             .OrderByDescending(x => x.CreatedAtUtc)
             .Skip(skip)
@@ -46,7 +41,9 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
         Guid eventId,
         IReadOnlyCollection<PhotoStatus> statuses,
         CancellationToken cancellationToken = default,
-        bool? isPublished = null)
+        bool? isPublished = null,
+        string? bibFilter = null,
+        string? zoneFilter = null)
     {
         var q = db.Photos.AsNoTracking()
             .Where(x => x.EventId == eventId && statuses.Contains(x.Status));
@@ -55,7 +52,97 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
             q = q.Where(x => x.IsPublished == isPublished.Value);
         }
 
+        if (!string.IsNullOrWhiteSpace(bibFilter))
+        {
+            var b = bibFilter.Trim().ToUpperInvariant();
+            q = q.Where(x => x.Tags.Any(t => t.BibNormalized.Contains(b)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(zoneFilter))
+        {
+            var z = zoneFilter.Trim();
+            q = q.Where(x => x.Zone != null && x.Zone == z);
+        }
+
         return q.CountAsync(cancellationToken);
+    }
+
+    private IQueryable<PhotoAsset> BuildPhotographerFilterQuery(
+        Guid eventId,
+        IReadOnlyCollection<PhotoStatus> statuses,
+        bool? isPublished,
+        string? bibFilter,
+        string? zoneFilter)
+    {
+        var q = db.Photos.AsNoTracking()
+            .Include(x => x.Tags)
+            .Where(x => x.EventId == eventId && statuses.Contains(x.Status));
+        if (isPublished is not null)
+        {
+            q = q.Where(x => x.IsPublished == isPublished.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(bibFilter))
+        {
+            var b = bibFilter.Trim().ToUpperInvariant();
+            q = q.Where(x => x.Tags.Any(t => t.BibNormalized.Contains(b)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(zoneFilter))
+        {
+            var z = zoneFilter.Trim();
+            q = q.Where(x => x.Zone != null && x.Zone == z);
+        }
+
+        return q;
+    }
+
+    public async Task<PhotoAsset?> ClaimNextQueuedAsync(
+        string ocrJobId,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        if (db.Database.IsNpgsql())
+        {
+            var claimedIds = await db.Database
+                .SqlQuery<Guid>($"""
+                    UPDATE photo.photos
+                    SET "Status" = 'Processing',
+                        "OcrJobId" = {ocrJobId},
+                        "UpdatedAtUtc" = {now}
+                    WHERE "Id" = (
+                        SELECT "Id"
+                        FROM photo.photos
+                        WHERE "Status" = 'Queued'
+                        ORDER BY "CreatedAtUtc"
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING "Id"
+                    """)
+                .ToListAsync(cancellationToken);
+            if (claimedIds.Count == 0)
+            {
+                return null;
+            }
+
+            return await db.Photos
+                .Include(x => x.Tags)
+                .FirstOrDefaultAsync(x => x.Id == claimedIds[0], cancellationToken);
+        }
+
+        var next = await db.Photos
+            .Where(x => x.Status == PhotoStatus.Queued)
+            .OrderBy(x => x.CreatedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (next is null)
+        {
+            return null;
+        }
+
+        next.MarkProcessing(ocrJobId);
+        await db.SaveChangesAsync(cancellationToken);
+        return next;
     }
 
     public async Task<IReadOnlyList<PhotoAsset>> ListPendingForProcessAsync(
@@ -100,19 +187,35 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
     public async Task<PhotoAnalyticsSnapshot> GetEventAnalyticsSnapshotAsync(
         Guid eventId,
         TimeSpan stuckThreshold,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? window = null,
+        DateOnly? date = null)
     {
         var now = DateTime.UtcNow;
+        var vnOffset = TimeSpan.FromHours(7);
+        var nowVn = now + vnOffset;
         var stuckCutoff = now - stuckThreshold;
         var lastHour = now.AddHours(-1);
         var last24Hours = now.AddHours(-24);
 
-        var rows = await db.Photos.AsNoTracking()
+        var normWindow = (window ?? "all").Trim().ToLowerInvariant();
+        if (normWindow is not ("all" or "24h" or "7d" or "30d"))
+        {
+            normWindow = "all";
+        }
+        if (date is not null)
+        {
+            normWindow = "date";
+        }
+
+        var allRows = await db.Photos.AsNoTracking()
             .Where(x => x.EventId == eventId)
             .Select(x => new
             {
+                x.Id,
                 x.Status,
                 x.IsPublished,
+                x.PublishedAtUtc,
                 x.Zone,
                 x.DiscardReason,
                 x.SizeBytes,
@@ -121,17 +224,91 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
             })
             .ToListAsync(cancellationToken);
 
-        var tags = await (
+        static DateTime ResolveOcrTimeUtc(
+            DateTime createdUtc,
+            DateTime updatedUtc,
+            bool isPublished,
+            DateTime? publishedUtc)
+        {
+            // Publish() gọi Touch() cập nhật UpdatedAtUtc — tránh lệch giờ OCR & độ trễ.
+            if (isPublished
+                && publishedUtc is not null
+                && Math.Abs((updatedUtc - publishedUtc.Value).TotalSeconds) <= 2)
+            {
+                return createdUtc;
+            }
+
+            return updatedUtc > createdUtc ? updatedUtc : createdUtc;
+        }
+
+        var availableDates = allRows
+            .Select(r => DateOnly.FromDateTime(
+                ResolveOcrTimeUtc(r.CreatedAtUtc, r.UpdatedAtUtc, r.IsPublished, r.PublishedAtUtc) + vnOffset))
+            .GroupBy(d => d)
+            .OrderByDescending(g => g.Key)
+            .Select(g => (g.Key.ToString("yyyy-MM-dd"), g.Key.ToString("dd/MM/yyyy"), g.Count()))
+            .ToList();
+
+        DateTime? windowCutoff = normWindow switch
+        {
+            "24h" => now.AddHours(-24),
+            "7d" => now.AddDays(-7),
+            "30d" => now.AddDays(-30),
+            _ => null
+        };
+
+        var rows = allRows.Where(r =>
+        {
+            var activityUtc = ResolveOcrTimeUtc(
+                r.CreatedAtUtc, r.UpdatedAtUtc, r.IsPublished, r.PublishedAtUtc);
+            if (date is not null)
+            {
+                return DateOnly.FromDateTime(activityUtc + vnOffset) == date.Value;
+            }
+
+            if (windowCutoff is not null)
+            {
+                return activityUtc >= windowCutoff.Value;
+            }
+
+            return true;
+        }).ToList();
+
+        var hasTimeFilter = date is not null || windowCutoff is not null;
+        var filteredPhotoIds = hasTimeFilter
+            ? rows.Select(r => r.Id).ToHashSet()
+            : null;
+
+        var rawTags = await (
             from t in db.PhotoTags.AsNoTracking()
             join p in db.Photos.AsNoTracking() on t.PhotoId equals p.Id
             where p.EventId == eventId
-            select new { t.Source, t.Confidence }
+            select new { t.PhotoId, t.Source, t.Confidence }
         ).ToListAsync(cancellationToken);
 
-        var disputeRows = await db.PhotoDisputes.AsNoTracking()
+        var tags = filteredPhotoIds is null
+            ? rawTags
+            : rawTags.Where(t => filteredPhotoIds.Contains(t.PhotoId)).ToList();
+
+        var rawDisputes = await db.PhotoDisputes.AsNoTracking()
             .Where(d => d.EventId == eventId)
-            .Select(d => new { d.Status, d.Kind })
+            .Select(d => new { d.Status, d.Kind, d.CreatedAtUtc })
             .ToListAsync(cancellationToken);
+
+        var disputeRows = rawDisputes.Where(d =>
+        {
+            if (date is not null)
+            {
+                return DateOnly.FromDateTime(d.CreatedAtUtc + vnOffset) == date.Value;
+            }
+
+            if (windowCutoff is not null)
+            {
+                return d.CreatedAtUtc >= windowCutoff.Value;
+            }
+
+            return true;
+        }).ToList();
 
         var statusCounts = new Dictionary<PhotoStatus, int>();
         var stuckProcessing = 0;
@@ -139,22 +316,24 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
         var published = 0;
         long totalBytes = 0;
         var sizedCount = 0;
-        var durations = new List<double>();
+        var cleanDurations = new List<double>();
+        var fallbackDurations = new List<double>();
         var lastHourProcessed = 0;
         var last24HoursProcessed = 0;
         var reasonCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var zoneMap = new Dictionary<string, (int Total, int Matched, int Published, int Review, int Failed, int Discarded)>(StringComparer.Ordinal);
 
-        // Last 12 hours hourly buckets in UTC+7 Vietnam time for chart readability
-        var vnOffset = TimeSpan.FromHours(7);
-        var nowVn = now + vnOffset;
-        var currentHourVn = new DateTime(nowVn.Year, nowVn.Month, nowVn.Day, nowVn.Hour, 0, 0);
-        var hourlyBuckets = Enumerable.Range(0, 12)
-            .Select(i => currentHourVn.AddHours(i - 11))
+        // 24 giờ gần nhất (hoặc full 00:00..23:00 của ngày được chọn) theo UTC+7
+        var baseStartHourVn = date is not null
+            ? date.Value.ToDateTime(TimeOnly.MinValue)
+            : new DateTime(nowVn.Year, nowVn.Month, nowVn.Day, nowVn.Hour, 0, 0).AddHours(-23);
+        var hourlyBuckets = Enumerable.Range(0, 24)
+            .Select(i => baseStartHourVn.AddHours(i))
             .ToArray();
         var hourlyMap = hourlyBuckets.ToDictionary(
             h => h,
             _ => (Matched: 0, Review: 0, Discarded: 0, Failed: 0));
+        var dailyMap = new Dictionary<DateOnly, (int Matched, int Review, int Discarded, int Failed)>();
 
         foreach (var r in rows)
         {
@@ -176,6 +355,11 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 sizedCount++;
             }
 
+            var publishTouched = r.IsPublished
+                && r.PublishedAtUtc is not null
+                && Math.Abs((r.UpdatedAtUtc - r.PublishedAtUtc.Value).TotalSeconds) <= 2;
+            var ocrTimeUtc = publishTouched ? r.CreatedAtUtc : r.UpdatedAtUtc;
+
             var isTerminalOrProcessed = r.Status is PhotoStatus.Matched
                 or PhotoStatus.ManualCorrected
                 or PhotoStatus.NeedsReview
@@ -184,16 +368,23 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 or PhotoStatus.Failed;
             if (isTerminalOrProcessed)
             {
-                var secs = (r.UpdatedAtUtc - r.CreatedAtUtc).TotalSeconds;
-                if (secs >= 0 && secs <= 86400)
+                if (!publishTouched)
                 {
-                    durations.Add(secs);
+                    var secs = (r.UpdatedAtUtc - r.CreatedAtUtc).TotalSeconds;
+                    if (secs >= 0 && secs <= 3600)
+                    {
+                        cleanDurations.Add(secs);
+                    }
+                    else if (secs > 3600 && secs <= 86400)
+                    {
+                        fallbackDurations.Add(secs);
+                    }
                 }
 
-                if (r.UpdatedAtUtc >= lastHour) lastHourProcessed++;
-                if (r.UpdatedAtUtc >= last24Hours) last24HoursProcessed++;
+                if (ocrTimeUtc >= lastHour) lastHourProcessed++;
+                if (ocrTimeUtc >= last24Hours) last24HoursProcessed++;
 
-                var vnTime = r.UpdatedAtUtc + vnOffset;
+                var vnTime = ocrTimeUtc + vnOffset;
                 var hKey = new DateTime(vnTime.Year, vnTime.Month, vnTime.Day, vnTime.Hour, 0, 0);
                 if (hourlyMap.TryGetValue(hKey, out var cur))
                 {
@@ -207,6 +398,17 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                     };
                     hourlyMap[hKey] = cur;
                 }
+
+                var dKey = DateOnly.FromDateTime(vnTime);
+                var dCur = dailyMap.GetValueOrDefault(dKey);
+                dailyMap[dKey] = r.Status switch
+                {
+                    PhotoStatus.Matched or PhotoStatus.ManualCorrected => (dCur.Matched + 1, dCur.Review, dCur.Discarded, dCur.Failed),
+                    PhotoStatus.NeedsReview or PhotoStatus.RunnerReported => (dCur.Matched, dCur.Review + 1, dCur.Discarded, dCur.Failed),
+                    PhotoStatus.Discarded => (dCur.Matched, dCur.Review, dCur.Discarded + 1, dCur.Failed),
+                    PhotoStatus.Failed => (dCur.Matched, dCur.Review, dCur.Discarded, dCur.Failed + 1),
+                    _ => dCur
+                };
             }
 
             if (r.Status is PhotoStatus.Discarded or PhotoStatus.Failed
@@ -229,6 +431,7 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 z.Discarded + (r.Status == PhotoStatus.Discarded ? 1 : 0));
         }
 
+        var durations = cleanDurations.Count > 0 ? cleanDurations : fallbackDurations;
         durations.Sort();
         var avgSec = durations.Count > 0 ? Math.Round(durations.Average(), 2) : 0d;
         var p50Sec = durations.Count > 0 ? Math.Round(Percentile(durations, 0.50), 2) : 0d;
@@ -294,7 +497,21 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 .OrderByDescending(kv => kv.Value)
                 .Take(6)
                 .Select(kv => (kv.Key, kv.Value))
-                .ToList());
+                .ToList(),
+            Window: normWindow,
+            SelectedDate: date?.ToString("yyyy-MM-dd"),
+            DailyThroughput: dailyMap
+                .OrderBy(kv => kv.Key)
+                .TakeLast(30)
+                .Select(kv => (
+                    kv.Key.ToString("yyyy-MM-dd"),
+                    kv.Key.ToString("dd/MM"),
+                    kv.Value.Matched,
+                    kv.Value.Review,
+                    kv.Value.Discarded,
+                    kv.Value.Failed))
+                .ToList(),
+            AvailableDates: availableDates);
     }
 
     private static double Percentile(IReadOnlyList<double> sorted, double q)
@@ -364,6 +581,14 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 && x.Tags.Any(t => t.BibNormalized == bib),
                 cancellationToken);
     }
+
+    public async Task<IReadOnlyList<Guid>> ListSearchableEventIdsAsync(
+        CancellationToken cancellationToken = default)
+        => await db.Photos.AsNoTracking()
+            .Where(x => x.IsPublished && Searchable.Contains(x.Status))
+            .Select(x => x.EventId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
 
     public Task<bool> ExistsShaAsync(
         Guid eventId,
@@ -437,6 +662,59 @@ public sealed class PhotoDisputeRepository(PhotoDbContext db) : IPhotoDisputeRep
             .Where(x => x.ReporterUserId == reporterUserId)
             .OrderByDescending(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
+
+    public async Task<(IReadOnlyList<(PhotoDispute Dispute, string? PhotoUrl)> Items, int TotalCount, int OpenCount)> SearchByReporterPagedAsync(
+        Guid reporterUserId,
+        string? status,
+        string? kind,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var baseQuery = db.PhotoDisputes.AsNoTracking()
+            .Where(x => x.ReporterUserId == reporterUserId);
+
+        var openCount = await baseQuery.CountAsync(x => x.Status == PhotoDisputeStatus.Open, cancellationToken);
+
+        var query = baseQuery;
+        if (!string.IsNullOrWhiteSpace(status)
+            && Enum.TryParse<PhotoDisputeStatus>(status.Trim(), true, out var parsedStatus))
+        {
+            query = query.Where(x => x.Status == parsedStatus);
+        }
+
+        if (!string.IsNullOrWhiteSpace(kind))
+        {
+            var k = kind.Trim().ToLowerInvariant();
+            if (k == "removal")
+                query = query.Where(x => x.Kind == PhotoDisputeKind.Removal);
+            else if (k is "wrong-tag" or "wrongtag")
+                query = query.Where(x => x.Kind == PhotoDisputeKind.WrongTag);
+        }
+
+        var total = await query.CountAsync(cancellationToken);
+        var safePage = Math.Max(1, page);
+        var safeSize = Math.Clamp(pageSize, 1, 100);
+
+        var pageRows = await query
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .Skip((safePage - 1) * safeSize)
+            .Take(safeSize)
+            .ToListAsync(cancellationToken);
+
+        var photoIds = pageRows.Select(x => x.PhotoId).Distinct().ToList();
+        var photoUrls = photoIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.Photos.AsNoTracking()
+                .Where(p => photoIds.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, p => p.Url, cancellationToken);
+
+        var items = pageRows
+            .Select(d => (d, photoUrls.TryGetValue(d.PhotoId, out var u) ? u : null))
+            .ToList();
+
+        return (items, total, openCount);
+    }
 
     public async Task AddAsync(PhotoDispute dispute, CancellationToken cancellationToken = default)
         => await db.PhotoDisputes.AddAsync(dispute, cancellationToken);

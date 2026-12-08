@@ -266,6 +266,14 @@ Flow FE: **upload trước** → lấy `fileUrl` → mới gọi create event / 
 **Live:** `UseMock=false` + 3 key + webhook public tới  
 `POST /api/v1/payment/webhooks/payos` (cần tunnel/ngrok nếu local).
 
+**Hoàn tiền runner (chuyển khoản thủ công):** UserWeb `/payments` yêu cầu ngân hàng, số tài khoản và tên chủ tài khoản. API `POST /api/v1/finance/runner/refunds` cần thêm `bankAccount: { bankName, accountNumber, accountHolderName }`. UserWeb và RunnerMobile gửi cùng payload này; client phiên bản cũ cần cập nhật trước khi gửi yêu cầu mới.
+
+- Yêu cầu cũ/tự tạo do thanh toán muộn hoặc BTC từ chối hồ sơ thiếu tài khoản: runner bổ sung bằng `PUT /api/v1/finance/runner/refunds/{id}/bank-account`. Chỉ chủ yêu cầu được sửa, khi còn `requested`.
+- Manager `/refund-claims`: `POST .../manager/system-error-refunds/{id}/approve` chuyển sang `approved`, giữ tiền trên ledger và hủy vé/BIB. Chưa ghi nhận hoàn tiền. Endpoint danh sách giữ tên cũ nhưng bao gồm cả hoàn do BTC từ chối; `pendingOnly=true` gồm chờ duyệt và chờ chuyển khoản.
+- Sau khi chuyển khoản ngoài hệ thống, gọi `POST .../manager/system-error-refunds/{id}/confirm-transfer` với `{ receiptUrl }` (HTTP/HTTPS, tối đa 2000 ký tự). Khi đó mới ghi giao dịch refund, cập nhật ledger và trạng thái `refunded`. Luồng này không gọi PayOS payout, kể cả ở chế độ mock.
+- Tài khoản bị khóa sau khi duyệt. API trả `bankAccount`, `approvedAt`, `transferredAt`, `receiptUrl` cho runner/manager. Tỷ lệ hoàn và điều kiện hiện có được giữ nguyên.
+- Migration `AddManualRefundTransfers` tự chạy qua Finance seeder khi khởi động API mới. Cần triển khai WebAPI cùng UserWeb/AdminWeb; chưa có chuyển tiền ngân hàng thật trong các kiểm tra tự động.
+
 ### 9. IAM seed password
 
 | Key | Ghi chú |
@@ -312,3 +320,14 @@ Xem `src/Modules/_Template/README.md` — copy template, đăng ký trong `Progr
 - **Không commit** `.env`, keys R2/PayOS/SMTP.
 - Ưu tiên `src/` modular monolith; bỏ qua folder legacy template.
 - Doc API chi tiết (field, thứ tự gọi upload → create → checkout): thư mục **`docs/`**.
+
+
+### Organizer bank verification and payout QR
+
+- Configure backend environment variables `Casso__AppId` and `Casso__AppSecret` using your private Casso Open Platform app with `paykit:lookup:read`. Never place secrets in `NEXT_PUBLIC_*`. No public fallback credentials are used. Without configuration, lookup returns a clear unavailable message.
+- Apply Finance migration `AddVerifiedPayoutBankAccounts` (adds nullable `payout_requests.Bin` and `organizer_bank_accounts.VerifiedAtUtc`; no new tables). Existing accounts must be verified in **Ví & giải ngân** before creating a new payout. Existing payout snapshots without BIN must be rejected and recreated; they are never silently replaced with the organizer's current bank.
+- Authenticated human endpoints: `GET /api/v1/finance/organizer/banks`, `POST /api/v1/finance/organizer/bank-account/verify` with `{ bin, accountNumber }`. Lookup returns canonical bank/name and an opaque verification token. Pass that token with the existing bank-account PUT to save. The server binds proof to user + BIN + exact account number, ignores client-supplied verification timestamps, and uses the provider's name.
+- Proof lasts 15 minutes; same-user lookup results are reused for 14 minutes. Up to five uncached attempts per minute per user. Token and bank-list caches are server-side. Verification caches are in-process: a restart or another API instance requires checking again; use a single instance/sticky routing until a shared cache is introduced.
+- `Casso` credentials are only used for name lookup, never for transferring money. Test configuration with your own consenting account; automated tests use a fake provider and do not consume lookup quota.
+- Manager QR uses VietQR SVG Quick Link from the immutable payout BIN/account/amount and the unique memo `RD` + payout UUID without hyphens. The image service receives these transfer details. QR appears only in the approved request's transfer dialog. The manager still checks the bank-app recipient, transfers manually, and provides an HTTP(S) receipt URL. Repeated confirmation with the same receipt is idempotent; EF concurrency guards the request and ledger.
+- Profile bank fields are event metadata; they no longer overwrite the verified wallet bank account. Save payout banking details in **Ví & giải ngân**.
