@@ -8,7 +8,8 @@ public enum RefundRequestStatus
     Requested = 0,
     Processing = 1,
     Refunded = 2,
-    Rejected = 3
+    Rejected = 3,
+    Approved = 4
 }
 
 public sealed class RefundRequest : AggregateRoot
@@ -26,6 +27,16 @@ public sealed class RefundRequest : AggregateRoot
     public bool AutoFromOrganizerReject { get; private set; }
     /// <summary>Khiếu nại lỗi hệ thống — chờ Manager/Admin duyệt rồi mới hoàn 100%.</summary>
     public bool IsSystemErrorClaim { get; private set; }
+    public string? BankName { get; private set; }
+    public string? AccountNumber { get; private set; }
+    public string? AccountHolderName { get; private set; }
+    public Guid? ApprovedBy { get; private set; }
+    public DateTime? ApprovedAtUtc { get; private set; }
+    public Guid? TransferredBy { get; private set; }
+    public DateTime? TransferredAtUtc { get; private set; }
+    public string? ReceiptUrl { get; private set; }
+    public bool HasBankAccount => !string.IsNullOrWhiteSpace(BankName)
+        && !string.IsNullOrWhiteSpace(AccountNumber) && !string.IsNullOrWhiteSpace(AccountHolderName);
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
 
@@ -79,30 +90,51 @@ public sealed class RefundRequest : AggregateRoot
         };
     }
 
-    public void MarkProcessing()
+    public void SetBankAccount(string bankName, string accountNumber, string accountHolderName)
     {
-        if (Status is not (RefundRequestStatus.Requested or RefundRequestStatus.Processing))
-        {
-            throw new DomainException("Chỉ xử lý được yêu cầu hoàn đang chờ / đang xử lý.");
-        }
-
-        Status = RefundRequestStatus.Processing;
+        EnsurePending();
+        var bank = bankName?.Trim();
+        var number = accountNumber?.Trim();
+        var holder = accountHolderName?.Trim();
+        if (string.IsNullOrWhiteSpace(bank) || bank.Length > 120
+            || string.IsNullOrWhiteSpace(number) || number.Length > 50 || !number.All(char.IsAsciiDigit)
+            || string.IsNullOrWhiteSpace(holder) || holder.Length > 120)
+            throw new DomainException("Cần ngân hàng, số tài khoản chỉ gồm chữ số (tối đa 50) và tên chủ tài khoản (tối đa 120 ký tự).");
+        BankName = bank;
+        AccountNumber = number;
+        AccountHolderName = holder;
         UpdatedAtUtc = DateTime.UtcNow;
     }
 
-    public void MarkRefunded()
+    public void Approve(Guid managerId)
     {
+        EnsurePending();
+        if (!HasBankAccount)
+            throw new DomainException("Runner cần bổ sung tài khoản nhận hoàn trước khi duyệt.");
+        Status = RefundRequestStatus.Approved;
+        ApprovedBy = managerId;
+        ApprovedAtUtc = DateTime.UtcNow;
+        UpdatedAtUtc = DateTime.UtcNow;
+    }
+
+    public void ConfirmTransfer(Guid managerId, string receiptUrl)
+    {
+        if (Status != RefundRequestStatus.Approved)
+            throw new DomainException("Chỉ xác nhận chuyển khoản cho yêu cầu đã duyệt.");
+        var receipt = receiptUrl?.Trim();
+        if (string.IsNullOrWhiteSpace(receipt) || receipt.Length > 2000
+            || !Uri.TryCreate(receipt, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            throw new DomainException("Cần URL biên nhận HTTP/HTTPS hợp lệ (tối đa 2000 ký tự).");
+        ReceiptUrl = receipt;
+        TransferredBy = managerId;
+        TransferredAtUtc = DateTime.UtcNow;
         Status = RefundRequestStatus.Refunded;
         UpdatedAtUtc = DateTime.UtcNow;
     }
 
-    public void EnsureSystemErrorClaimPending()
+    public void EnsurePending()
     {
-        if (!IsSystemErrorClaim)
-        {
-            throw new DomainException("Đây không phải khiếu nại lỗi hệ thống.");
-        }
-
         if (Status != RefundRequestStatus.Requested)
         {
             throw new DomainException("Khiếu nại này không còn ở trạng thái chờ duyệt.");
@@ -116,10 +148,7 @@ public sealed class RefundRequest : AggregateRoot
             throw new DomainException("Cần lý do từ chối hoàn.");
         }
 
-        if (Status is RefundRequestStatus.Refunded or RefundRequestStatus.Processing)
-        {
-            throw new DomainException("Không thể từ chối yêu cầu đã/ đang hoàn tiền.");
-        }
+        EnsurePending();
 
         Status = RefundRequestStatus.Rejected;
         RejectReason = reason.Trim();

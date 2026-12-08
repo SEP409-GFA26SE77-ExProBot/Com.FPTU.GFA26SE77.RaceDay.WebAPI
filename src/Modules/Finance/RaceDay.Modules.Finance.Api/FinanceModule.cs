@@ -105,6 +105,10 @@ public static class FinanceModule
             Results.Ok(await m.Send(new CreateRefundCommand(body), ct)))
             .WithSummary("Chỉ SystemErrorClaim — tạo khiếu nại chờ Manager/Admin duyệt (100%); lý do khác từ chối");
 
+        runner.MapPut("/refunds/{id:guid}/bank-account", async (Guid id, BankAccountDto body, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new SaveRefundBankAccountCommand(id, body), ct)))
+            .WithSummary("Runner bổ sung/sửa tài khoản nhận hoàn khi yêu cầu còn chờ duyệt");
+
         // Manager (hoặc Admin) duyệt giải ngân — không để PublicUser.
         var manager = app.MapGroup("/api/v1/finance/manager")
             .WithTags(ApiTags.Finance)
@@ -129,11 +133,15 @@ public static class FinanceModule
 
         manager.MapGet("/system-error-refunds", async (bool? pendingOnly, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ListSystemErrorRefundsQuery(pendingOnly != false), ct)))
-            .WithSummary("Danh sách khiếu nại hoàn 100% do lỗi hệ thống (chờ duyệt mặc định)");
+            .WithSummary("Danh sách hoàn tiền (lỗi hệ thống, thanh toán muộn, BTC từ chối); chờ xử lý mặc định");
 
         manager.MapPost("/system-error-refunds/{id:guid}/approve", async (Guid id, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ApproveSystemErrorRefundCommand(id), ct)))
-            .WithSummary("Xác minh lỗi hệ thống → hoàn 100% + hủy slot/BIB");
+            .WithSummary("Duyệt hoàn → giữ tiền, hủy vé/BIB; chưa ghi nhận đã chuyển tiền");
+
+        manager.MapPost("/system-error-refunds/{id:guid}/confirm-transfer", async (Guid id, ConfirmTransferBody body, IMediator m, CancellationToken ct) =>
+            Results.Ok(await m.Send(new ConfirmRefundTransferCommand(id, body.ReceiptUrl), ct)))
+            .WithSummary("Xác nhận đã chuyển khoản hoàn tiền thủ công, bắt buộc URL biên nhận");
 
         manager.MapPost("/system-error-refunds/{id:guid}/reject", async (Guid id, RejectBody body, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new RejectSystemErrorRefundCommand(id, body.Reason), ct)))

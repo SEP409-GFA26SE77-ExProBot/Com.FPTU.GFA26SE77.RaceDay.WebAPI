@@ -14,6 +14,7 @@ public sealed class EventLedger : AggregateRoot
     public decimal RefundedTotal { get; private set; }
     public decimal WithdrawnTotal { get; private set; }
     public decimal PayoutPending { get; private set; }
+    public decimal RefundPending { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
 
     private EventLedger()
@@ -101,6 +102,21 @@ public sealed class EventLedger : AggregateRoot
         UpdatedAtUtc = DateTime.UtcNow;
     }
 
+    public void ReserveRefund(decimal amount)
+    {
+        if (amount <= 0) throw new DomainException("Số tiền hoàn phải lớn hơn 0.");
+        RefundPending += amount;
+        UpdatedAtUtc = DateTime.UtcNow;
+    }
+
+    public void CompleteRefund(decimal amount)
+    {
+        if (amount <= 0 || RefundPending < amount)
+            throw new DomainException("Khoản tiền giữ để hoàn không đủ.");
+        RefundPending -= amount;
+        DebitRefund(amount);
+    }
+
     public void CompletePayout(decimal amount)
     {
         if (amount <= 0)
@@ -136,5 +152,5 @@ public sealed class EventLedger : AggregateRoot
         => Math.Max(0, GrossRevenue - PlatformFeeAmount(feePercent) - RefundedTotal);
 
     public decimal EscrowHeld(decimal feePercent)
-        => Math.Max(0, NetToOrganizer(feePercent) - WithdrawnTotal - PayoutPending);
+        => Math.Max(0, NetToOrganizer(feePercent) - WithdrawnTotal - PayoutPending - RefundPending);
 }

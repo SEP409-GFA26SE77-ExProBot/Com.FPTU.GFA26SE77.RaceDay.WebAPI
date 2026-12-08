@@ -286,7 +286,9 @@ internal static class ReconciliationCore
                 else
                 {
                     matchStatus = "pending_refund";
-                    note = "Thanh toán muộn — đang chờ Manager duyệt hoàn tiền";
+                    note = refund.Status == RefundRequestStatus.Approved
+                        ? "Đã duyệt hoàn — chờ xác nhận chuyển khoản"
+                        : "Đã hủy đăng ký — chờ xử lý yêu cầu hoàn tiền";
                     discrepancies.Add(new PaymentDiscrepancyDto(
                         "late_payment_pending_refund",
                         "medium",
@@ -302,7 +304,7 @@ internal static class ReconciliationCore
                         order.Status.ToLowerInvariant(),
                         regStatus,
                         refundStatus,
-                        "Thanh toán muộn đã tạo yêu cầu hoàn tiền — chờ Manager duyệt.",
+                        note,
                         CanAutoResolveLatePayment: false));
                 }
             }
@@ -399,7 +401,7 @@ internal static class ReconciliationCore
         }
 
         var pendingRefunds = eventRefunds
-            .Where(r => r.Status is RefundRequestStatus.Requested or RefundRequestStatus.Processing)
+            .Where(r => r.Status is RefundRequestStatus.Requested or RefundRequestStatus.Processing or RefundRequestStatus.Approved)
             .ToList();
 
         var totalItems = rows.Count;
@@ -448,7 +450,7 @@ internal static class ReconciliationCore
         var effectiveLedger = ledger ?? EventLedger.Create(ev.EventId, ev.OrganizerUserId, ev.Name, "VND");
         var ledgerDto = LedgerCalculator.ToDto(effectiveLedger, settings, ev);
         var pendingRefunds = refunds
-            .Where(r => r.Status is RefundRequestStatus.Requested or RefundRequestStatus.Processing)
+            .Where(r => r.Status is RefundRequestStatus.Requested or RefundRequestStatus.Processing or RefundRequestStatus.Approved)
             .ToList();
 
         var settlementStatus = ResolveSettlementStatus(

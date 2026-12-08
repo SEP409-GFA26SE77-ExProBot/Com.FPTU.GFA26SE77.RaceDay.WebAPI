@@ -266,6 +266,14 @@ Flow FE: **upload trước** → lấy `fileUrl` → mới gọi create event / 
 **Live:** `UseMock=false` + 3 key + webhook public tới  
 `POST /api/v1/payment/webhooks/payos` (cần tunnel/ngrok nếu local).
 
+**Hoàn tiền runner (chuyển khoản thủ công):** UserWeb `/payments` yêu cầu ngân hàng, số tài khoản và tên chủ tài khoản. API `POST /api/v1/finance/runner/refunds` cần thêm `bankAccount: { bankName, accountNumber, accountHolderName }`. UserWeb và RunnerMobile gửi cùng payload này; client phiên bản cũ cần cập nhật trước khi gửi yêu cầu mới.
+
+- Yêu cầu cũ/tự tạo do thanh toán muộn hoặc BTC từ chối hồ sơ thiếu tài khoản: runner bổ sung bằng `PUT /api/v1/finance/runner/refunds/{id}/bank-account`. Chỉ chủ yêu cầu được sửa, khi còn `requested`.
+- Manager `/refund-claims`: `POST .../manager/system-error-refunds/{id}/approve` chuyển sang `approved`, giữ tiền trên ledger và hủy vé/BIB. Chưa ghi nhận hoàn tiền. Endpoint danh sách giữ tên cũ nhưng bao gồm cả hoàn do BTC từ chối; `pendingOnly=true` gồm chờ duyệt và chờ chuyển khoản.
+- Sau khi chuyển khoản ngoài hệ thống, gọi `POST .../manager/system-error-refunds/{id}/confirm-transfer` với `{ receiptUrl }` (HTTP/HTTPS, tối đa 2000 ký tự). Khi đó mới ghi giao dịch refund, cập nhật ledger và trạng thái `refunded`. Luồng này không gọi PayOS payout, kể cả ở chế độ mock.
+- Tài khoản bị khóa sau khi duyệt. API trả `bankAccount`, `approvedAt`, `transferredAt`, `receiptUrl` cho runner/manager. Tỷ lệ hoàn và điều kiện hiện có được giữ nguyên.
+- Migration `AddManualRefundTransfers` tự chạy qua Finance seeder khi khởi động API mới. Cần triển khai WebAPI cùng UserWeb/AdminWeb; chưa có chuyển tiền ngân hàng thật trong các kiểm tra tự động.
+
 ### 9. IAM seed password
 
 | Key | Ghi chú |
