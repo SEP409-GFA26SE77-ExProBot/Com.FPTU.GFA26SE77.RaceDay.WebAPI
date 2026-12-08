@@ -394,9 +394,9 @@ public sealed class EventRegistration : AggregateRoot
     }
 
     /// <summary>
-    /// After paid refund — hủy ĐK, xóa BIB (nhả số cho VĐV khác), slot đã ReleaseSlotAsync riêng.
+    /// After paid refund — hủy ĐK, xóa BIB (nhả số cho VĐV khác), slot được cập nhật bởi luồng gọi.
     /// </summary>
-    public void MarkCancelledAfterRefund()
+    public void MarkCancelledAfterRefund(string note = "Đã hoàn tiền")
     {
         if (Status is RegistrationStatus.Cancelled)
         {
@@ -413,7 +413,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.Cancelled;
         BibNumber = null;
         Touch();
-        Record(RegistrationTimelineSteps.Cancelled, DateTime.UtcNow, note: "Đã hoàn tiền");
+        Record(RegistrationTimelineSteps.Cancelled, DateTime.UtcNow, note: note);
     }
 
     /// <summary>

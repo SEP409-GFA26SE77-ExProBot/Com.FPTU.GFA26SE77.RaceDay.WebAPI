@@ -10,25 +10,27 @@ namespace RaceDay.Modules.Event.Infrastructure.Finance;
 
 public sealed class RegistrationCapacityPort(EventDbContext db, IMediator mediator) : IRegistrationCapacityPort
 {
-    public async Task ReleaseSlotAsync(Guid registrationId, CancellationToken cancellationToken = default)
+    public async Task CancelForRefundAsync(Guid registrationId, CancellationToken cancellationToken = default)
     {
-        var reg = await db.Registrations.FirstOrDefaultAsync(x => x.Id == registrationId, cancellationToken)
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize retries for this registration, and save cancellation + slot release together.
+        var reg = await db.Registrations.FromSqlInterpolated(
+                $"SELECT * FROM event.event_registrations WHERE \"Id\" = {registrationId} FOR UPDATE")
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new DomainException("Không tìm thấy đăng ký.");
-
-        // Đã Cancelled (vd: hết hạn giữ chỗ / hủy chưa TT) thì slot đã được nhả trước đó — không trừ lần 2.
-        if (reg.Status == RegistrationStatus.Cancelled)
+        await db.Entry(reg).ReloadAsync(cancellationToken);
+        if (reg.Status != RegistrationStatus.Cancelled)
         {
-            return;
+            var distance = await db.Distances.FromSqlInterpolated(
+                    $"SELECT * FROM event.event_distances WHERE \"Id\" = {reg.DistanceId} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new DomainException("Không tìm thấy cự ly.");
+            await db.Entry(distance).ReloadAsync(cancellationToken);
+            distance.DecrementRegistered();
+            reg.MarkCancelledAfterRefund("Đã hủy vé");
+            await db.SaveChangesAsync(cancellationToken);
         }
-
-        var race = await db.RaceEvents
-            .Include(x => x.Distances)
-            .FirstOrDefaultAsync(x => x.Id == reg.EventId, cancellationToken)
-            ?? throw new DomainException("Không tìm thấy giải.");
-
-        var distance = race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId);
-        distance?.DecrementRegistered();
-        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task MarkRegistrationCancelledAfterRefundAsync(

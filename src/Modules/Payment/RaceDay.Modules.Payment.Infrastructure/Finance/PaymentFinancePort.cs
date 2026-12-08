@@ -6,7 +6,6 @@ using RaceDay.Modules.Payment.Application;
 using RaceDay.Modules.Payment.Contracts.Payments;
 using RaceDay.Modules.Payment.Domain;
 using RaceDay.Modules.Payment.Infrastructure.Persistence;
-using RaceDay.Modules.Payment.Infrastructure.PayOs;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Payment.Infrastructure.Finance;
@@ -48,62 +47,33 @@ public sealed class PaymentFinancePort(
         return p is null ? null : Map(p);
     }
 
-    public async Task MarkRefundedAsync(
-        Guid paymentId,
-        decimal refundAmount,
+    public async Task RecordManualRefundAsync(
+        Guid paymentId, Guid refundId, decimal refundAmount, string receiptUrl,
         CancellationToken cancellationToken = default)
     {
-        var p = await db.PaymentOrders
-                    .Include(x => x.Transactions)
-                    .FirstOrDefaultAsync(x => x.Id == paymentId, cancellationToken)
-                ?? throw new DomainException("Không tìm thấy payment.");
-
+        var p = await db.PaymentOrders.Include(x => x.Transactions)
+            .FirstOrDefaultAsync(x => x.Id == paymentId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy payment.");
+        var reference = $"manual-refund-{refundId:N}";
         if (p.Status == PaymentStatus.Refunded)
         {
+            var previous = p.Transactions.SingleOrDefault(x => x.TransactionType == "refund"
+                && x.Status == PaymentTransactionStatus.Succeeded);
+            if (previous?.GatewayTransactionId != reference || previous.Amount != refundAmount)
+                throw new DomainException("Giao dịch đã được hoàn bằng một lệnh khác. Cần đối soát.");
+            using var raw = System.Text.Json.JsonDocument.Parse(previous.RawResponseJson!);
+            if (raw.RootElement.GetProperty("receiptUrl").GetString() != receiptUrl)
+                throw new DomainException("Biên nhận không khớp với lần xác nhận trước. Cần đối soát.");
             return;
         }
-
-        if (p.Status != PaymentStatus.Paid)
+        var tx = p.MarkRefunded(refundAmount, reference, System.Text.Json.JsonSerializer.Serialize(new
         {
-            throw new DomainException("Chỉ hoàn được payment đã thanh toán.");
-        }
-
-        var amountVnd = (int)Math.Round(refundAmount, MidpointRounding.AwayFromZero);
-        if (amountVnd <= 0)
-        {
-            throw new DomainException("Số tiền hoàn phải > 0.");
-        }
-
-        var chargeRaw = p.Transactions
-            .Where(t => string.Equals(t.TransactionType, "charge", StringComparison.OrdinalIgnoreCase)
-                        && t.Status == PaymentTransactionStatus.Succeeded)
-            .OrderByDescending(t => t.CreatedAtUtc)
-            .Select(t => t.RawResponseJson)
-            .FirstOrDefault();
-
-        var (bin, account) = PayOsGateway.TryExtractCounterAccount(chargeRaw);
-
-        var gatewayResult = await payOs.RefundAsync(
-            new PayOsRefundRequest(
-                p.Id,
-                p.OrderCode,
-                amountVnd,
-                $"Hoan RD {p.OrderCode}",
-                bin,
-                account,
-                chargeRaw),
-            cancellationToken);
-
-        var tx = p.MarkRefunded(refundAmount, gatewayResult.PayoutId, gatewayResult.RawResponseJson);
+            method = "manual_bank_transfer", refundId, receiptUrl,
+            data = new { description = $"Hoàn tiền vé {p.OrderCode}" }
+        }));
         db.PaymentTransactions.Add(tx);
+        // Unique TransactionCode (ref-orderCode) prevents concurrent duplicate refunds.
         await db.SaveChangesAsync(cancellationToken);
-
-        logger.LogInformation(
-            "Payment {PaymentId} marked Refunded via PayOS {Mode} payoutId={PayoutId} amount={Amount}",
-            paymentId,
-            gatewayResult.IsMock ? "mock" : "live",
-            gatewayResult.PayoutId,
-            refundAmount);
     }
 
     public async Task<IReadOnlyList<PaymentReconcileInfo>> ListByRegistrationsAsync(

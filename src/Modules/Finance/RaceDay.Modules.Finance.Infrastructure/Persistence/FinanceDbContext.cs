@@ -30,6 +30,8 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             e.Property(x => x.RefundedTotal).HasPrecision(18, 2);
             e.Property(x => x.WithdrawnTotal).HasPrecision(18, 2);
             e.Property(x => x.PayoutPending).HasPrecision(18, 2);
+            e.Property(x => x.RefundPending).HasPrecision(18, 2);
+            e.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             e.Ignore(x => x.DomainEvents);
         });
 
@@ -65,6 +67,12 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             e.Property(x => x.Reason).HasMaxLength(1000);
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(40);
             e.Property(x => x.RejectReason).HasMaxLength(1000);
+            e.Property(x => x.BankName).HasMaxLength(120);
+            e.Property(x => x.AccountNumber).HasMaxLength(50);
+            e.Property(x => x.AccountHolderName).HasMaxLength(120);
+            e.Property(x => x.ReceiptUrl).HasMaxLength(2000);
+            e.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
+            e.Ignore(x => x.HasBankAccount);
             e.HasIndex(x => new { x.IsSystemErrorClaim, x.Status });
             e.Ignore(x => x.DomainEvents);
         });
