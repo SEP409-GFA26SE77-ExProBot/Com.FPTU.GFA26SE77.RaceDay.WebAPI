@@ -206,11 +206,14 @@ public static class PhotoModule
 
     private static void MapRunnerEndpoints(RouteGroupBuilder api)
     {
+        // Xem / tìm / tải ảnh đã publish: công khai, không cần đăng nhập (rate limit "public" của group).
+        var publicPhotos = api.MapGroup("").AllowAnonymous();
+
         var runner = api.MapGroup("")
             .RequireAuthorization(AuthPolicies.PublicUser)
             .RequireRateLimiting("authenticated");
 
-        runner.MapGet("/photos", async (
+        publicPhotos.MapGet("/photos", async (
             [FromQuery] Guid eventId,
             [FromQuery] string bib,
             int? page,
@@ -219,14 +222,14 @@ public static class PhotoModule
             CancellationToken ct) =>
             Results.Ok(await mediator.Send(
                 new SearchPhotosQuery(eventId, bib, page ?? 1, pageSize ?? 50), ct)))
-            .WithSummary("Search ảnh theo eventId + BIB (DB index, không gọi OCR)");
+            .WithSummary("Search ảnh theo eventId + BIB (DB index, không gọi OCR) — công khai");
 
-        runner.MapGet("/photos/{photoId:guid}", async (
+        publicPhotos.MapGet("/photos/{photoId:guid}", async (
             Guid photoId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetPhotoDetailQuery(photoId), ct)))
             .WithSummary("Chi tiết ảnh");
 
-        runner.MapGet("/photos/{photoId:guid}/download", async (
+        publicPhotos.MapGet("/photos/{photoId:guid}/download", async (
             Guid photoId, IMediator mediator, CancellationToken ct) =>
         {
             var file = await mediator.Send(new DownloadPhotoQuery(photoId), ct);

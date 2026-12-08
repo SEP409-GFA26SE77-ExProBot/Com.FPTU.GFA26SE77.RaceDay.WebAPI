@@ -23,7 +23,7 @@ public sealed class PlatformFinanceSettings : AggregateRoot
     public decimal PreEventWithdrawPercent { get; private set; } = 30m;
     /// <summary>Đợt 2 — phần còn lại sau giải (mặc định 70% net).</summary>
     public decimal PostEventWithdrawPercent { get; private set; } = 70m;
-    public decimal MinPayoutAmount { get; private set; } = 500_000m;
+    public decimal MinPayoutAmount { get; private set; } = 1_000m;
     /// <summary>Hoàn khi còn ≥ 90 ngày trước EventDate.</summary>
     public decimal FullRefundPercent { get; private set; } = 100m;
     /// <summary>Hoàn khi còn ≥ 60 và &lt; 90 ngày trước EventDate.</summary>
@@ -45,7 +45,7 @@ public sealed class PlatformFinanceSettings : AggregateRoot
             PlatformFeePercent = 5m,
             PreEventWithdrawPercent = 30m,
             PostEventWithdrawPercent = 70m,
-            MinPayoutAmount = 500_000m,
+            MinPayoutAmount = 1_000m,
             FullRefundPercent = 100m,
             PartialRefundPercent = 85m,
             AllowRefundAfterEventStart = false,

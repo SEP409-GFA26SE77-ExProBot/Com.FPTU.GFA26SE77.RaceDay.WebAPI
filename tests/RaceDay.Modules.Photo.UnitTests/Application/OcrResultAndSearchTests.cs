@@ -160,14 +160,64 @@ public class OcrResultAndSearchTests
     }
 
     [Fact]
-    public async Task Search_Requires_Login()
+    public async Task Search_Is_Public_Without_Login()
     {
-        var current = Substitute.For<ICurrentUserAccessor>();
-        current.UserId.Returns((Guid?)null);
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.CountSearchByEventAndBibAsync(EventId, "A1", Arg.Any<CancellationToken>()).Returns(0);
+        photos.SearchByEventAndBibAsync(EventId, "A1", 0, 50, Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<PhotoAsset>());
 
-        await Assert.ThrowsAsync<DomainException>(() =>
-            new SearchPhotosQueryHandler(Substitute.For<IPhotoAssetRepository>(), current)
-                .Handle(new SearchPhotosQuery(EventId, "A1"), CancellationToken.None));
+        var result = await new SearchPhotosQueryHandler(photos)
+            .Handle(new SearchPhotosQuery(EventId, " a1 "), CancellationToken.None);
+
+        Assert.Equal(0, result.Total);
+        Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public async Task CreateDispute_Forwards_Copy_To_Organizer()
+    {
+        var photo = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/a.jpg", null, "a.jpg", "image/jpeg", 10);
+        photo.ApplyOcrMatched([("A1", 1, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(photo.Id, Arg.Any<CancellationToken>()).Returns(photo);
+        var current = Substitute.For<ICurrentUserAccessor>();
+        current.UserId.Returns(UserId);
+        var forwarder = Substitute.For<IPhotoComplaintForwarder>();
+
+        await new CreatePhotoDisputeCommandHandler(
+                photos, Substitute.For<IPhotoDisputeRepository>(), Substitute.For<IPhotoUnitOfWork>(), current, forwarder)
+            .Handle(new CreatePhotoDisputeCommand(photo.Id, "Sai người", "removal"), CancellationToken.None);
+
+        await forwarder.Received(1).ForwardAsync(
+            Arg.Is<PhotoComplaintForward>(f =>
+                f.EventId == EventId && f.ReporterUserId == UserId && f.PhotoId == photo.Id
+                && f.Kind == "removal" && f.Reason == "Sai người" && f.PhotoBibs.Contains("A1")),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CreateDispute_Still_Saves_When_Organizer_Copy_Fails()
+    {
+        var photo = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/a.jpg", null, "a.jpg", "image/jpeg", 10);
+        photo.ApplyOcrMatched([("A1", 1, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(photo.Id, Arg.Any<CancellationToken>()).Returns(photo);
+        var current = Substitute.For<ICurrentUserAccessor>();
+        current.UserId.Returns(UserId);
+        var forwarder = Substitute.For<IPhotoComplaintForwarder>();
+        forwarder.ForwardAsync(Arg.Any<PhotoComplaintForward>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("db down")));
+
+        var dto = await new CreatePhotoDisputeCommandHandler(
+                photos, Substitute.For<IPhotoDisputeRepository>(), Substitute.For<IPhotoUnitOfWork>(), current, forwarder)
+            .Handle(new CreatePhotoDisputeCommand(photo.Id, "Sai người"), CancellationToken.None);
+
+        Assert.Equal("open", dto.Status);
     }
 
     [Fact]
