@@ -30,6 +30,7 @@ public sealed class RefundRequest : AggregateRoot
     public string? BankName { get; private set; }
     public string? AccountNumber { get; private set; }
     public string? AccountHolderName { get; private set; }
+    public string? Bin { get; private set; }
     public Guid? ApprovedBy { get; private set; }
     public DateTime? ApprovedAtUtc { get; private set; }
     public Guid? TransferredBy { get; private set; }
@@ -90,19 +91,22 @@ public sealed class RefundRequest : AggregateRoot
         };
     }
 
-    public void SetBankAccount(string bankName, string accountNumber, string accountHolderName)
+    public void SetBankAccount(string bankName, string accountNumber, string accountHolderName, string? bin = null)
     {
         EnsurePending();
         var bank = bankName?.Trim();
         var number = accountNumber?.Trim();
         var holder = accountHolderName?.Trim();
+        var cleanBin = string.IsNullOrWhiteSpace(bin) ? null : bin.Trim();
         if (string.IsNullOrWhiteSpace(bank) || bank.Length > 120
             || string.IsNullOrWhiteSpace(number) || number.Length > 50 || !number.All(char.IsAsciiDigit)
-            || string.IsNullOrWhiteSpace(holder) || holder.Length > 120)
+            || string.IsNullOrWhiteSpace(holder) || holder.Length > 120
+            || (cleanBin is not null && (cleanBin.Length != 6 || !cleanBin.All(char.IsAsciiDigit))))
             throw new DomainException("Cần ngân hàng, số tài khoản chỉ gồm chữ số (tối đa 50) và tên chủ tài khoản (tối đa 120 ký tự).");
         BankName = bank;
         AccountNumber = number;
         AccountHolderName = holder;
+        Bin = cleanBin;
         UpdatedAtUtc = DateTime.UtcNow;
     }
 

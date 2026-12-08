@@ -17,7 +17,8 @@ public sealed record SaveRefundBankAccountCommand(Guid RefundId, BankAccountDto 
 public sealed class SaveRefundBankAccountCommandHandler(
     IRefundRequestRepository refunds,
     IFinanceUnitOfWork uow,
-    ICurrentUserAccessor currentUser) : IRequestHandler<SaveRefundBankAccountCommand, RefundRequestDto>
+    ICurrentUserAccessor currentUser,
+    IBankVerification? bankVerification = null) : IRequestHandler<SaveRefundBankAccountCommand, RefundRequestDto>
 {
     public async Task<RefundRequestDto> Handle(SaveRefundBankAccountCommand request, CancellationToken cancellationToken)
     {
@@ -27,7 +28,8 @@ public sealed class SaveRefundBankAccountCommandHandler(
         if (refund.UserId != userId)
             throw new DomainException("Yêu cầu hoàn tiền không thuộc về bạn.");
         var bank = request.BankAccount ?? throw new DomainException("Cần tài khoản nhận hoàn.");
-        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName);
+        var bin = await ListMyRefundsQueryHandler.TryResolveBinAsync(bank.BankName, bank.Bin, bankVerification, cancellationToken);
+        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName, bin);
         refunds.Update(refund);
         await uow.SaveChangesAsync(cancellationToken);
         return ListMyRefundsQueryHandler.Map(refund);
@@ -45,7 +47,8 @@ public sealed class ConfirmRefundTransferCommandHandler(
     IEventFinanceQuery events,
     IFinanceUnitOfWork uow,
     IPublisher publisher,
-    ICurrentUserAccessor currentUser) : IRequestHandler<ConfirmRefundTransferCommand, ManagerSystemErrorRefundDto>
+    ICurrentUserAccessor currentUser,
+    IBankVerification? bankVerification = null) : IRequestHandler<ConfirmRefundTransferCommand, ManagerSystemErrorRefundDto>
 {
     public async Task<ManagerSystemErrorRefundDto> Handle(ConfirmRefundTransferCommand request, CancellationToken cancellationToken)
     {
@@ -57,8 +60,11 @@ public sealed class ConfirmRefundTransferCommandHandler(
         {
             if (refund.ReceiptUrl != request.ReceiptUrl?.Trim())
                 throw new DomainException("Yêu cầu đã hoàn tiền; không được thay biên nhận.");
+            var binDone = refund.HasBankAccount && string.IsNullOrWhiteSpace(refund.Bin)
+                ? await ListMyRefundsQueryHandler.TryResolveBinAsync(refund.BankName, null, bankVerification, cancellationToken)
+                : refund.Bin;
             return ListMyRefundsQueryHandler.MapManager(refund,
-                await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken));
+                await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken), binDone);
         }
 
         // Validate before touching other modules. The bank snapshot is frozen at approval.
@@ -76,7 +82,10 @@ public sealed class ConfirmRefundTransferCommandHandler(
         await publisher.Publish(new IntegrationEventOccurred(new RefundCompletedIntegrationEvent(
             refund.Id, refund.PaymentId, refund.RegistrationId, refund.EventId, refund.UserId,
             refund.RefundAmount)), cancellationToken);
+        var binOut = refund.HasBankAccount && string.IsNullOrWhiteSpace(refund.Bin)
+            ? await ListMyRefundsQueryHandler.TryResolveBinAsync(refund.BankName, null, bankVerification, cancellationToken)
+            : refund.Bin;
         return ListMyRefundsQueryHandler.MapManager(refund,
-            await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken));
+            await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken), binOut);
     }
 }

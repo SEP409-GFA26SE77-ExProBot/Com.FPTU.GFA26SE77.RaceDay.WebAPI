@@ -225,7 +225,8 @@ public sealed class ProcessPendingPhotosCommandHandler(
 public sealed record CorrectPhotoBibCommand(
     Guid EventId,
     Guid PhotoId,
-    string Bib) : IRequest<PhotoDetailDto>;
+    string? Bib = null,
+    IReadOnlyList<string>? Bibs = null) : IRequest<PhotoDetailDto>;
 
 public sealed class CorrectPhotoBibCommandValidator : AbstractValidator<CorrectPhotoBibCommand>
 {
@@ -233,7 +234,11 @@ public sealed class CorrectPhotoBibCommandValidator : AbstractValidator<CorrectP
     {
         RuleFor(x => x.EventId).NotEmpty();
         RuleFor(x => x.PhotoId).NotEmpty();
-        RuleFor(x => x.Bib).NotEmpty().MaximumLength(30);
+        RuleFor(x => x)
+            .Must(x => !string.IsNullOrWhiteSpace(x.Bib) || (x.Bibs is { Count: > 0 } && x.Bibs.Any(b => !string.IsNullOrWhiteSpace(b))))
+            .WithMessage("Cần nhập ít nhất 1 số BIB.");
+        RuleForEach(x => x.Bibs!).MaximumLength(30).When(x => x.Bibs is not null);
+        RuleFor(x => x.Bib!).MaximumLength(200).When(x => !string.IsNullOrWhiteSpace(x.Bib));
     }
 }
 
@@ -260,21 +265,47 @@ public sealed class CorrectPhotoBibCommandHandler(
             throw new DomainException("Ảnh không thuộc giải này.");
         }
 
-        var bib = request.Bib.Trim().ToUpperInvariant();
-        var roster = await rosterQuery.GetConfirmedBibsAsync(request.EventId, cancellationToken);
-        if (roster.Bibs.Count > 0
-            && !roster.Bibs.Contains(bib, StringComparer.OrdinalIgnoreCase))
+        var rawList = new List<string>();
+        if (request.Bibs is { Count: > 0 })
         {
-            throw new DomainException(
-                $"BIB «{bib}» không có trong danh sách VĐV confirmed của giải.");
+            rawList.AddRange(request.Bibs);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Bib))
+        {
+            rawList.AddRange(request.Bib.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+
+        var bibs = rawList
+            .Select(b => b.Trim().ToUpperInvariant())
+            .Where(b => b.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (bibs.Count == 0 || bibs.Count > 10 || bibs.Any(b => b.Length > 30))
+        {
+            throw new DomainException("Nhập từ 1 đến 10 số BIB hợp lệ (tối đa 30 ký tự/BIB).");
+        }
+
+        var roster = await rosterQuery.GetConfirmedBibsAsync(request.EventId, cancellationToken);
+        if (roster.Bibs.Count > 0)
+        {
+            var invalid = bibs
+                .Where(b => !roster.Bibs.Contains(b, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+            if (invalid.Count > 0)
+            {
+                throw new DomainException(
+                    $"BIB «{string.Join(", ", invalid)}» không có trong danh sách VĐV confirmed của giải.");
+            }
         }
 
         var previousBibs = photo.Tags.Select(t => t.BibNormalized).ToArray();
-        photo.CorrectBib(bib);
+        photo.CorrectBibs(bibs);
         photos.Update(photo);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await Disputes.PhotoAudit.PublishAsync(eventBus, "PhotoTagCorrected", userId, "Photo", photo.Id,
-            new { request.EventId, previousBibs, bib }, cancellationToken);
+            new { request.EventId, previousBibs, bib = bibs[0], bibs }, cancellationToken);
         return PhotoDtoMapper.ToDetail(photo);
     }
 }
@@ -421,5 +452,135 @@ public sealed class PublishPhotosCommandHandler(
         }
 
         return new PublishPhotosResultDto(count);
+    }
+}
+
+public sealed record UnpublishPhotosCommand(
+    Guid EventId,
+    IReadOnlyList<Guid>? PhotoIds = null,
+    bool AllPublished = false) : IRequest<UnpublishPhotosResultDto>;
+
+public sealed class UnpublishPhotosCommandValidator : AbstractValidator<UnpublishPhotosCommand>
+{
+    public UnpublishPhotosCommandValidator()
+    {
+        RuleFor(x => x.EventId).NotEmpty();
+        RuleFor(x => x)
+            .Must(x => x.AllPublished || (x.PhotoIds is { Count: > 0 }))
+            .WithMessage("Chọn photoIds hoặc allPublished=true.");
+        RuleFor(x => x.PhotoIds!)
+            .Must(ids => ids.Count <= 500)
+            .When(x => x.PhotoIds is not null)
+            .WithMessage("Tối đa 500 ảnh / lần gỡ.");
+    }
+}
+
+public sealed class UnpublishPhotosCommandHandler(
+    IPhotoAssetRepository photos,
+    IPhotoUnitOfWork unitOfWork,
+    ICurrentUserAccessor currentUser,
+    IEventStaffAccessQuery staffAccess) : IRequestHandler<UnpublishPhotosCommand, UnpublishPhotosResultDto>
+{
+    public async Task<UnpublishPhotosResultDto> Handle(
+        UnpublishPhotosCommand request,
+        CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        await BulkUploadPhotosCommandHandler.EnsurePhotographerAsync(
+            request.EventId, userId, staffAccess, cancellationToken);
+
+        IReadOnlyList<PhotoAsset> targets;
+        if (request.AllPublished)
+        {
+            targets = await photos.ListByEventAndStatusesAsync(
+                request.EventId,
+                [PhotoStatus.Matched, PhotoStatus.ManualCorrected],
+                skip: 0,
+                take: 500,
+                cancellationToken,
+                isPublished: true);
+        }
+        else
+        {
+            var ids = request.PhotoIds!.Distinct().ToList();
+            var loaded = new List<PhotoAsset>();
+            foreach (var id in ids)
+            {
+                var photo = await photos.GetByIdWithTagsAsync(id, cancellationToken);
+                if (photo is null || photo.EventId != request.EventId)
+                {
+                    throw new DomainException($"Ảnh {id} không thuộc giải này.");
+                }
+
+                loaded.Add(photo);
+            }
+
+            targets = loaded;
+        }
+
+        var count = 0;
+        foreach (var photo in targets)
+        {
+            if (!photo.IsPublished)
+            {
+                continue;
+            }
+
+            photo.Unpublish();
+            photos.Update(photo);
+            count++;
+        }
+
+        if (count > 0)
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        return new UnpublishPhotosResultDto(count);
+    }
+}
+
+public sealed record RestorePhotoCommand(
+    Guid EventId,
+    Guid PhotoId) : IRequest<PhotoDetailDto>;
+
+public sealed class RestorePhotoCommandValidator : AbstractValidator<RestorePhotoCommand>
+{
+    public RestorePhotoCommandValidator()
+    {
+        RuleFor(x => x.EventId).NotEmpty();
+        RuleFor(x => x.PhotoId).NotEmpty();
+    }
+}
+
+public sealed class RestorePhotoCommandHandler(
+    IPhotoAssetRepository photos,
+    IPhotoUnitOfWork unitOfWork,
+    ICurrentUserAccessor currentUser,
+    IEventStaffAccessQuery staffAccess,
+    IEventBus? eventBus = null) : IRequestHandler<RestorePhotoCommand, PhotoDetailDto>
+{
+    public async Task<PhotoDetailDto> Handle(
+        RestorePhotoCommand request,
+        CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        await BulkUploadPhotosCommandHandler.EnsurePhotographerAsync(
+            request.EventId, userId, staffAccess, cancellationToken);
+
+        var photo = await photos.GetByIdWithTagsAsync(request.PhotoId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy ảnh.");
+        if (photo.EventId != request.EventId)
+        {
+            throw new DomainException("Ảnh không thuộc giải này.");
+        }
+
+        var prevReason = photo.DiscardReason;
+        photo.RestoreFromDiscarded();
+        photos.Update(photo);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await Disputes.PhotoAudit.PublishAsync(eventBus, "PhotoRestored", userId, "Photo", photo.Id,
+            new { request.EventId, previousReason = prevReason }, cancellationToken);
+        return PhotoDtoMapper.ToDetail(photo);
     }
 }

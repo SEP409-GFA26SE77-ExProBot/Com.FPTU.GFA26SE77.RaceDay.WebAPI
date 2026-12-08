@@ -105,7 +105,10 @@ public sealed record PaymentDto(
     string? AccountNumber = null,
     string? AccountName = null,
     string? Bin = null,
-    string? TransferDescription = null);
+    string? TransferDescription = null,
+    string? CounterAccountBankId = null,
+    string? CounterAccountNumber = null,
+    string? CounterAccountName = null);
 
 public static class PaymentDtoMapper
 {
@@ -127,14 +130,62 @@ public static class PaymentDtoMapper
         _ => p.ToString().ToLowerInvariant()
     };
 
-    public static PaymentDto ToDto(PaymentOrder p, PayOsCreateResult? payOs = null) => new(
-        p.Id, ToApiPurpose(p.Purpose), p.RegistrationId, p.ReferenceId,
-        p.UserId, p.Amount, p.ListAmount, p.DiscountAmount, p.PromoCode,
-        p.Currency, ToApi(p.Status),
-        p.PaymentMethod, p.PaymentGateway, p.TransactionReference, p.OrderCode,
-        p.CheckoutUrl, p.PaidAtUtc, p.CreatedAtUtc,
-        payOs?.QrCode, payOs?.AccountNumber, payOs?.AccountName, payOs?.Bin,
-        payOs?.TransferDescription);
+    public static PaymentDto ToDto(PaymentOrder p, PayOsCreateResult? payOs = null)
+    {
+        var (counterBankId, counterNumber, counterName) = TryExtractPayerCounterAccount(p);
+        return new(
+            p.Id, ToApiPurpose(p.Purpose), p.RegistrationId, p.ReferenceId,
+            p.UserId, p.Amount, p.ListAmount, p.DiscountAmount, p.PromoCode,
+            p.Currency, ToApi(p.Status),
+            p.PaymentMethod, p.PaymentGateway, p.TransactionReference, p.OrderCode,
+            p.CheckoutUrl, p.PaidAtUtc, p.CreatedAtUtc,
+            payOs?.QrCode, payOs?.AccountNumber, payOs?.AccountName, payOs?.Bin,
+            payOs?.TransferDescription,
+            counterBankId, counterNumber, counterName);
+    }
+
+    private static (string? BankId, string? Number, string? Name) TryExtractPayerCounterAccount(PaymentOrder p)
+    {
+        var raw = p.Transactions
+            .Where(t => string.Equals(t.TransactionType, "charge", StringComparison.OrdinalIgnoreCase)
+                        && t.Status == PaymentTransactionStatus.Succeeded
+                        && !string.IsNullOrWhiteSpace(t.RawResponseJson))
+            .OrderByDescending(t => t.CreatedAtUtc)
+            .Select(t => t.RawResponseJson)
+            .FirstOrDefault();
+
+        if (string.IsNullOrWhiteSpace(raw)) return (null, null, null);
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var data = root.TryGetProperty("data", out var d) && d.ValueKind == System.Text.Json.JsonValueKind.Object
+                ? d
+                : root;
+            static string? Pick(System.Text.Json.JsonElement a, System.Text.Json.JsonElement b, string key)
+            {
+                if (a.TryGetProperty(key, out var p1) && p1.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var s = p1.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) return s.Trim();
+                }
+                if (b.TryGetProperty(key, out var p2) && p2.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var s = p2.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) return s.Trim();
+                }
+                return null;
+            }
+            return (
+                Pick(data, root, "counterAccountBankId"),
+                Pick(data, root, "counterAccountNumber"),
+                Pick(data, root, "counterAccountName"));
+        }
+        catch
+        {
+            return (null, null, null);
+        }
+    }
 
     /// <summary>Lấy VietQR fields từ raw PayOS create (khi reuse checkoutUrl cũ).</summary>
     public static PayOsCreateResult? TryParseVietQrFromRaw(string? raw)

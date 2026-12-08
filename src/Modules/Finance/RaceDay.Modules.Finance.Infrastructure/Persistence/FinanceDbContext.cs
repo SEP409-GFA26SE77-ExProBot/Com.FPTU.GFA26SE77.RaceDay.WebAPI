@@ -51,6 +51,8 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             e.Property(x => x.Branch).HasMaxLength(120);
             e.Property(x => x.TransferNote).HasMaxLength(300);
             e.Property(x => x.ReceiptUrl).HasMaxLength(1000);
+            e.Property(x => x.Bin).HasMaxLength(20);
+            e.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             e.Ignore(x => x.DomainEvents);
         });
 
@@ -70,6 +72,7 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             e.Property(x => x.BankName).HasMaxLength(120);
             e.Property(x => x.AccountNumber).HasMaxLength(50);
             e.Property(x => x.AccountHolderName).HasMaxLength(120);
+            e.Property(x => x.Bin).HasMaxLength(20);
             e.Property(x => x.ReceiptUrl).HasMaxLength(2000);
             e.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             e.Ignore(x => x.HasBankAccount);

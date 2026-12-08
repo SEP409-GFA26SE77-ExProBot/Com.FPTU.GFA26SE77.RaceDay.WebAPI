@@ -148,6 +148,26 @@ public sealed class UpdateDraftRaceEventCommandHandler(
                     bank?.TransferNote);
             }
 
+            var serializedTicketPricing = request.TicketPricing is not null
+                ? RaceEventDtoMapper.SerializeOptional(request.TicketPricing)
+                : null;
+
+            if (serializedTicketPricing is not null)
+            {
+                var targetOpens = request.SetRegistrationWindow
+                    ? request.RegistrationOpensAtUtc
+                    : race.RegistrationOpensAtUtc;
+                var targetCloses = request.SetRegistrationWindow
+                    ? request.RegistrationClosesAtUtc
+                    : race.RegistrationClosesAtUtc;
+
+                TicketPricingValidator.Validate(
+                    serializedTicketPricing,
+                    targetOpens,
+                    targetCloses,
+                    requireRegistrationWindow: serializedTicketPricing != "{}");
+            }
+
             race.UpdateDraftProfile(
                 request.Name,
                 request.Tagline,
@@ -159,7 +179,7 @@ public sealed class UpdateDraftRaceEventCommandHandler(
                 request.TotalRunners,
                 organizer,
                 request.Rules is not null ? RaceEventDtoMapper.SerializeOptional(request.Rules) : null,
-                request.TicketPricing is not null ? RaceEventDtoMapper.SerializeOptional(request.TicketPricing) : null,
+                serializedTicketPricing,
                 request.EndDate,
                 request.ClearEndDate);
         }
@@ -167,6 +187,13 @@ public sealed class UpdateDraftRaceEventCommandHandler(
         if (request.SetRegistrationWindow)
         {
             race.SetRegistrationWindow(request.RegistrationOpensAtUtc, request.RegistrationClosesAtUtc);
+        }
+        else if (request.Date.HasValue
+                 && race.RegistrationOpensAtUtc.HasValue
+                 && race.RegistrationClosesAtUtc.HasValue)
+        {
+            // Kiểm tra lại lịch ĐK hiện tại khi BTC dời ngày tổ chức sớm hơn.
+            race.SetRegistrationWindow(race.RegistrationOpensAtUtc, race.RegistrationClosesAtUtc);
         }
 
         if (request.SetBibConfig)

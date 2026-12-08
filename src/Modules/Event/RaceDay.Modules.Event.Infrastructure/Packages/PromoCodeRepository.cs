@@ -21,6 +21,7 @@ public sealed class PromoCodeRepository(EventDbContext db) : IPromoCodeRepositor
         => await db.PromoCodes
             .Where(x => x.Status == PromoCodeStatus.Active)
             .Where(x => !x.ExpiresAtUtc.HasValue || x.ExpiresAtUtc.Value > now)
+            .Where(x => !x.MaxRedemptions.HasValue || x.UsedCount < x.MaxRedemptions.Value)
             .OrderBy(x => x.Code)
             .ToListAsync(cancellationToken);
 

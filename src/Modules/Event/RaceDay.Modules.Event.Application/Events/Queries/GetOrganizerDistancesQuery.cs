@@ -28,7 +28,9 @@ public sealed record OrganizerDistancesDetailDto(
     Guid EventId,
     string Status,
     IReadOnlyList<OrganizerDistanceItemDto> Distances,
-    JsonElement? TicketPricing);
+    JsonElement? TicketPricing,
+    DateTime? RegistrationOpensAtUtc = null,
+    DateTime? RegistrationClosesAtUtc = null);
 
 public sealed record GetOrganizerDistancesQuery(Guid EventId)
     : IRequest<OrganizerDistancesDetailDto>;
@@ -80,6 +82,8 @@ public sealed class GetOrganizerDistancesQueryHandler(
             race.Id,
             RaceEventDtoMapper.ToApiStatus(race.Status),
             distances,
-            ticketPricing);
+            ticketPricing,
+            race.RegistrationOpensAtUtc,
+            race.RegistrationClosesAtUtc);
     }
 }

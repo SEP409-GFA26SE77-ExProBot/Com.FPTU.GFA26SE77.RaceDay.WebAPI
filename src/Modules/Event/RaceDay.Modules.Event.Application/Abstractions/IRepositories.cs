@@ -114,6 +114,10 @@ public interface IEventPackagePurchaseRepository
 {
     Task<EventPackagePurchase?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventPackagePurchase>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
+    Task<int> CountByDurationMonthsAsync(int durationMonths, CancellationToken cancellationToken = default);
+    Task<int> CountByParticipantCapAsync(int participantCap, CancellationToken cancellationToken = default);
+    Task<Dictionary<int, int>> CountGroupByDurationMonthsAsync(CancellationToken cancellationToken = default);
+    Task<Dictionary<int, int>> CountGroupByParticipantCapAsync(CancellationToken cancellationToken = default);
     Task AddAsync(EventPackagePurchase purchase, CancellationToken cancellationToken = default);
     void Update(EventPackagePurchase purchase);
 }
@@ -132,23 +136,25 @@ public interface IPromoCodeRepository
 public interface IPackageDurationOptionRepository
 {
     Task<PackageDurationOption?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<PackageDurationOption?> GetActiveByMonthsAsync(int months, CancellationToken cancellationToken = default);
+    Task<PackageDurationOption?> GetActiveByMonthsAsync(int months, DateTime utcNow, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PackageDurationOption>> ListAllAsync(CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<PackageDurationOption>> ListActiveAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PackageDurationOption>> ListActiveAsync(DateTime utcNow, CancellationToken cancellationToken = default);
     Task<bool> ExistsByMonthsAsync(int months, CancellationToken cancellationToken = default);
     Task AddAsync(PackageDurationOption option, CancellationToken cancellationToken = default);
     void Update(PackageDurationOption option);
+    void Remove(PackageDurationOption option);
 }
 
 public interface IPackageCapacityOptionRepository
 {
     Task<PackageCapacityOption?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<PackageCapacityOption?> GetActiveByCapAsync(int maxParticipants, CancellationToken cancellationToken = default);
+    Task<PackageCapacityOption?> GetActiveByCapAsync(int maxParticipants, DateTime utcNow, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PackageCapacityOption>> ListAllAsync(CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<PackageCapacityOption>> ListActiveAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PackageCapacityOption>> ListActiveAsync(DateTime utcNow, CancellationToken cancellationToken = default);
     Task<bool> ExistsByCapAsync(int maxParticipants, CancellationToken cancellationToken = default);
     Task AddAsync(PackageCapacityOption option, CancellationToken cancellationToken = default);
     void Update(PackageCapacityOption option);
+    void Remove(PackageCapacityOption option);
 }
 
 public interface IEventStaffMemberRepository

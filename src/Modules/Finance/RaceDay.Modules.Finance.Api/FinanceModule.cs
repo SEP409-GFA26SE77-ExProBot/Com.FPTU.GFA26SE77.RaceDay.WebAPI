@@ -54,6 +54,13 @@ public static class FinanceModule
         organizer.MapGet("/events/ledgers", async (IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new ListEventLedgersQuery(), ct)));
 
+        organizer.MapGet("/banks", async (IBankVerification verification, CancellationToken ct) =>
+            Results.Ok(await verification.BanksAsync(ct))).RequireAuthorization(AuthPolicies.HumanUser);
+        organizer.MapPost("/bank-account/verify", async (VerifyBankRequest body, IBankVerification verification,
+            RaceDay.Shared.Application.Abstractions.ICurrentUserAccessor user, CancellationToken ct) =>
+            Results.Ok(await verification.VerifyAsync(user.UserId ?? throw new RaceDay.Shared.Domain.Exceptions.DomainException("Cần đăng nhập."), body, ct)))
+            .RequireAuthorization(AuthPolicies.HumanUser);
+
         organizer.MapPut("/bank-account", async (BankAccountDto body, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new SaveOrganizerBankAccountCommand(body), ct)))
             .WithSummary("Lưu TKNH giải ngân (user-level; fallback event beneficiary)");
@@ -146,8 +153,6 @@ public static class FinanceModule
         manager.MapPost("/system-error-refunds/{id:guid}/reject", async (Guid id, RejectBody body, IMediator m, CancellationToken ct) =>
             Results.Ok(await m.Send(new RejectSystemErrorRefundCommand(id, body.Reason), ct)))
             .WithSummary("Từ chối khiếu nại lỗi hệ thống");
-
-        MapOpsReconciliationAndSettlement(manager, requireAdmin: false);
 
         // Admin-only reconciliation & settlement under /admin/v1/finance (blocked on public Gateway).
         var admin = app.MapGroup("/admin/v1/finance")

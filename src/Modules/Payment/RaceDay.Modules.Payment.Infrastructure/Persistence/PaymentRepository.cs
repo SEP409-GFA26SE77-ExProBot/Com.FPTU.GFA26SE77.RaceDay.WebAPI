@@ -46,6 +46,7 @@ public sealed class PaymentRepository(PaymentDbContext db) : IPaymentRepository
 
     public async Task<IReadOnlyList<PaymentOrder>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default)
         => await db.PaymentOrders
+            .Include(x => x.Transactions)
             .Where(x => x.UserId == userId)
             .OrderByDescending(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);

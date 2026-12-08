@@ -143,6 +143,12 @@ public sealed class ReplaceEventDistancesCommandHandler(
             ? null
             : RaceEventDtoMapper.SerializeOptional(request.TicketPricing);
 
+        TicketPricingValidator.Validate(
+            pricingJson,
+            race.RegistrationOpensAtUtc,
+            race.RegistrationClosesAtUtc,
+            requireRegistrationWindow: true);
+
         await events.PersistDistanceReplaceAsync(
             race.Id,
             distances,

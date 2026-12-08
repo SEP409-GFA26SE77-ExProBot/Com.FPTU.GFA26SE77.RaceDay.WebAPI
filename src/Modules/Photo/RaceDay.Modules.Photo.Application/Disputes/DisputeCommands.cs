@@ -23,7 +23,15 @@ public sealed record PhotoDisputeDto(
     DateTime CreatedAtUtc,
     DateTime? ReviewedAtUtc,
     /// <summary>"wrong-tag" (gắn sai BIB) hoặc "removal" (yêu cầu gỡ ảnh).</summary>
-    string Kind = "wrong-tag");
+    string Kind = "wrong-tag",
+    string? PhotoUrl = null);
+
+public sealed record MyPhotoDisputesPagedDto(
+    IReadOnlyList<PhotoDisputeDto> Items,
+    int Page,
+    int PageSize,
+    int TotalCount,
+    int OpenCount);
 
 public static class DisputeDtoMapper
 {
@@ -44,7 +52,7 @@ public static class DisputeDtoMapper
         _ => throw new DomainException("Loại khiếu nại ảnh phải là wrong-tag hoặc removal.")
     };
 
-    public static PhotoDisputeDto ToDto(PhotoDispute d) => new(
+    public static PhotoDisputeDto ToDto(PhotoDispute d, string? photoUrl = null) => new(
         d.Id,
         d.PhotoId,
         d.EventId,
@@ -54,7 +62,8 @@ public static class DisputeDtoMapper
         d.ReviewNote,
         d.CreatedAtUtc,
         d.ReviewedAtUtc,
-        ToApi(d.Kind));
+        ToApi(d.Kind),
+        photoUrl);
 }
 
 internal static class PhotoAudit
@@ -152,7 +161,7 @@ public sealed class ListOpenEventDisputesQueryHandler(
             request.EventId, userId, staffAccess, cancellationToken);
 
         var list = await disputes.ListOpenByEventAsync(request.EventId, cancellationToken);
-        return list.Select(DisputeDtoMapper.ToDto).ToList();
+        return list.Select(d => DisputeDtoMapper.ToDto(d)).ToList();
     }
 }
 
@@ -168,7 +177,41 @@ public sealed class ListMyDisputesQueryHandler(
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var list = await disputes.ListByReporterAsync(userId, cancellationToken);
-        return list.Select(DisputeDtoMapper.ToDto).ToList();
+        return list.Select(d => DisputeDtoMapper.ToDto(d)).ToList();
+    }
+}
+
+public sealed record ListMyDisputesPagedQuery(
+    string? Status = null,
+    string? Kind = null,
+    int Page = 1,
+    int PageSize = 10) : IRequest<MyPhotoDisputesPagedDto>;
+
+public sealed class ListMyDisputesPagedQueryHandler(
+    IPhotoDisputeRepository disputes,
+    ICurrentUserAccessor currentUser) : IRequestHandler<ListMyDisputesPagedQuery, MyPhotoDisputesPagedDto>
+{
+    public async Task<MyPhotoDisputesPagedDto> Handle(
+        ListMyDisputesPagedQuery request,
+        CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        var safePage = Math.Max(1, request.Page);
+        var safeSize = Math.Clamp(request.PageSize, 1, 100);
+        var (rows, total, openCount) = await disputes.SearchByReporterPagedAsync(
+            userId,
+            request.Status,
+            request.Kind,
+            safePage,
+            safeSize,
+            cancellationToken);
+
+        return new MyPhotoDisputesPagedDto(
+            rows.Select(r => DisputeDtoMapper.ToDto(r.Dispute, r.PhotoUrl)).ToList(),
+            safePage,
+            safeSize,
+            total,
+            openCount);
     }
 }
 
