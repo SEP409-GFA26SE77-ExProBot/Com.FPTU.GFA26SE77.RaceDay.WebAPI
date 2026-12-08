@@ -615,22 +615,39 @@ public static class EventModule
             Results.Ok(await mediator.Send(new ListMyStaffAssignmentsQuery(), ct)))
             .WithSummary("Các giải staff/volunteer đang được assign (Active)");
 
-        userApi.MapPatch("/{eventId:guid}/registrations/{registrationId:guid}/race-status", async (
-            Guid eventId, Guid registrationId, ChangeRaceStatusRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(
-                new ChangeRaceStatusCommand(eventId, registrationId, body.Status, body.Reason), ct)))
+        // Race-staff page "Ghi nhận DNS/DNF/DQ": look up a BIB, record a decision by BIB, list the event's decisions.
+        userApi.MapGet("/race-status/lookup", async (Guid eventId, string bib, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new LookupRaceStatusRunnerQuery(eventId, bib), ct)))
             .RequireAuthorization(AuthPolicies.HumanUser)
-            .WithSummary("Ghi nhận DNS / DNF / DQ cho VĐV")
-            .WithDescription("Body: { status: dns|dnf|dq, reason: 1–1000 ký tự }. "
+            .WithSummary("Tra BIB → \"BIB-Họ tên\" để ghi nhận DNS / DNF / DQ")
+            .WithDescription("Query: eventId, bib. Admin, chủ giải hoặc Race-staff Active của đúng giải.")
+            .Produces<RaceStatusRunnerDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status401Unauthorized);
+
+        userApi.MapPost("/race-status", async (RecordRaceStatusRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new RecordRaceStatusByBibCommand(body.EventId, body.Bib, body.Status, body.Reason), ct)))
+            .RequireAuthorization(AuthPolicies.HumanUser)
+            .WithSummary("Ghi nhận DNS / DNF / DQ cho VĐV theo BIB")
+            .WithDescription("Body: { eventId, bib, status: dns|dnf|dq, reason: 1–1000 ký tự }. "
                 + "Admin, chủ giải hoặc Race-staff Active đã liên kết tài khoản của đúng giải. "
-                + "DNS: chưa xuất phát, đã đến giờ xuất phát (UTC); DNF: đang chạy; DQ: chưa chạy/đang chạy/đã finish. "
+                + "DNS: chưa qua thảm xuất phát, đã đến giờ xuất phát; DNF: đang chạy; DQ: chưa chạy/đang chạy/đã finish. "
                 + "Không đảo quyết định. Gửi lại cùng status/reason trả quyết định ban đầu. "
                 + "409: trạng thái đã bị cập nhật đồng thời, cần tải lại dữ liệu.")
-            .Produces<RaceStatusChangeDto>(StatusCodes.Status200OK)
+            .Produces<RaceStatusEntryDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status401Unauthorized)
-            .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status409Conflict);
+
+        userApi.MapGet("/race-status", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListEventRaceStatusQuery(eventId), ct)))
+            .RequireAuthorization(AuthPolicies.HumanUser)
+            .WithSummary("Danh sách DNS / DNF / DQ đã ghi nhận trong giải (mới nhất trước)")
+            .WithDescription("Query: eventId. Gồm cả quyết định tự động (source = auto) và giả lập (simulation).")
+            .Produces<IReadOnlyList<RaceStatusEntryDto>>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status401Unauthorized);
 
         // Endpoint /start
         userApi.MapPost("/start", async (StartRequestDto body, IMediator mediator, CancellationToken ct) =>
