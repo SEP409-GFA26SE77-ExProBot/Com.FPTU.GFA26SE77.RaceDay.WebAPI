@@ -219,7 +219,7 @@ public sealed class CreateRefundCommandHandler(
     IEventFinanceQuery events,
     IFinanceUnitOfWork uow,
     ICurrentUserAccessor currentUser,
-    IBankVerification? bankVerification = null) : IRequestHandler<CreateRefundCommand, RefundRequestDto>
+    IBankVerification bankVerification) : IRequestHandler<CreateRefundCommand, RefundRequestDto>
 {
     public const string SystemErrorReasonPrefix = "[Lỗi hệ thống]";
 
@@ -277,8 +277,8 @@ public sealed class CreateRefundCommandHandler(
             isSystemErrorClaim: true);
 
         var bank = request.Body.BankAccount ?? throw new DomainException("Cần tài khoản nhận hoàn tiền.");
-        var bin = await ListMyRefundsQueryHandler.TryResolveBinAsync(bank.BankName, bank.Bin, bankVerification, cancellationToken);
-        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName, bin);
+        var verified = bankVerification.Resolve(userId, bank);
+        refund.SetBankAccount(verified.BankName, verified.AccountNumber, verified.AccountHolderName, verified.Bin);
         await refunds.AddAsync(refund, cancellationToken);
         // Chờ Manager/Admin xác minh — chưa trừ ledger / PayOS / slot.
         await uow.SaveChangesAsync(cancellationToken);

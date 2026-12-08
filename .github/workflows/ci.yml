@@ -1,0 +1,75 @@
+name: WebAPI CI
+
+on:
+  push:
+    branches: [main, dev]
+    paths-ignore:
+      - '**.md'
+      - 'doc/**'
+      - 'docs/**'
+      - 'note/**'
+  pull_request:
+    branches: [main, dev]
+    paths-ignore:
+      - '**.md'
+      - 'doc/**'
+      - 'docs/**'
+      - 'note/**'
+
+concurrency:
+  group: webapi-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore solution
+        run: dotnet restore RaceDay.slnx -p:EnableWindowsTargeting=true
+
+      - name: Build solution (Release)
+        run: dotnet build RaceDay.slnx --no-restore -c Release -p:EnableWindowsTargeting=true
+
+      - name: Run unit tests (Linux-compatible green suites)
+        run: |
+          for proj in \
+            tests/RaceDay.Shared.UnitTests/RaceDay.Shared.UnitTests.csproj \
+            tests/RaceDay.Modules.Iam.UnitTests/RaceDay.Modules.Iam.UnitTests.csproj \
+            tests/RaceDay.Modules.Payment.UnitTests/RaceDay.Modules.Payment.UnitTests.csproj \
+            tests/RaceDay.Modules.Photo.UnitTests/RaceDay.Modules.Photo.UnitTests.csproj \
+            tests/RaceDay.Modules.Positioning.UnitTests/RaceDay.Modules.Positioning.UnitTests.csproj \
+            tests/RaceDay.Modules.Finance.UnitTests/RaceDay.Modules.Finance.UnitTests.csproj \
+            tests/RaceDay.Modules.RaceMonitoring.UnitTests/RaceDay.Modules.RaceMonitoring.UnitTests.csproj \
+            tests/RaceDay.Modules.Simulation.UnitTests/RaceDay.Modules.Simulation.UnitTests.csproj
+          do
+            echo "=== Testing $proj ==="
+            dotnet test "$proj" --no-restore -c Release --verbosity minimal
+          done
+
+  docker-build-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build RaceDay.Api Docker image (verify only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
