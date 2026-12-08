@@ -66,6 +66,8 @@ public interface IPhotoAssetRepository
         Guid eventId,
         string bibNormalized,
         CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Guid>> ListSearchableEventIdsAsync(
+        CancellationToken cancellationToken = default);
     Task<bool> ExistsShaAsync(
         Guid eventId,
         string contentSha256,

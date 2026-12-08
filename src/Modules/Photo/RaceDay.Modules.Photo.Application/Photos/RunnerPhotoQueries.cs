@@ -53,7 +53,7 @@ public sealed class GetPhotoDetailQueryHandler(
         var photo = await photos.GetByIdWithTagsAsync(request.PhotoId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy ảnh.");
 
-        if (!photo.IsSearchable && photo.Status != Domain.PhotoStatus.RunnerReported)
+        if (!photo.IsSearchable)
         {
             throw new DomainException("Ảnh chưa sẵn sàng để xem.");
         }
@@ -87,6 +87,17 @@ public sealed class GetPublicPhotoShareQueryHandler(
     }
 }
 
+public sealed record GetPublicPhotoEventIdsQuery : IRequest<IReadOnlyList<Guid>>;
+
+public sealed class GetPublicPhotoEventIdsQueryHandler(
+    IPhotoAssetRepository photos) : IRequestHandler<GetPublicPhotoEventIdsQuery, IReadOnlyList<Guid>>
+{
+    public Task<IReadOnlyList<Guid>> Handle(
+        GetPublicPhotoEventIdsQuery request,
+        CancellationToken cancellationToken)
+        => photos.ListSearchableEventIdsAsync(cancellationToken);
+}
+
 public sealed record DownloadPhotoQuery(Guid PhotoId) : IRequest<PhotoDownloadDto>;
 
 public sealed record PhotoDownloadDto(
@@ -105,7 +116,7 @@ public sealed class DownloadPhotoQueryHandler(
         var photo = await photos.GetByIdWithTagsAsync(request.PhotoId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy ảnh.");
 
-        if (!photo.IsSearchable && photo.Status != Domain.PhotoStatus.RunnerReported)
+        if (!photo.IsSearchable)
         {
             throw new DomainException("Ảnh chưa sẵn sàng để tải.");
         }

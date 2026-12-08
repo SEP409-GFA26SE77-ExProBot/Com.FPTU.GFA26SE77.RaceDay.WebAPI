@@ -534,6 +534,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasMaxLength(20);
 
             entity.Property(x => x.SortOrder);
+            entity.Property(x => x.EffectiveFromUtc);
+            entity.Property(x => x.EffectiveToUtc);
             entity.Property(x => x.CreatedAtUtc);
             entity.Property(x => x.UpdatedAtUtc);
 
@@ -563,6 +565,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasMaxLength(20);
 
             entity.Property(x => x.SortOrder);
+            entity.Property(x => x.EffectiveFromUtc);
+            entity.Property(x => x.EffectiveToUtc);
             entity.Property(x => x.CreatedAtUtc);
             entity.Property(x => x.UpdatedAtUtc);
 

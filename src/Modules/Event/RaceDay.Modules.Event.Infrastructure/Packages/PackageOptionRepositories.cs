@@ -10,16 +10,22 @@ public sealed class PackageDurationOptionRepository(EventDbContext db) : IPackag
     public Task<PackageDurationOption?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => db.PackageDurationOptions.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
 
-    public Task<PackageDurationOption?> GetActiveByMonthsAsync(int months, CancellationToken cancellationToken = default)
+    public Task<PackageDurationOption?> GetActiveByMonthsAsync(int months, DateTime utcNow, CancellationToken cancellationToken = default)
         => db.PackageDurationOptions.FirstOrDefaultAsync(
-            x => x.Months == months && x.Status == PackageOptionStatus.Active, cancellationToken);
+            x => x.Months == months
+                 && x.Status == PackageOptionStatus.Active
+                 && (!x.EffectiveFromUtc.HasValue || x.EffectiveFromUtc.Value <= utcNow)
+                 && (!x.EffectiveToUtc.HasValue || x.EffectiveToUtc.Value > utcNow),
+            cancellationToken);
 
     public async Task<IReadOnlyList<PackageDurationOption>> ListAllAsync(CancellationToken cancellationToken = default)
         => await db.PackageDurationOptions.OrderBy(x => x.SortOrder).ThenBy(x => x.Months).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<PackageDurationOption>> ListActiveAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<PackageDurationOption>> ListActiveAsync(DateTime utcNow, CancellationToken cancellationToken = default)
         => await db.PackageDurationOptions
-            .Where(x => x.Status == PackageOptionStatus.Active)
+            .Where(x => x.Status == PackageOptionStatus.Active
+                        && (!x.EffectiveFromUtc.HasValue || x.EffectiveFromUtc.Value <= utcNow)
+                        && (!x.EffectiveToUtc.HasValue || x.EffectiveToUtc.Value > utcNow))
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Months)
             .ToListAsync(cancellationToken);
 
@@ -30,6 +36,8 @@ public sealed class PackageDurationOptionRepository(EventDbContext db) : IPackag
         => await db.PackageDurationOptions.AddAsync(option, cancellationToken);
 
     public void Update(PackageDurationOption option) => db.PackageDurationOptions.Update(option);
+
+    public void Remove(PackageDurationOption option) => db.PackageDurationOptions.Remove(option);
 }
 
 public sealed class PackageCapacityOptionRepository(EventDbContext db) : IPackageCapacityOptionRepository
@@ -37,16 +45,22 @@ public sealed class PackageCapacityOptionRepository(EventDbContext db) : IPackag
     public Task<PackageCapacityOption?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => db.PackageCapacityOptions.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
 
-    public Task<PackageCapacityOption?> GetActiveByCapAsync(int maxParticipants, CancellationToken cancellationToken = default)
+    public Task<PackageCapacityOption?> GetActiveByCapAsync(int maxParticipants, DateTime utcNow, CancellationToken cancellationToken = default)
         => db.PackageCapacityOptions.FirstOrDefaultAsync(
-            x => x.MaxParticipants == maxParticipants && x.Status == PackageOptionStatus.Active, cancellationToken);
+            x => x.MaxParticipants == maxParticipants
+                 && x.Status == PackageOptionStatus.Active
+                 && (!x.EffectiveFromUtc.HasValue || x.EffectiveFromUtc.Value <= utcNow)
+                 && (!x.EffectiveToUtc.HasValue || x.EffectiveToUtc.Value > utcNow),
+            cancellationToken);
 
     public async Task<IReadOnlyList<PackageCapacityOption>> ListAllAsync(CancellationToken cancellationToken = default)
         => await db.PackageCapacityOptions.OrderBy(x => x.SortOrder).ThenBy(x => x.MaxParticipants).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<PackageCapacityOption>> ListActiveAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<PackageCapacityOption>> ListActiveAsync(DateTime utcNow, CancellationToken cancellationToken = default)
         => await db.PackageCapacityOptions
-            .Where(x => x.Status == PackageOptionStatus.Active)
+            .Where(x => x.Status == PackageOptionStatus.Active
+                        && (!x.EffectiveFromUtc.HasValue || x.EffectiveFromUtc.Value <= utcNow)
+                        && (!x.EffectiveToUtc.HasValue || x.EffectiveToUtc.Value > utcNow))
             .OrderBy(x => x.SortOrder).ThenBy(x => x.MaxParticipants)
             .ToListAsync(cancellationToken);
 
@@ -57,4 +71,6 @@ public sealed class PackageCapacityOptionRepository(EventDbContext db) : IPackag
         => await db.PackageCapacityOptions.AddAsync(option, cancellationToken);
 
     public void Update(PackageCapacityOption option) => db.PackageCapacityOptions.Update(option);
+
+    public void Remove(PackageCapacityOption option) => db.PackageCapacityOptions.Remove(option);
 }

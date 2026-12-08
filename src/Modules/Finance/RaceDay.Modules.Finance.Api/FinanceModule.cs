@@ -147,8 +147,6 @@ public static class FinanceModule
             Results.Ok(await m.Send(new RejectSystemErrorRefundCommand(id, body.Reason), ct)))
             .WithSummary("Từ chối khiếu nại lỗi hệ thống");
 
-        MapOpsReconciliationAndSettlement(manager, requireAdmin: false);
-
         // Admin-only reconciliation & settlement under /admin/v1/finance (blocked on public Gateway).
         var admin = app.MapGroup("/admin/v1/finance")
             .WithTags(ApiTags.Finance)

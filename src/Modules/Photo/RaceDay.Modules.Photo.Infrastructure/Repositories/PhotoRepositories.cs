@@ -582,6 +582,14 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Guid>> ListSearchableEventIdsAsync(
+        CancellationToken cancellationToken = default)
+        => await db.Photos.AsNoTracking()
+            .Where(x => x.IsPublished && Searchable.Contains(x.Status))
+            .Select(x => x.EventId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
     public Task<bool> ExistsShaAsync(
         Guid eventId,
         string contentSha256,

@@ -227,6 +227,13 @@ public static class PhotoModule
 
     private static void MapRunnerEndpoints(RouteGroupBuilder api)
     {
+        api.MapGet("/public/event-ids", async (
+            IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetPublicPhotoEventIdsQuery(), ct)))
+            .AllowAnonymous()
+            .RequireRateLimiting("public")
+            .WithSummary("Danh sách eventId đang có ảnh đã publish (công khai)");
+
         api.MapGet("/public/photos/{photoId:guid}", async (
             Guid photoId, IMediator mediator, CancellationToken ct) =>
         {
