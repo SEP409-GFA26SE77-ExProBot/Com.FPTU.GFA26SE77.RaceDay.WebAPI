@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Domain\RaceDay.Shared.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Web\RaceDay.Shared.Web.csproj" />
   </ItemGroup>
 
 </Project>
