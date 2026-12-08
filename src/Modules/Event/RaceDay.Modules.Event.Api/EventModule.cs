@@ -342,6 +342,15 @@ public static class EventModule
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
             .Produces<SimulationStartNowDto>();
 
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-check-in", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SimulationStartNowCommand(
+                eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
+            .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
+            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
+                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. Chỉ chủ giải, và chỉ khi Simulation được bật.")
+            .Produces<SimulationStartNowDto>();
+
         organizerApi.MapGet("/{eventId:guid}/suspension", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetOrganizerSuspensionQuery(eventId), ct)))
             .WithSummary("Tình trạng đình chỉ của giải + đơn kháng cáo (chủ giải)")

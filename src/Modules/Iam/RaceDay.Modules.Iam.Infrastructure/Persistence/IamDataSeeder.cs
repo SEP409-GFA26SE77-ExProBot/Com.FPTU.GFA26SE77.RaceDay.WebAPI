@@ -256,6 +256,7 @@ public sealed class IamDataSeeder(
         {
             ensureHistory.CommandText =
                 """
+                CREATE SCHEMA IF NOT EXISTS iam;
                 CREATE TABLE IF NOT EXISTS iam."__EFMigrationsHistory" (
                     "MigrationId" varchar(150) NOT NULL PRIMARY KEY,
                     "ProductVersion" varchar(32) NOT NULL
