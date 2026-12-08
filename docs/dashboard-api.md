@@ -30,6 +30,7 @@ Không cần migration: API chỉ đọc dữ liệu hiện có, không tạo b�
 - Backend chuyển ngày sang khoảng UTC nửa mở `[fromUtc, toUtcExclusive)` trước khi lọc. Ví dụ ngày 15/11/2026 tương ứng `[2026-11-14T17:00:00Z, 2026-11-15T17:00:00Z)`.
 - Biểu đồ luôn có đủ ngày, tăng dần; ngày không có dữ liệu trả số 0.
 - `generatedAtUtc` là thời điểm hoàn tất phản hồi. Dữ liệu được đọc qua nhiều truy vấn; không cam kết snapshot giao dịch chung khi có cập nhật đồng thời.
+- `eventsByStatus` của dashboard Organizer phân loại giải `Approved`/`RegistrationOpen`/`Closed` đã qua `EndDate` (hoặc `EventDate` nếu thiếu) vào `completed`, cùng với giải có trạng thái `Completed`. Dùng ngày hiện tại UTC+7; ngày kết thúc vẫn chưa tính là đã kết thúc. Các trạng thái nháp/chờ duyệt/từ chối/hủy/đình chỉ giữ nguyên. Đây chỉ là phân loại thống kê, không cập nhật trạng thái trong database.
 - Hai API tổng quan Organizer không nhận `from/to`: trả trạng thái hiện tại. Bộ lọc ngày dành cho biểu đồ và lịch sử giao dịch.
 
 ### Lịch sử giao dịch tiền vé

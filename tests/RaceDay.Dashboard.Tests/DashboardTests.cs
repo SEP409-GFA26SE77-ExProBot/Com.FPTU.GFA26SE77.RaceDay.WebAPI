@@ -179,6 +179,56 @@ public class DashboardTests
     }
 
     [Fact]
+    public async Task OrganizerOverview_CountsEndedRacesByScheduleWithoutChangingWorkflowStatus()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new EventDbContext(new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection).Options);
+        await db.Database.ExecuteSqlRawAsync(db.Database.GenerateCreateScript().Replace("'[]'::jsonb", "'[]'"));
+        var owner = Guid.NewGuid();
+        var cases = new (RaceEventStatus Status, DateOnly Date, DateOnly? End, bool Ended)[]
+        {
+            (RaceEventStatus.Completed, Day.AddDays(3), null, true),
+            (RaceEventStatus.Approved, Day.AddDays(-1), null, true),
+            (RaceEventStatus.RegistrationOpen, Day.AddDays(-3), Day.AddDays(-1), true),
+            (RaceEventStatus.Closed, Day.AddDays(-1), null, true),
+            (RaceEventStatus.Closed, Day.AddDays(1), null, false),
+            (RaceEventStatus.RegistrationOpen, Day, null, false),
+            (RaceEventStatus.Approved, Day.AddDays(-2), Day, false),
+            (RaceEventStatus.Approved, Day.AddDays(-2), Day.AddDays(1), false),
+            (RaceEventStatus.Draft, Day.AddDays(-1), null, false),
+            (RaceEventStatus.PendingApproval, Day.AddDays(-1), null, false),
+            (RaceEventStatus.Rejected, Day.AddDays(-1), null, false),
+            (RaceEventStatus.Cancelled, Day.AddDays(-1), null, false),
+            (RaceEventStatus.Suspended, Day.AddDays(-1), null, false),
+        };
+        var races = cases.Select(item =>
+        {
+            var race = Race(owner);
+            Set(race, "Status", item.Status);
+            Set(race, "EventDate", item.Date);
+            if (item.End.HasValue) Set(race, "EndDate", item.End.Value);
+            return race;
+        }).ToArray();
+        var foreign = Race(Guid.NewGuid());
+        Set(foreign, "Status", RaceEventStatus.Completed);
+        db.RaceEvents.AddRange(races.Append(foreign));
+        await db.SaveChangesAsync();
+
+        var result = await new OrganizerDashboardReader(db).OverviewAsync(owner, Day, default);
+
+        Assert.Equal(cases.Length, result.TotalEvents);
+        Assert.Equal(cases.Count(item => item.Ended), result.EventsByStatus.Single(x => x.Status == "completed").Count);
+        Assert.Equal(1, result.EventsByStatus.Single(x => x.Status == "closed").Count);
+        Assert.Equal(1, result.EventsByStatus.Single(x => x.Status == "registration-open").Count);
+        Assert.Equal(result.TotalEvents, result.EventsByStatus.Sum(x => x.Count));
+        await db.Entry(races[1]).ReloadAsync();
+        Assert.Equal(RaceEventStatus.Approved, races[1].Status);
+        var empty = await new OrganizerDashboardReader(db).OverviewAsync(Guid.NewGuid(), Day, default);
+        Assert.Equal(0, empty.EventsByStatus.Single(x => x.Status == "completed").Count);
+    }
+
+    [Fact]
     public async Task EventHandler_DeniesForeignEventBeforeReadingMap()
     {
         var reader = Substitute.For<IOrganizerDashboardReader>();
