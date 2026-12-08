@@ -29,6 +29,8 @@ public class BankVerificationTests
     private static BankVerification Service(Provider provider, bool configured = true) => new(provider,
         new MemoryCache(new MemoryCacheOptions()), new ConfigurationBuilder().AddInMemoryCollection(configured
             ? new Dictionary<string,string?> { ["Casso:AppId"]="test", ["Casso:AppSecret"]="test" } : []).Build());
+    internal static BankVerification CreateService() => Service(new Provider());
+
     [Fact]
     public async Task RepeatedAndConcurrentLookupsReuseProofAndPreserveLeadingZero()
     {

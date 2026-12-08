@@ -18,7 +18,7 @@ public sealed class SaveRefundBankAccountCommandHandler(
     IRefundRequestRepository refunds,
     IFinanceUnitOfWork uow,
     ICurrentUserAccessor currentUser,
-    IBankVerification? bankVerification = null) : IRequestHandler<SaveRefundBankAccountCommand, RefundRequestDto>
+    IBankVerification bankVerification) : IRequestHandler<SaveRefundBankAccountCommand, RefundRequestDto>
 {
     public async Task<RefundRequestDto> Handle(SaveRefundBankAccountCommand request, CancellationToken cancellationToken)
     {
@@ -28,8 +28,8 @@ public sealed class SaveRefundBankAccountCommandHandler(
         if (refund.UserId != userId)
             throw new DomainException("Yêu cầu hoàn tiền không thuộc về bạn.");
         var bank = request.BankAccount ?? throw new DomainException("Cần tài khoản nhận hoàn.");
-        var bin = await ListMyRefundsQueryHandler.TryResolveBinAsync(bank.BankName, bank.Bin, bankVerification, cancellationToken);
-        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName, bin);
+        var verified = bankVerification.Resolve(userId, bank);
+        refund.SetBankAccount(verified.BankName, verified.AccountNumber, verified.AccountHolderName, verified.Bin);
         refunds.Update(refund);
         await uow.SaveChangesAsync(cancellationToken);
         return ListMyRefundsQueryHandler.Map(refund);
