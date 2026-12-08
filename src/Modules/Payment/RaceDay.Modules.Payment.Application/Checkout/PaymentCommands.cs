@@ -465,7 +465,7 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
             throw new DomainException("Không có quyền sync payment này.");
         }
 
-        if (payment.Status is PaymentStatus.Paid or PaymentStatus.Expired or PaymentStatus.Cancelled or PaymentStatus.Refunded)
+        if (payment.Status is PaymentStatus.Paid or PaymentStatus.Refunded)
         {
             return PaymentDtoMapper.ToDto(payment);
         }
@@ -476,6 +476,11 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
         // (cùng ConfirmPaymentPaid + webhook-equivalent). Sync chỉ đọc local + TTL.
         if (payOs.IsMock)
         {
+            if (payment.Status is PaymentStatus.Expired or PaymentStatus.Cancelled)
+            {
+                return PaymentDtoMapper.ToDto(payment);
+            }
+
             if (payment.Status == PaymentStatus.Pending && CheckoutPendingGuard.IsLocallyExpired(payment, ttl))
             {
                 payment.MarkExpired();
@@ -486,14 +491,27 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
             return PaymentDtoMapper.ToDto(payment);
         }
 
-        var info = await payOs.GetPaymentLinkAsync(payment.OrderCode, cancellationToken)
-            ?? throw new DomainException("Không lấy được trạng thái từ PayOS.");
+        var info = await payOs.GetPaymentLinkAsync(payment.OrderCode, cancellationToken);
+        if (info is null)
+        {
+            if (payment.Status is PaymentStatus.Expired or PaymentStatus.Cancelled)
+            {
+                return PaymentDtoMapper.ToDto(payment);
+            }
+
+            throw new DomainException("Không lấy được trạng thái từ PayOS.");
+        }
 
         if (CheckoutPendingGuard.IsPaidPayOsStatus(info.Status))
         {
             return await mediator.Send(
                 new ConfirmPaymentPaidCommand(payment.Id, payment.OrderCode, info.PaymentLinkId, info.RawJson),
                 cancellationToken);
+        }
+
+        if (payment.Status is PaymentStatus.Expired or PaymentStatus.Cancelled)
+        {
+            return PaymentDtoMapper.ToDto(payment);
         }
 
         if (CheckoutPendingGuard.IsTerminalPayOsStatus(info.Status)

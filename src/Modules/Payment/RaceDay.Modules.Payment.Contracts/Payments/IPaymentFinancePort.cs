@@ -13,6 +13,14 @@ public interface IPaymentFinancePort
         CancellationToken cancellationToken = default);
     /// <summary>Gọi PayOS (mock/payout) rồi đánh dấu payment Refunded.</summary>
     Task MarkRefundedAsync(Guid paymentId, decimal refundAmount, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PaymentReconcileInfo>> ListByRegistrationsAsync(
+        IReadOnlyList<Guid> registrationIds,
+        CancellationToken cancellationToken = default);
+    Task<PaymentGatewaySyncSummary> SyncPendingOrExpiredWithGatewayAsync(
+        IReadOnlyList<Guid>? registrationIds,
+        DateTime lookbackFromUtc,
+        int maxOrdersToCheck,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record PaymentFinanceInfo(
@@ -23,3 +31,26 @@ public sealed record PaymentFinanceInfo(
     string Currency,
     string Status,
     DateTime? PaidAtUtc);
+
+public sealed record PaymentReconcileInfo(
+    Guid PaymentId,
+    Guid RegistrationId,
+    Guid UserId,
+    long OrderCode,
+    decimal Amount,
+    string Currency,
+    string Status,
+    string? PaymentGateway,
+    string? TransactionReference,
+    DateTime? PaidAtUtc,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc,
+    bool HasSucceededChargeTx,
+    bool HasSucceededRefundTx);
+
+public sealed record PaymentGatewaySyncSummary(
+    bool IsMock,
+    int CheckedCount,
+    int RecoveredPaidCount,
+    int MarkedExpiredCount,
+    IReadOnlyList<long> RecoveredOrderCodes);

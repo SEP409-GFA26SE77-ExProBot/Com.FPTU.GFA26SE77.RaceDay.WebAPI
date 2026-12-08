@@ -1,10 +1,10 @@
 # Dashboard Admin và Organizer
 
-Tài liệu cho 5 API dashboard trong WebAPI. Phạm vi: Admin quản trị tài khoản và Organizer quản lý các giải của mình; không bao gồm dashboard Manager. Đã tích hợp giao diện AdminWeb/UserWeb; xem [luồng dashboard và hướng dẫn sử dụng](dashboard-ui.md).
+Tài liệu cho 6 API dashboard trong WebAPI. Phạm vi: Admin quản trị tài khoản và Organizer quản lý các giải của mình; không bao gồm dashboard Manager. Đã tích hợp giao diện AdminWeb/UserWeb; xem [luồng dashboard và hướng dẫn sử dụng](dashboard-ui.md).
 
 ## 1. Danh sách API
 
-Ngoài 5 API JSON dưới đây, có 3 API xuất dashboard Excel/PDF. Xem [luồng xuất, tham số và quyền truy cập](dashboard-export.md).
+Ngoài 6 API JSON dưới đây, có 3 API xuất dashboard Excel/PDF. Xem [luồng xuất, tham số và quyền truy cập](dashboard-export.md).
 
 | Method | Đường dẫn | Mục đích |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ Ngoài 5 API JSON dưới đây, có 3 API xuất dashboard Excel/PDF. Xem [lu�
 | GET | `/api/v1/event/organizer/{eventId}/dashboard` | Đăng ký, check-in, thi đấu, sức chứa và chuẩn bị một giải |
 | GET | `/api/v1/event/organizer/{eventId}/dashboard/registrations-trend?from=&to=` | Đơn đăng ký được tạo theo ngày và cự ly |
 | GET | `/api/v1/finance/organizer/revenue-trend?eventId=&from=&to=` | Tiền vé đã thu/đã hoàn theo ngày, một giải hoặc tất cả giải của tôi |
+| GET | `/api/v1/finance/organizer/transactions?eventId=&from=&to=&page=1&pageSize=10` | Lịch sử thu/hoàn tiền vé, người đăng ký và giải/cự ly |
 
 Không cần migration: API chỉ đọc dữ liệu hiện có, không tạo bảng dashboard, không thay đổi trạng thái giải hay thanh toán.
 
@@ -29,7 +30,17 @@ Không cần migration: API chỉ đọc dữ liệu hiện có, không tạo b�
 - Backend chuyển ngày sang khoảng UTC nửa mở `[fromUtc, toUtcExclusive)` trước khi lọc. Ví dụ ngày 15/11/2026 tương ứng `[2026-11-14T17:00:00Z, 2026-11-15T17:00:00Z)`.
 - Biểu đồ luôn có đủ ngày, tăng dần; ngày không có dữ liệu trả số 0.
 - `generatedAtUtc` là thời điểm hoàn tất phản hồi. Dữ liệu được đọc qua nhiều truy vấn; không cam kết snapshot giao dịch chung khi có cập nhật đồng thời.
-- Hai API tổng quan Organizer không nhận `from/to`: trả trạng thái hiện tại. Bộ lọc ngày chỉ dành cho biểu đồ.
+- Hai API tổng quan Organizer không nhận `from/to`: trả trạng thái hiện tại. Bộ lọc ngày dành cho biểu đồ và lịch sử giao dịch.
+
+### Lịch sử giao dịch tiền vé
+
+- Trả `{ items, totalCount, page, pageSize }`; `page >= 1`, `pageSize` từ 1 đến 100 (mặc định 10).
+- Mỗi dòng gồm `id`, `paymentId`, `registrationId`, `userId`, `type` (`charge`/`refund`), `amount`, `currency`, `occurredAtUtc`, `reference`, `description`, `eventId`, `eventName`, `distanceName`, `registrantName`, `registrantEmail`.
+- `amount` dương khi thu, âm khi hoàn. Thu tính một lần trên mỗi đơn Paid/Refunded theo `PaidAtUtc`; hoàn tính theo giao dịch refund thành công và thời điểm hoàn. Cách tính khớp `revenue-trend`, giữ cả đăng ký đã hủy/hoàn tiền.
+- `description` ưu tiên nội dung PayOS trong `RawResponseJson` của giao dịch charge/refund tương ứng: `data.description` (webhook), hoặc `data.transactions[].description` (đồng bộ link/lệnh chi). Nhiều nội dung khác nhau được nối bằng `; `. Không dùng `desc` (thông báo kết quả API) hay nội dung tạo link thay cho nội dung giao dịch. Thiếu nội dung thì dùng “Thanh toán vé”/“Hoàn tiền vé”. Không trả raw JSON hoặc gọi PayOS khi tải lịch sử.
+- Sắp xếp thời gian giảm dần, tiếp theo ID và loại giao dịch để phân trang ổn định. Bỏ `eventId` để xem tất cả giải của chủ tài khoản.
+- Tên/email là thông tin người đăng ký vé, không xác minh tên chủ tài khoản ngân hàng chuyển tiền. `userId` là tài khoản trên đơn thanh toán.
+- Không bao gồm khoản rút ví, phí nền tảng hay mua gói tổ chức. Excel/PDF hiện vẫn xuất số liệu tổng hợp, chưa xuất danh sách giao dịch.
 
 ### Lỗi
 

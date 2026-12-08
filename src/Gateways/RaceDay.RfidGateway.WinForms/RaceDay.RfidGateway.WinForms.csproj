@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>RaceDay.RfidGateway.WinForms</RootNamespace>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- WinForms gọi thư viện trong project EXE của CLI. Project đó không phải bản self-contained. -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RaceDay.RfidGateway\RaceDay.RfidGateway.csproj" />
+    <InternalsVisibleTo Include="RaceDay.RfidGateway.UnitTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <!--
+    The CLI project is an executable reference. Its dev appsettings and sample files
+    must not be copied beside the Organizer EXE.
+  -->
+  <Target Name="KeepWinFormsPublishContent" BeforeTargets="_HandleFileConflictsForPublish">
+    <ItemGroup>
+      <_CliSourceContent Include="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(FullPath)').Contains('RaceDay.RfidGateway\'))
+                   and !$([System.String]::Copy('%(FullPath)').Contains('\bin\'))
+                   and !$([System.String]::Copy('%(FullPath)').Contains('RaceDay.RfidGateway.WinForms'))" />
+      <_CliSidecars Include="@(ResolvedFileToPublish)"
+        Condition="'%(RelativePath)' == 'RaceDay.RfidGateway.deps.json'
+                   or '%(RelativePath)' == 'RaceDay.RfidGateway.runtimeconfig.json'
+                   or '%(RelativePath)' == 'RaceDay.RfidGateway.pdb'
+                   or '%(RelativePath)' == 'RaceDay.RfidGateway.exe'" />
+      <ResolvedFileToPublish Remove="@(_CliSourceContent);@(_CliSidecars)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

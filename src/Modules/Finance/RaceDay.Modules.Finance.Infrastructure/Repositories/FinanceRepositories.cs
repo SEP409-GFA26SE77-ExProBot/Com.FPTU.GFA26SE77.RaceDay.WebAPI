@@ -75,6 +75,14 @@ public sealed class RefundRequestRepository(FinanceDbContext db) : IRefundReques
         => await db.RefundRequests.Where(x => x.UserId == userId)
             .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<RefundRequest>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default)
+        => await db.RefundRequests.Where(x => x.EventId == eventId)
+            .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<RefundRequest>> ListAllAsync(CancellationToken cancellationToken = default)
+        => await db.RefundRequests
+            .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<RefundRequest>> ListSystemErrorClaimsAsync(
         bool pendingOnly,
         CancellationToken cancellationToken = default)
@@ -129,6 +137,22 @@ public sealed class PlatformFinanceSettingsRepository(FinanceDbContext db) : IPl
                     notes:
                         "Phí 5%. Giải ngân: tạm ứng 30% từ T-4 tuần; 70% còn lại sau giải. " +
                         "Hoàn VĐV: 100% nếu ≥90 ngày trước giải; 85% nếu ≥60 ngày; 0% khi <60 ngày hoặc đã xuất phát.");
+                db.PlatformSettings.Update(s);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            // One-shot align mức rút tối thiểu cũ (500.000đ) → 1.000đ.
+            if (s.MinPayoutAmount == 500_000m)
+            {
+                s.Update(
+                    s.PlatformFeePercent,
+                    s.PreEventWithdrawPercent,
+                    s.PostEventWithdrawPercent,
+                    minPayoutAmount: 1_000m,
+                    s.FullRefundPercent,
+                    s.PartialRefundPercent,
+                    s.AllowRefundAfterEventStart,
+                    s.Notes);
                 db.PlatformSettings.Update(s);
                 await db.SaveChangesAsync(cancellationToken);
             }

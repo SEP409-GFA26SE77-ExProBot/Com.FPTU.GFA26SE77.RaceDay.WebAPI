@@ -122,6 +122,12 @@ Organizer page "Thông báo" (UserWeb `organizer/events/[id]/notifications`; the
 - Manager: `GET /event/manager/{eventId}/suspension` (current + history), `POST /event/manager/suspension-appeals/{appealId}/approve` `{ note? }` (lifts: restores the previous status; refused if the package has expired) and `/decline` `{ note }`. **Approving an appeal is the only way to lift a suspension.** Audits `RaceEventSuspensionAppealed`, `RaceEventSuspensionLifted`, `RaceEventAppealDeclined`.
 - Package-expiry locks (`PackageExpiryLockHostedService`) create no suspension row, so they cannot be appealed.
 
+## Complaint categories (added 2026-12-07)
+
+- `event_complaints."Category"` (enum `ComplaintCategory`, stored as string, default `Other`). API values (`ComplaintCategories`): `result-time`, `ranking`, `missing-checkpoint`, `disqualification`, `certificate`, `registration-info`, `checkin-kit`, `organization`, `other`. `POST /event/complaints` takes optional `category` (missing = other). Race-staff timing reports are `ResultTime`; prize-not-received complaints are `Organization`. No age-group category: the project has no age groups.
+- Recipient follows the table: complaints go to the organizer; Manager-only issues (safety/fraud/misinformation) use `event_reports`; system-error payment issues use `refund_requests` (`IsSystemErrorClaim`). There is no `SendTo` column.
+- `event_disputes` (`EventDispute`, `/event/disputes`) was dropped in migration `AddComplaintCategoryDropEventDisputes` (hand-written).
+
 ## Runner reports to Manager (added 2026-11-29)
 
 - Table `event.event_reports`. Only a runner with a Confirmed/Finished registration of the event can send (`POST /event/{eventId}/reports` `{ category: safety|fraud|misinformation|organization|other, title ≤ 200, content ≤ 2000, evidenceLinks? ≤ 5 }`), at most 3 open reports per runner and event. `GET /event/{eventId}/reports/mine` → `canReport` + own reports (no reporter fields).
@@ -156,6 +162,21 @@ Organizer page "Thông báo" (UserWeb `organizer/events/[id]/notifications`; the
 - Offline replays send `capturedAtUtc` (accepted within 24 h) so the window is judged at scan time; if it still falls outside, admin-fe/StaffMobile resend with reason "Phát kit lúc mất mạng, đồng bộ sau". CCCD lookup and proxy pickup need network.
 - Audit `KitCollected` (staff, time, proxy name + last 4, outside flag, reason). Endpoints: `GET /event/{id}/kit-pickup` (organizer, Admin, active staff), `PUT /event/organizer/{id}/kit-pickup` `{ opensAt, closesAt, location }` (yyyy-MM-ddTHH:mm Vietnam time). UserWeb: card "Nhận race kit" on Cấu hình BIB. Migration `20261128084454_AddKitPickup`.
 
+## Prizes and prize payouts (added 2026-12-05, branch `feature/event-prizes`)
+
+Replaces the free-text `race_events."RewardsJson"` (column dropped, no data carried over; `rewards` is gone from `RaceEventDto` and `PUT /organizer/{id}/profile`).
+
+- **Prizes** = table `event.event_prizes` (`Domain/Prizes/EventPrize.cs`): one row per (distance, gender, rank), unique index `IX_event_prizes_DistanceId_Gender_Rank`; FK to `race_events` and `event_distances` (both cascade). Gender is `Male` / `Female` only (no overall or age groups). `Title` defaults to "Top N" in the UI, never empty; `Amount` = whole VND (0 = goods only, then `Reward` is required); `Reward` = other prizes as text.
+- `PUT /api/v1/event/organizer/{eventId}/prizes` `{ prizes: [{ distanceId, gender: male|female, rank, title, amount, reward? }] }` replaces all prizes (transaction, `EventPrizeRepository.ReplaceForEventAsync`). Organizer or Admin, only while the event is Draft/Rejected (`RaceEvent.AssertCanReplacePrizes`). Read through `GET /event/{id}` → `prizes` (other endpoints that return `RaceEventDto` leave `prizes` null = not loaded).
+- **Awards** = table `event.event_prize_awards` (`EventPrizeAward`), created by `SetDistanceResultsPublishedCommandHandler` when a distance is published and has no awards yet (`PrizeAwarding.Compute`: `LeaderboardRanking` per gender, ties share the rank and each gets the full prize, so 1, 2, 2 → no Top 3). One award per registration (unique `RegistrationId`). Title/amount/reward are snapshots.
+- Status: `Notified` (A, money > 0) → `Paid` (B, organizer confirmed) → `Received` (runner confirmed, final). From `Paid` the runner can report `NotReceived` (C); the organizer confirms again → `Paid`. Prizes with amount 0 start as `Received` (goods handed out at the closing ceremony). Runners of a published distance without an award get `prize.status = not_eligible` in the API (no row stored).
+- Runner endpoints (owner only): `PUT /event/registrations/{id}/prize/bank-account` `{ bankName, accountNumber, accountHolder }` (while Notified/NotReceived), `POST .../prize/received`, `POST .../prize/not-received` `{ note?, evidenceLinks? }` → creates an `EventReport` for Manager and an `EventComplaint` for the organizer, title "Người chạy chưa nhận thưởng" (no 3-open-reports limit). `RegistrationDto.prize` is filled only by `registrations/mine` and `registrations/{id}` for the owner.
+- Organizer endpoints: `GET /event/organizer/{eventId}/prize-awards` (awards + bank account + per-distance publish state), `POST /event/organizer/{eventId}/prize-awards/{awardId}/confirm-paid` (needs a bank account).
+- **Locks**: unpublishing a distance is refused once any award of it has `PaidAtUtc` (money sent); otherwise unpublish deletes its awards and the next publish recomputes. While a distance is published, manual result create/update/delete (`LeaderboardCommands`), DNS/DNF/DQ changes (`ChangeRaceStatusCommand`) and new finish scans (`FinishCommands`) are refused (`EventDistance.EnsureResultsEditable`). RFID chip finishes (`RegistrationChipFinishRecorder`) and simulation commits are not blocked.
+- Audit: `PrizesUpdated`, `PrizeAwardsCreated`, `PrizeAwardsCleared`, `PrizeBankAccountSubmitted`, `PrizePaidConfirmed` (last 4 digits only), `PrizeReceivedConfirmed`, `PrizeNotReceivedReported`. admin-fe "Nhật ký" has no Vietnamese labels for them yet.
+- Migration `20261204190000_AddEventPrizes` was written by hand (no `dotnet ef` on the machine that wrote it) together with the snapshot; run `dotnet build`, `dotnet ef migrations has-pending-model-changes` and the tests before merging. Seed SQL files no longer insert `RewardsJson`. `clear_and_seed.sql` seeds Grand Marathon prizes (every distance, Nam/Nữ Top 1–3) and awards for the published 5KM (An, Bình, Dũng Nam Top 1–3; Hoa Nữ Top 1) and 3KM (Sơn Nam Top 1), all `Notified` without a bank account.
+- Tests: `Domain/EventPrizeTests.cs`, `Application/PrizeAwardingTests.cs`.
+
 ## Known pre-existing issues (as of 2026-11-23)
 
 - `Event.IntegrationTests`: 27 failures because Postgres-specific migrations run on SQLite. Not caused by the cut-off work.
@@ -178,7 +199,7 @@ Checked against the registration document (FA26SE081, section c "Functional Requ
 | Manager suspends accounts | Lock/unlock/delete users are `AdminOnly` (`/api/v1/iam/admin`). Team decision so far: Admin does account CRUD; confirm who suspends accounts. |
 | Manager reviews flagged public content | Runner reports (`event_reports`) cover events only; no flagging of photos or other public content. |
 | Admin statistics for a selected month (monthly revenue, events created that month) | `AdminDashboardQuery` has no month parameter. |
-| Runner event feedback | `POST /event/disputes` (`EventDispute`) stores it; nobody reads or answers it. |
+| Prize payouts (2026-12-05) | Done on `feature/event-prizes` (see "Prizes and prize payouts"). Not covered: admin-fe audit labels and Manager approval modal (still reads the removed `rewards`), runner_mobile, RFID/simulation finishes after publication. |
 | Late payment handling (document: decide before week 2) | Not handled, see proposals. |
 | Daily DB + photo-metadata backup, restore demo; GitHub Actions CI/CD | Nothing in `deploy/`, no `.github/workflows`. |
 | Load test (100 users, BIB search < 2 s), OCR evaluation report | Not in repo (deliverables, not code). |

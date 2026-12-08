@@ -141,7 +141,10 @@ public sealed class BulkUploadPhotosCommandHandler(
     }
 }
 
-public sealed record ProcessPendingPhotosCommand(Guid EventId) : IRequest<ProcessPhotosResultDto>;
+public sealed record ProcessPendingPhotosCommand(
+    Guid EventId,
+    string? Mode = null,
+    bool ReclaimStuck = false) : IRequest<ProcessPhotosResultDto>;
 
 public sealed class ProcessPendingPhotosCommandHandler(
     IPhotoAssetRepository photos,
@@ -157,15 +160,65 @@ public sealed class ProcessPendingPhotosCommandHandler(
         await BulkUploadPhotosCommandHandler.EnsurePhotographerAsync(
             request.EventId, userId, staffAccess, cancellationToken);
 
-        var pending = await photos.ListPendingForProcessAsync(request.EventId, 500, cancellationToken);
+        var mode = (request.Mode ?? string.Empty).Trim().ToLowerInvariant();
+        if (mode is not ("" or "all" or "failed"))
+        {
+            throw new DomainException("Mode phải là all hoặc failed.");
+        }
+
+        var reclaimedStuck = 0;
+        if (request.ReclaimStuck)
+        {
+            var stuck = await photos.ListStuckProcessingByEventAsync(
+                request.EventId,
+                TimeSpan.FromMinutes(2),
+                200,
+                cancellationToken);
+            foreach (var item in stuck)
+            {
+                item.RequeueStuckProcessing();
+                photos.Update(item);
+                reclaimedStuck++;
+            }
+        }
+
+        var pending = mode == "failed"
+            ? await photos.ListFailedForProcessAsync(request.EventId, 500, cancellationToken)
+            : await photos.ListPendingForProcessAsync(request.EventId, 500, cancellationToken);
+
+        var failedRetried = 0;
         foreach (var photo in pending)
         {
+            if (photo.Status == PhotoStatus.Failed)
+            {
+                failedRetried++;
+            }
+
             photo.MarkQueued();
             photos.Update(photo);
         }
 
-        await unitOfWork.SaveChangesAsync(cancellationToken);
-        return new ProcessPhotosResultDto(pending.Count);
+        if (pending.Count > 0 || reclaimedStuck > 0)
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        var totalQueued = pending.Count + reclaimedStuck;
+        var remainingPending = await photos.CountByEventAndStatusesAsync(
+            request.EventId,
+            [PhotoStatus.Pending, PhotoStatus.Failed],
+            cancellationToken);
+        var activeQueue = await photos.CountByEventAndStatusesAsync(
+            request.EventId,
+            [PhotoStatus.Queued, PhotoStatus.Processing],
+            cancellationToken);
+
+        return new ProcessPhotosResultDto(
+            QueuedCount: totalQueued,
+            FailedRetriedCount: failedRetried,
+            ReclaimedStuckCount: reclaimedStuck,
+            RemainingPendingCount: remainingPending,
+            ActiveQueueCount: activeQueue);
     }
 }
 

@@ -12,6 +12,7 @@ using RaceDay.Modules.RaceMonitoring.Application.CutoffWarnings;
 using RaceDay.Modules.RaceMonitoring.Application.EmergencyAssignments;
 using RaceDay.Modules.RaceMonitoring.Application.EmergencyResources;
 using RaceDay.Modules.RaceMonitoring.Application.EmergencyResponses;
+using RaceDay.Modules.RaceMonitoring.Application.Notifications;
 using RaceDay.Modules.RaceMonitoring.Application.RaceEventLogs;
 using RaceDay.Modules.RaceMonitoring.Application.Rfid;
 using RaceDay.Modules.RaceMonitoring.Application.TimingReads;
@@ -34,6 +35,7 @@ public static class RaceMonitoringModule
         services.AddSingleton(gateway);
         services.AddSingleton<RfidReadRequestBoard>();
         services.AddScoped<ITimingReadResolver, TimingReadResolver>();
+        services.AddScoped<RfidGatewayAccess>();
         return services;
     }
 
@@ -46,31 +48,7 @@ public static class RaceMonitoringModule
         api.MapGet("/health", () => Results.Ok(new { module = "race-monitoring", status = "ready" }))
             .WithSummary("RaceMonitoring module health");
 
-        api.MapPost("/timing-reads", async (
-            TimingReadRequest body,
-            HttpRequest http,
-            RfidGatewayOptions gateway,
-            IMediator mediator,
-            CancellationToken ct) =>
-        {
-            var provided = http.Headers.TryGetValue(RfidGatewayAuthenticator.HeaderName, out var header)
-                ? header.ToString()
-                : null;
-            if (!RfidGatewayAuthenticator.IsValid(provided, gateway.ServiceKey))
-            {
-                return Results.Unauthorized();
-            }
-
-            return Results.Ok(await mediator.Send(new IngestTimingReadCommand(body), ct));
-        })
-            .AllowAnonymous()
-            .WithSummary("Nhận TimingRead từ RFID Gateway")
-            .WithDescription(
-                "Header X-Service-Key. Body: { readId, readerId, tagScheme, tagId, observedAtUtc, timestampSource }. "
-                + "Tra reader → event/checkpoint và tag → registration trong phạm vi giải, "
-                + "rồi ghi một lượt checkpoint qua CheckpointScanRecorder. "
-                + "Cùng readId trả outcome Duplicate và không tạo dòng timeline thứ hai. "
-                + "Không ghi passage chính thức và không gọi nghiệp vụ Start/Finish.");
+        api.MapTimingReadEndpoint();
 
         var ops = api.MapGroup("")
             .RequireAuthorization(AuthPolicies.OrganizerOrRaceStaff)
@@ -428,6 +406,22 @@ public static class RaceMonitoringModule
             .WithDescription(
                 "Body: { note? } (≤ 500 ký tự). Chỉ đổi trạng thái sang Dismissed, giữ lịch sử. "
                 + "Không xóa đăng ký, lượt quét hay timeline. Cảnh báo đã đóng bị từ chối.");
+
+        ops.MapGet("/notifications", async (
+            Guid? eventId,
+            string? type,
+            string? search,
+            int? page,
+            int? pageSize,
+            IMediator mediator,
+            CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new ListOpsNotificationsQuery(eventId, type, search, page ?? 1, pageSize ?? 50), ct)))
+            .WithSummary("Thông báo ngày đua cho Race-staff (DNS, DNF, DQ, chưa nhận kit, xe chốt đoàn)")
+            .WithDescription(
+                "Mới nhất trước. type: KitNotReceived | RunnerDns | RunnerDnf | RunnerDq | BroomArrived. "
+                + "Cảnh báo cut-off vẫn ở /cutoff-warnings. Bản ghi mới được đẩy qua /cutoff-warnings/stream "
+                + "với event OpsNotification. Quyền như cảnh báo cut-off.");
 
         return app;
     }

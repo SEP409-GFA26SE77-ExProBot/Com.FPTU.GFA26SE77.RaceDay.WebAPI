@@ -25,6 +25,17 @@ public sealed class EventFinanceQuery(EventDbContext db) : IEventFinanceQuery
         return list.Select(Map).ToList();
     }
 
+    public async Task<IReadOnlyList<EventFinanceInfo>> ListAllEventsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var list = await db.RaceEvents.AsNoTracking()
+            .Where(x => x.Status != RaceEventStatus.Draft)
+            .OrderByDescending(x => x.EventDate)
+            .ThenByDescending(x => x.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+        return list.Select(Map).ToList();
+    }
+
     public async Task<RegistrationFinanceInfo?> GetRegistrationAsync(
         Guid registrationId,
         CancellationToken cancellationToken = default)
@@ -73,6 +84,39 @@ public sealed class EventFinanceQuery(EventDbContext db) : IEventFinanceQuery
                          x.Status == RegistrationStatus.Cancelled))
             .Select(x => x.Id)
             .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<EventRegistrationReconcileInfo>> ListEventRegistrationsForReconciliationAsync(
+        Guid eventId,
+        CancellationToken cancellationToken = default)
+    {
+        var distances = await db.Distances.AsNoTracking()
+            .Where(d => d.EventId == eventId)
+            .ToDictionaryAsync(d => d.Id, cancellationToken);
+
+        var regs = await db.Registrations.AsNoTracking()
+            .Where(r => r.EventId == eventId)
+            .OrderByDescending(r => r.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+        return regs.Select(r =>
+        {
+            distances.TryGetValue(r.DistanceId, out var dist);
+            var distanceName = dist is null ? "—" : $"{dist.Type} · {dist.Name}";
+            var amount = r.QuotedAmount ?? dist?.Price ?? 0m;
+            return new EventRegistrationReconcileInfo(
+                r.Id,
+                r.EventId,
+                r.DistanceId,
+                distanceName,
+                r.UserId,
+                r.FullName,
+                r.Email,
+                StatusName(r.Status),
+                r.BibNumber,
+                amount,
+                r.CreatedAtUtc);
+        }).ToList();
     }
 
     private static EventFinanceInfo Map(RaceEvent race) => new(

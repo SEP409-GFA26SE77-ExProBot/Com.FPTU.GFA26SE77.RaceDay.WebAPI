@@ -21,6 +21,7 @@ public sealed record GetRaceEventByIdQuery(Guid EventId) : IRequest<RaceEventDto
 
 public sealed class GetRaceEventByIdQueryHandler(
     IRaceEventRepository events,
+    IEventPrizeRepository prizes,
     RaceDay.Shared.Application.Abstractions.ICurrentUserAccessor currentUser)
     : IRequestHandler<GetRaceEventByIdQuery, RaceEventDto>
 {
@@ -39,7 +40,8 @@ public sealed class GetRaceEventByIdQueryHandler(
 
         RaceEventAccessPolicy.EnsureCanView(race, currentUser, PublicStatuses);
 
-        return RaceEventDtoMapper.ToDetail(race);
+        var eventPrizes = await prizes.ListByEventAsync(race.Id, cancellationToken);
+        return RaceEventDtoMapper.ToDetail(race, eventPrizes);
     }
 }
 

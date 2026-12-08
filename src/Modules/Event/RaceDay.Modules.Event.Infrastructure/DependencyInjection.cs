@@ -42,9 +42,10 @@ public static class DependencyInjection
         services.AddScoped<IPackageCapacityOptionRepository, PackageCapacityOptionRepository>();
         services.AddScoped<IEventStaffMemberRepository, EventStaffMemberRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
-        services.AddScoped<IEventDisputeRepository, EventDisputeRepository>();
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
+        services.AddScoped<IEventPrizeRepository, EventPrizeRepository>();
+        services.AddScoped<IEventPrizeAwardRepository, EventPrizeAwardRepository>();
         services.AddScoped<IRecentJoinedEventQuery, RaceDay.Modules.Event.Infrastructure.Events.RecentJoinedEventQuery>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<PackagePricingService>();
@@ -52,6 +53,9 @@ public static class DependencyInjection
         services.AddHostedService<PackageExpiryLockHostedService>();
         services.AddHostedService<RegistrationWindowHostedService>();
         services.AddHostedService<RegistrationSlotHoldExpiryHostedService>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Registrations.IRegistrationTimelineQuery, RaceDay.Modules.Event.Infrastructure.Registrations.RegistrationTimelineQuery>();
+        services.AddSingleton<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>();
+        services.AddHostedService(sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>());
         services.AddScoped<IEventComplaintRepository, EventComplaintRepository>();
         services.AddScoped<ICertificatePdfService, QuestPdfCertificateQuery>();
         services.AddScoped<ILeaderboardPdfService, QuestPdfLeaderboardService>();
@@ -65,6 +69,8 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Events.EventOrganizerAccessQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventStaffAccessQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventStaffAccessQuery>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IPhotoComplaintForwarder,
+            RaceDay.Modules.Event.Infrastructure.Events.PhotoComplaintForwarder>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventPositioningAccessQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventStaffAccessQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventBibRosterQuery,
@@ -79,6 +85,8 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Events.BroomDnfWriter>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IRegistrationChipStartRecorder,
             RaceDay.Modules.Event.Infrastructure.Events.RegistrationChipStartRecorder>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IRegistrationChipFinishRecorder,
+            RaceDay.Modules.Event.Infrastructure.Events.RegistrationChipFinishRecorder>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventStaffAssignmentQuery,
             RaceDay.Modules.Event.Infrastructure.Events.EventStaffAssignmentQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IEventCheckpointQuery,

@@ -1,8 +1,9 @@
 namespace RaceDay.Modules.Event.Contracts.Finance;
 
-/// <summary>Release distance slot after refund / reject of a paid registration.</summary>
+/// <summary>Release or restore distance slot during refund / late-payment reconciliation.</summary>
 public interface IRegistrationCapacityPort
 {
     Task ReleaseSlotAsync(Guid registrationId, CancellationToken cancellationToken = default);
     Task MarkRegistrationCancelledAfterRefundAsync(Guid registrationId, CancellationToken cancellationToken = default);
+    Task<bool> TryRestoreLateRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default);
 }

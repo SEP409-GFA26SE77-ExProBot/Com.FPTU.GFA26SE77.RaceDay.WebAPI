@@ -34,6 +34,8 @@ public interface IRefundRequestRepository
     Task<RefundRequest?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<bool> HasOpenForPaymentAsync(Guid paymentId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RefundRequest>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<RefundRequest>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<RefundRequest>> ListAllAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RefundRequest>> ListSystemErrorClaimsAsync(
         bool pendingOnly,
         CancellationToken cancellationToken = default);

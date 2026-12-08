@@ -80,10 +80,16 @@ public sealed class FinishRegistrationCommandHandler(
             throw new DomainException("VĐV không đăng ký cự ly này.");
         }
 
+        // Quét lại VĐV đã có kết quả không đổi gì; ghi kết quả mới thì bị khóa khi cự ly đã công bố.
+        if (reg.Status != RegistrationStatus.Finished)
+        {
+            distance.EnsureResultsEditable();
+        }
+
         var passedAtUtc = DateTime.UtcNow;
 
-        // Mốc tính kết quả: Ưu tiên StartedAtUtc riêng của VĐV (Net Time). Fallback về giờ chung của giải/cự ly nếu chưa quét Start.
-        var startAtUtc = reg.StartedAtUtc ?? ResolveStartAtUtc(race, distance);
+        // Mốc tính kết quả: Ưu tiên StartChipAtUtc riêng của VĐV (Net Time). Fallback về giờ chung của giải/cự ly nếu chưa quét Start.
+        var startAtUtc = reg.StartChipAtUtc ?? ResolveStartAtUtc(race, distance);
         if (passedAtUtc < startAtUtc)
         {
             throw new DomainException("Finish time không hợp lệ.");

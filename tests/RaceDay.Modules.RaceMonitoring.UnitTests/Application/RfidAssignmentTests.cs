@@ -206,6 +206,119 @@ public class RfidAssignmentTests
         Assert.DoesNotContain(Fixture.FreshEpc, following.ReleaseTagIds);
     }
 
+    [Fact]
+    public async Task Sync_same_pair_twice_returns_the_saved_id_when_the_first_response_was_lost()
+    {
+        var fx = new Fixture();
+        var first = await fx.Sync(fx.EventId, fx.RegistrationB, Fixture.FreshEpc.ToLowerInvariant(), fx.OwnerId);
+        Assert.True(first.Created);
+        Assert.Equal(Fixture.FreshEpc, first.TagId);
+        Assert.Equal(fx.RegistrationB, first.RegistrationId);
+
+        var replay = await fx.Sync(fx.EventId, fx.RegistrationB, Fixture.FreshEpc, fx.OwnerId);
+        Assert.False(replay.Created);
+        Assert.Equal(first.AssignmentId, replay.AssignmentId);
+        Assert.Single(fx.Memory.Rows);
+
+        var stale = new StaleAssignmentStore(blindFinds: 4);
+        var handler = fx.SyncHandler(stale);
+        var created = await handler.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationB, Fixture.FreshEpc), CancellationToken.None);
+        var again = await handler.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationB, Fixture.FreshEpc), CancellationToken.None);
+        Assert.True(created.Created);
+        Assert.False(again.Created);
+        Assert.Equal(created.AssignmentId, again.AssignmentId);
+        Assert.Single(stale.Rows);
+    }
+
+    [Fact]
+    public async Task Sync_and_online_confirm_cannot_give_one_epc_two_bibs_or_one_bib_two_epcs()
+    {
+        var sameTag = new StaleAssignmentStore(blindFinds: 8);
+        var fx = new Fixture();
+        var sync = fx.SyncHandler(sameTag);
+        var confirm = await fx.PrepareObserved(fx.RegistrationB, fx.ReaderA, Fixture.FreshEpc);
+        var online = fx.ConfirmHandler(sameTag);
+        var first = sync.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationC, Fixture.FreshEpc), CancellationToken.None);
+        var second = online.Handle(new ConfirmRfidAssignmentCommand(confirm.RequestId, Fixture.FreshEpc), CancellationToken.None);
+        await Assert.ThrowsAnyAsync<Exception>(async () => await Task.WhenAll(first, second));
+        Assert.Equal(1, new[] { first, second }.Count(task => task.Status == TaskStatus.RanToCompletion));
+        Assert.Contains(new[] { first, second }, task => task.IsFaulted && task.Exception!.InnerException is RfidConflictException);
+        Assert.Single(sameTag.Rows);
+
+        var sameBib = new StaleAssignmentStore(blindFinds: 4);
+        var put = fx.SyncHandler(sameBib);
+        var saved = await put.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationB, Fixture.FreshEpc), CancellationToken.None);
+        var clash = await Assert.ThrowsAsync<RfidConflictException>(() =>
+            put.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationB, Fixture.OtherEpc), CancellationToken.None));
+        Assert.Contains("EPC khác", clash.Message);
+        Assert.Equal(Fixture.FreshEpc, sameBib.Rows.Single().TagId);
+        Assert.Equal(saved.AssignmentId, sameBib.Rows.Single().Id);
+
+        var otherBib = new StaleAssignmentStore(blindFinds: 4);
+        var other = fx.SyncHandler(otherBib);
+        await other.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationB, Fixture.FreshEpc), CancellationToken.None);
+        var stolen = await Assert.ThrowsAsync<RfidConflictException>(() =>
+            other.Handle(new SyncRfidAssignmentCommand(fx.EventId, fx.RegistrationC, Fixture.FreshEpc), CancellationToken.None));
+        Assert.Contains("đăng ký khác", stolen.Message);
+        Assert.Equal(fx.RegistrationB, otherBib.Rows.Single().RegistrationId);
+    }
+
+    [Fact]
+    public async Task Sync_rejects_the_wrong_organizer_event_status_and_keeps_a_leading_zero_bib()
+    {
+        var fx = new Fixture();
+        var otherEvent = Guid.Parse("dddddddd-dddd-4ddd-8ddd-ddddddddddd4");
+        var secret = "SECRET-BIB";
+        fx.Access.GetAsync(otherEvent, Arg.Any<CancellationToken>())
+            .Returns(new EventOrganizerAccessInfo(otherEvent, fx.OtherUserId, "RegistrationOpen", "Giải khác"));
+        fx.Registrations.GetByIdAsync(fx.RegistrationA, Arg.Any<CancellationToken>())
+            .Returns(new EventRegistrationRaceInfo(fx.RegistrationA, otherEvent, Guid.NewGuid(), secret, "Confirmed"));
+
+        var denied = await Assert.ThrowsAsync<DomainException>(() =>
+            fx.Sync(otherEvent, fx.RegistrationA, Fixture.FreshEpc, fx.OwnerId));
+        Assert.Equal("Bạn không phải chủ giải này.", denied.Message);
+        Assert.DoesNotContain(secret, denied.Message, StringComparison.Ordinal);
+        Assert.Empty(fx.Memory.Rows);
+
+        var missing = await Assert.ThrowsAsync<DomainException>(() =>
+            fx.Sync(Guid.Parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee5"), fx.RegistrationB, Fixture.FreshEpc, fx.OwnerId));
+        Assert.Equal("Không tìm thấy giải.", missing.Message);
+
+        fx.Registrations.GetByIdAsync(fx.RegistrationB, Arg.Any<CancellationToken>())
+            .Returns(new EventRegistrationRaceInfo(fx.RegistrationB, fx.OtherEventId, Guid.NewGuid(), "100", "Confirmed"));
+        var wrongEvent = await Assert.ThrowsAsync<DomainException>(() =>
+            fx.Sync(fx.EventId, fx.RegistrationB, Fixture.FreshEpc, fx.OwnerId));
+        Assert.Equal("Đăng ký không thuộc giải này.", wrongEvent.Message);
+        Assert.Empty(fx.Memory.Rows);
+
+        fx.Registrations.GetByIdAsync(fx.RegistrationB, Arg.Any<CancellationToken>())
+            .Returns(new EventRegistrationRaceInfo(fx.RegistrationB, fx.EventId, Guid.NewGuid(), "100", "Pending"));
+        var pending = await Assert.ThrowsAsync<DomainException>(() =>
+            fx.Sync(fx.EventId, fx.RegistrationB, Fixture.FreshEpc, fx.OwnerId));
+        Assert.Equal("Chỉ gán thẻ cho đăng ký Confirmed.", pending.Message);
+
+        fx.Registrations.GetByIdAsync(fx.RegistrationB, Arg.Any<CancellationToken>())
+            .Returns(new EventRegistrationRaceInfo(fx.RegistrationB, fx.EventId, Guid.NewGuid(), "  ", "Confirmed"));
+        var noBib = await Assert.ThrowsAsync<DomainException>(() =>
+            fx.Sync(fx.EventId, fx.RegistrationB, Fixture.FreshEpc, fx.OwnerId));
+        Assert.Equal("Đăng ký chưa có số BIB.", noBib.Message);
+        Assert.Empty(fx.Memory.Rows);
+
+        var bib = new EventRegistrationRaceInfo(fx.RegistrationB, fx.EventId, Guid.NewGuid(), "0021", "Confirmed");
+        fx.Registrations.GetByIdAsync(fx.RegistrationB, Arg.Any<CancellationToken>()).Returns(bib);
+        var saved = await fx.Sync(fx.EventId, fx.RegistrationB, "e20011112222333344445555", fx.OwnerId);
+        Assert.True(saved.Created);
+        Assert.Equal("0021", bib.BibNumber);
+        Assert.Equal(Fixture.FreshEpc, saved.TagId);
+
+        var admin = await fx.Sync(fx.EventId, fx.RegistrationC, Fixture.OtherEpc, fx.AdminId, admin: true);
+        Assert.Equal(fx.RegistrationC, admin.RegistrationId);
+
+        var invalid = new SyncRfidAssignmentCommandValidator().Validate(
+            new SyncRfidAssignmentCommand(Guid.Empty, Guid.Empty, " "));
+        Assert.False(invalid.IsValid);
+    }
+
     private sealed class Fixture
     {
         public static string DemoEpc => "E200470833106026A8490109";
@@ -287,10 +400,26 @@ public class RfidAssignmentTests
                 CancellationToken.None);
 
         public Task<RfidAssignmentDto> Confirm(Guid requestId, string tagId, Guid userId) =>
-            new ConfirmRfidAssignmentCommandHandler(
-                Board, Options, Memory, Memory, Access, Registrations, User(userId, false)).Handle(
-                new ConfirmRfidAssignmentCommand(requestId, tagId),
+            ConfirmHandler(Memory).Handle(new ConfirmRfidAssignmentCommand(requestId, tagId), CancellationToken.None);
+
+        public Task<RfidAssignmentDto> Sync(
+            Guid eventId,
+            Guid registrationId,
+            string tagId,
+            Guid userId,
+            bool admin = false) =>
+            SyncHandler(Memory, userId, admin).Handle(
+                new SyncRfidAssignmentCommand(eventId, registrationId, tagId),
                 CancellationToken.None);
+
+        public ConfirmRfidAssignmentCommandHandler ConfirmHandler(RfidAssignmentMemory store) =>
+            new(Board, Options, store, store, Access, Registrations, User(OwnerId, false));
+
+        public SyncRfidAssignmentCommandHandler SyncHandler(
+            RfidAssignmentMemory store,
+            Guid? userId = null,
+            bool admin = false) =>
+            new(store, store, Options, Access, Registrations, User(userId ?? OwnerId, admin));
 
         public Task<RfidReaderModeDto> Start(Guid userId) =>
             new StartRfidCheckpointScanCommandHandler(Board, Options, Access, User(userId, false)).Handle(
@@ -323,16 +452,16 @@ public class RfidAssignmentTests
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private sealed class RfidAssignmentMemory : IRfidTagAssignmentRepository, IRaceMonitoringUnitOfWork
+    private class RfidAssignmentMemory : IRfidTagAssignmentRepository, IRaceMonitoringUnitOfWork
     {
-        private readonly object _gate = new();
         private readonly AsyncLocal<RfidTagAssignment?> _pending = new();
+        protected object Gate { get; } = new();
         public List<RfidTagAssignment> Rows { get; } = [];
 
-        public Task<RfidTagAssignment?> FindByTagAsync(
+        public virtual Task<RfidTagAssignment?> FindByTagAsync(
             Guid eventId, string tagScheme, string tagId, CancellationToken cancellationToken = default)
         {
-            lock (_gate)
+            lock (Gate)
             {
                 return Task.FromResult(Rows.FirstOrDefault(row =>
                     row.EventId == eventId
@@ -341,10 +470,10 @@ public class RfidAssignmentTests
             }
         }
 
-        public Task<RfidTagAssignment?> FindByRegistrationAsync(
+        public virtual Task<RfidTagAssignment?> FindByRegistrationAsync(
             Guid eventId, Guid registrationId, CancellationToken cancellationToken = default)
         {
-            lock (_gate)
+            lock (Gate)
             {
                 return Task.FromResult(Rows.FirstOrDefault(row =>
                     row.EventId == eventId && row.RegistrationId == registrationId));
@@ -357,7 +486,7 @@ public class RfidAssignmentTests
         {
             var pending = _pending.Value ?? throw new InvalidOperationException("Không có bản ghi để lưu.");
             _pending.Value = null;
-            lock (_gate)
+            lock (Gate)
             {
                 var tagTaken = Rows.Any(row =>
                     row.EventId == pending.EventId
@@ -374,6 +503,53 @@ public class RfidAssignmentTests
             }
 
             return Task.FromResult(1);
+        }
+    }
+
+    /// <summary>
+    /// Các lần đọc đầu trả về trống dù dòng đã có, giống snapshot cũ.
+    /// SaveChanges vẫn từ chối cặp trùng như chỉ mục duy nhất.
+    /// </summary>
+    private sealed class StaleAssignmentStore : RfidAssignmentMemory
+    {
+        private int _blindFinds;
+
+        public StaleAssignmentStore(int blindFinds) => _blindFinds = blindFinds;
+
+        public override Task<RfidTagAssignment?> FindByTagAsync(
+            Guid eventId, string tagScheme, string tagId, CancellationToken cancellationToken = default)
+        {
+            if (ConsumeBlindFind())
+            {
+                return Task.FromResult<RfidTagAssignment?>(null);
+            }
+
+            return base.FindByTagAsync(eventId, tagScheme, tagId, cancellationToken);
+        }
+
+        public override Task<RfidTagAssignment?> FindByRegistrationAsync(
+            Guid eventId, Guid registrationId, CancellationToken cancellationToken = default)
+        {
+            if (ConsumeBlindFind())
+            {
+                return Task.FromResult<RfidTagAssignment?>(null);
+            }
+
+            return base.FindByRegistrationAsync(eventId, registrationId, cancellationToken);
+        }
+
+        private bool ConsumeBlindFind()
+        {
+            lock (Gate)
+            {
+                if (_blindFinds <= 0)
+                {
+                    return false;
+                }
+
+                _blindFinds--;
+                return true;
+            }
         }
     }
 }

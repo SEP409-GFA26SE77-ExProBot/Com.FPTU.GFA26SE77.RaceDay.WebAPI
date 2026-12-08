@@ -1,5 +1,7 @@
 using System.Text.Json;
+using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Prizes;
 
 namespace RaceDay.Modules.Event.Application.Events;
 
@@ -90,7 +92,6 @@ public sealed record RaceEventDto(
     JsonElement? TicketPricing,
     JsonElement? Merchandise,
     JsonElement? Rules,
-    JsonElement? Rewards,
     IReadOnlyList<DistanceDto> Distances,
     IReadOnlyList<EventDocumentDto> Documents,
     Guid? PackagePurchaseId,
@@ -101,7 +102,12 @@ public sealed record RaceEventDto(
     DateTime UpdatedAtUtc,
     string? BibPrefix = null,
     int? BibRangeStart = null,
-    int? BibRangeEnd = null);
+    int? BibRangeEnd = null,
+    /// <summary>
+    /// Giải thưởng (bảng event_prizes). Có ở GET /event/{id}; null ở các API khác trả RaceEventDto
+    /// (chưa tải giải thưởng), không có nghĩa là giải không có giải thưởng.
+    /// </summary>
+    IReadOnlyList<EventPrizeDto>? Prizes = null);
 
 public sealed record RaceEventListItemDto(
     Guid Id,
@@ -121,7 +127,10 @@ public sealed record RaceEventListItemDto(
     IReadOnlyList<double> DistanceKms,
     DateTime? RegistrationOpensAtUtc = null,
     /// <summary>Giá thấp nhất hiện tại (phase + base) — FE filter / card «từ …».</summary>
-    decimal? MinPrice = null);
+    decimal? MinPrice = null,
+    DateTime? RegistrationClosesAtUtc = null,
+    /// <summary>Chủ giải — UserWeb «Sự kiện» ẩn giải của chính người xem.</summary>
+    Guid? OrganizerUserId = null);
 
 public static class RaceEventDtoMapper
 {
@@ -202,10 +211,14 @@ public static class RaceEventDtoMapper
                 .Where(km => km > 0)
                 .ToList(),
             e.RegistrationOpensAtUtc,
-            minPrice);
+            minPrice,
+            e.RegistrationClosesAtUtc,
+            e.OrganizerUserId);
     }
 
-    public static RaceEventDto ToDetail(RaceEvent e)
+    public static RaceEventDto ToDetail(RaceEvent e) => ToDetail(e, null);
+
+    public static RaceEventDto ToDetail(RaceEvent e, IReadOnlyList<EventPrize>? prizes)
     {
         return new RaceEventDto(
             e.Id,
@@ -242,7 +255,6 @@ public static class RaceEventDtoMapper
             ParseJson(e.TicketPricingJson),
             Merchandise: null,
             ParseJson(e.RulesJson),
-            ParseJson(e.RewardsJson),
             e.Distances.Select(MapDistance).ToList(),
             e.Documents.Select(d => new EventDocumentDto(d.DocumentKey, d.Title, d.FileName, d.FileUrl, d.Required)).ToList(),
             e.PackagePurchaseId,
@@ -253,7 +265,8 @@ public static class RaceEventDtoMapper
             e.UpdatedAtUtc,
             e.BibPrefix,
             e.BibRangeStart,
-            e.BibRangeEnd);
+            e.BibRangeEnd,
+            prizes?.Select(PrizeApi.ToDto).ToList());
     }
 
     private static DistanceDto MapDistance(EventDistance d)

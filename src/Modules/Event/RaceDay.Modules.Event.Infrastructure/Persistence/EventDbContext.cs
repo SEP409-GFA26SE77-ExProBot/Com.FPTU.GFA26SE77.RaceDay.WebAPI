@@ -1,8 +1,8 @@
 
 using Microsoft.EntityFrameworkCore;
-using RaceDay.Modules.Event.Domain.Disputes;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Packages;
+using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Reports;
 using RaceDay.Modules.Event.Domain.Staff;
@@ -31,28 +31,41 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventStaffMember> StaffMembers => Set<EventStaffMember>();
     public DbSet<EventComplaint> Complaints => Set<EventComplaint>();
     public DbSet<EventSupplyItem> SupplyItems => Set<EventSupplyItem>();
-    public DbSet<EventDispute> Disputes => Set<EventDispute>();
     public DbSet<EventSuspension> Suspensions => Set<EventSuspension>();
     public DbSet<EventSuspensionAppeal> SuspensionAppeals => Set<EventSuspensionAppeal>();
     public DbSet<EventReport> Reports => Set<EventReport>();
+    public DbSet<EventPrize> Prizes => Set<EventPrize>();
+    public DbSet<EventPrizeAward> PrizeAwards => Set<EventPrizeAward>();
+    public DbSet<RegistrationTimelineEntry> RegistrationTimeline => Set<RegistrationTimelineEntry>();
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AddPendingTimeline();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        AddPendingTimeline();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>Timeline steps raised by tracked registrations are inserted in the same save.</summary>
+    private void AddPendingTimeline()
+    {
+        foreach (var entry in ChangeTracker.Entries<EventRegistration>().ToList())
+        {
+            if (entry.State == EntityState.Deleted) continue;
+            var steps = entry.Entity.TakePendingTimeline();
+            if (steps.Count > 0) RegistrationTimeline.AddRange(steps);
+        }
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
 
         modelBuilder.HasDefaultSchema("event");
-
-        modelBuilder.Entity<EventDispute>(entity =>
-        {
-            entity.ToTable("event_disputes");
-            entity.HasKey(x => x.Id);
-            entity.Property(x => x.Title).HasMaxLength(EventDispute.MaxTitleLength).IsRequired();
-            entity.Property(x => x.Description).HasMaxLength(EventDispute.MaxDescriptionLength).IsRequired();
-            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
-            entity.HasIndex(x => new { x.RunnerUserId, x.CreatedAtUtc });
-            entity.HasOne<RaceEvent>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
-            entity.Ignore(x => x.DomainEvents);
-        });
 
         // RaceEvent
         modelBuilder.Entity<RaceEvent>(entity =>
@@ -99,9 +112,6 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasColumnType("jsonb");
 
             entity.Property(x => x.RulesJson)
-                .HasColumnType("jsonb");
-
-            entity.Property(x => x.RewardsJson)
                 .HasColumnType("jsonb");
 
             entity.HasIndex(x => x.Status);
@@ -354,6 +364,11 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.KitProxyIdNumber).HasMaxLength(30);
             entity.Property(x => x.KitOutsideWindowReason).HasMaxLength(EventRegistration.KitReasonMaxLength);
             entity.Property(x => x.StartedAtUtc);
+            entity.Property(x => x.StartChipAtUtc);
+            entity.Property(x => x.KitCollectedAtUtc);
+            entity.Property(x => x.KitCollectedByUserId);
+            entity.Property(x => x.KitNotReceivedReportedAtUtc);
+            entity.Property(x => x.KitNotReceivedNote).HasMaxLength(EventRegistration.KitReasonMaxLength);
             entity.Property(x => x.FinishedAtUtc);
             entity.Property(x => x.ResultSeconds);
             entity.Property(x => x.SlotHeldUntilUtc);
@@ -366,6 +381,20 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.HasIndex(x => x.EventId);
 
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<RegistrationTimelineEntry>(entity =>
+        {
+            entity.ToTable("event_registration_timeline");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Step).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(RegistrationTimelineEntry.NoteMaxLength);
+            entity.HasIndex(x => new { x.RegistrationId, x.OccurredAtUtc });
+            entity.HasIndex(x => new { x.EventId, x.Step });
+            entity.HasOne<EventRegistration>().WithMany().HasForeignKey(x => x.RegistrationId)
+                .OnDelete(DeleteBehavior.Cascade);
             entity.Ignore(x => x.DomainEvents);
         });
 
@@ -667,12 +696,19 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.BibNumber)
                 .HasMaxLength(EventComplaint.MaxBibLength);
 
+            entity.Property(x => x.Category)
+                .HasConversion<string>()
+                .HasMaxLength(30)
+                .HasDefaultValue(ComplaintCategory.Other)
+                .HasSentinel(ComplaintCategory.Other);
+
             entity.Property(x => x.Status)
                 .HasConversion<string>()
                 .HasMaxLength(30);
 
             entity.HasIndex(x => x.EventId);
             entity.HasIndex(x => x.UserId);
+            entity.HasIndex(x => x.Category);
 
             entity.Ignore(x => x.DomainEvents);
         });
@@ -703,6 +739,52 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.HasIndex(x => x.EventId);
 
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        // Giải thưởng: một dòng mỗi (cự ly, giới tính, hạng)
+        modelBuilder.Entity<EventPrize>(entity =>
+        {
+            entity.ToTable("event_prizes");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Gender).HasConversion<string>().HasMaxLength(10);
+            entity.Property(x => x.Title).HasMaxLength(EventPrize.MaxTitleLength).IsRequired();
+            entity.Property(x => x.Amount).HasPrecision(18, 2);
+            entity.Property(x => x.Reward).HasMaxLength(EventPrize.MaxRewardLength);
+            entity.HasIndex(x => x.EventId);
+            entity.HasIndex(x => new { x.DistanceId, x.Gender, x.Rank }).IsUnique();
+            entity.HasOne<RaceEvent>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<EventDistance>().WithMany().HasForeignKey(x => x.DistanceId).OnDelete(DeleteBehavior.Cascade);
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        // VĐV trúng giải + trạng thái trao thưởng (tạo khi công bố kết quả cự ly)
+        modelBuilder.Entity<EventPrizeAward>(entity =>
+        {
+            entity.ToTable("event_prize_awards");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Gender).HasConversion<string>().HasMaxLength(10);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.Title).HasMaxLength(EventPrize.MaxTitleLength).IsRequired();
+            entity.Property(x => x.Amount).HasPrecision(18, 2);
+            entity.Property(x => x.Reward).HasMaxLength(EventPrize.MaxRewardLength);
+            entity.Property(x => x.BankName).HasMaxLength(EventPrizeAward.MaxBankNameLength);
+            entity.Property(x => x.BankAccountNumber).HasMaxLength(EventPrizeAward.MaxAccountNumberLength);
+            entity.Property(x => x.BankAccountHolder).HasMaxLength(EventPrizeAward.MaxAccountHolderLength);
+            entity.HasIndex(x => x.RegistrationId).IsUnique();
+            entity.HasIndex(x => new { x.EventId, x.Status });
+            entity.HasIndex(x => x.DistanceId);
+            entity.HasIndex(x => x.PrizeId);
+            entity.HasOne<RaceEvent>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<EventPrize>().WithMany().HasForeignKey(x => x.PrizeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<EventRegistration>().WithMany().HasForeignKey(x => x.RegistrationId).OnDelete(DeleteBehavior.Restrict);
+            entity.Ignore(x => x.HasMoney);
+            entity.Ignore(x => x.HasBankAccount);
+            entity.Ignore(x => x.HasBeenPaid);
+            entity.Ignore(x => x.CanSubmitBankAccount);
+            entity.Ignore(x => x.CanConfirmPaid);
             entity.Ignore(x => x.DomainEvents);
         });
     }

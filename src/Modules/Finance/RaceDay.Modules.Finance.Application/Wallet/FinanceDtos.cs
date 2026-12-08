@@ -103,7 +103,9 @@ public sealed record ManagerSystemErrorRefundDto(
     string? BibNumber = null,
     /// <summary>Lý do đã bỏ prefix / khối đính kèm.</summary>
     string? ReasonText = null,
-    IReadOnlyList<string>? EvidenceUrls = null);
+    IReadOnlyList<string>? EvidenceUrls = null,
+    /// <summary>system_error | late_payment</summary>
+    string ClaimCategory = "system_error");
 
 public sealed record CreateRefundRequestDto(
     Guid PaymentId,

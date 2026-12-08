@@ -92,7 +92,19 @@ public static class PhotoModule
             Guid eventId, int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(
                 new ListPhotographerPhotosQuery(eventId, "queue", page ?? 1, pageSize ?? 50), ct)))
-            .WithSummary("Hàng OCR còn chạy (pending/queued/processing — không gồm failed)");
+            .WithSummary("Hàng OCR còn chạy (queued/processing — không gồm pending/failed)");
+
+        pho.MapGet("/events/{eventId:guid}/photos/failed", async (
+            Guid eventId, int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new ListPhotographerPhotosQuery(eventId, "failed", page ?? 1, pageSize ?? 50), ct)))
+            .WithSummary("Danh sách ảnh OCR lỗi kỹ thuật (Failed — có thể chạy lại)");
+
+        pho.MapGet("/events/{eventId:guid}/analytics", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new GetPhotoAnalyticsQuery(eventId), ct)))
+            .WithSummary("Thống kê pipeline + thông số hiệu năng OCR thật từ DB");
 
         pho.MapGet("/events/{eventId:guid}/photos/matched", async (
             Guid eventId, int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
@@ -137,9 +149,14 @@ public static class PhotoModule
             .WithSummary("Ảnh đã loại (OCR no_bib / photographer reject)");
 
         pho.MapPost("/events/{eventId:guid}/photos/process", async (
-            Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ProcessPendingPhotosCommand(eventId), ct)))
-            .WithSummary("Enqueue OCR cho ảnh pending (idempotent → Queued)");
+            Guid eventId,
+            [FromQuery] string? mode,
+            [FromQuery] bool? reclaimStuck,
+            IMediator mediator,
+            CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new ProcessPendingPhotosCommand(eventId, mode, reclaimStuck == true), ct)))
+            .WithSummary("Enqueue OCR cho ảnh pending/failed; tuỳ chọn mode=failed và reclaimStuck=true");
 
         pho.MapPatch("/events/{eventId:guid}/photos/{photoId:guid}", async (
             Guid eventId,
@@ -189,11 +206,14 @@ public static class PhotoModule
 
     private static void MapRunnerEndpoints(RouteGroupBuilder api)
     {
+        // Xem / tìm / tải ảnh đã publish: công khai, không cần đăng nhập (rate limit "public" của group).
+        var publicPhotos = api.MapGroup("").AllowAnonymous();
+
         var runner = api.MapGroup("")
             .RequireAuthorization(AuthPolicies.PublicUser)
             .RequireRateLimiting("authenticated");
 
-        runner.MapGet("/photos", async (
+        publicPhotos.MapGet("/photos", async (
             [FromQuery] Guid eventId,
             [FromQuery] string bib,
             int? page,
@@ -202,14 +222,14 @@ public static class PhotoModule
             CancellationToken ct) =>
             Results.Ok(await mediator.Send(
                 new SearchPhotosQuery(eventId, bib, page ?? 1, pageSize ?? 50), ct)))
-            .WithSummary("Search ảnh theo eventId + BIB (DB index, không gọi OCR)");
+            .WithSummary("Search ảnh theo eventId + BIB (DB index, không gọi OCR) — công khai");
 
-        runner.MapGet("/photos/{photoId:guid}", async (
+        publicPhotos.MapGet("/photos/{photoId:guid}", async (
             Guid photoId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetPhotoDetailQuery(photoId), ct)))
             .WithSummary("Chi tiết ảnh");
 
-        runner.MapGet("/photos/{photoId:guid}/download", async (
+        publicPhotos.MapGet("/photos/{photoId:guid}/download", async (
             Guid photoId, IMediator mediator, CancellationToken ct) =>
         {
             var file = await mediator.Send(new DownloadPhotoQuery(photoId), ct);

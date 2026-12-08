@@ -149,7 +149,7 @@ BEGIN
   INSERT INTO event.race_events (
     "Id", "OrganizerUserId", "Name", "Location", coord_lat, coord_lng, "EventDate", "EndDate",
     "StartTime", "Status", org_name, org_email, org_phone, org_verified, "TotalRunnersCap",
-    "TicketPricingJson", "MerchandiseJson", "RulesJson", "RewardsJson", "Description",
+    "TicketPricingJson", "MerchandiseJson", "RulesJson", "Description",
     "CreatedAtUtc", "UpdatedAtUtc", "SubmittedAtUtc", "ReviewedAtUtc", "RegistrationOpensAtUtc",
     "RegistrationClosesAtUtc", "PackagePurchaseId", "PackageExpiresAtUtc"
   ) VALUES (
@@ -158,7 +158,7 @@ BEGIN
     'systest.organizer@raceday.test', '0906120101', true, 20,
     jsonb_build_object('byDistanceName', jsonb_build_object(distance_name,
       jsonb_build_object('basePrice', ticket_price, 'phases', '[]'::jsonb))),
-    '{}', '{"items":["Wear your assigned bib."]}', '{}',
+    '{}', '{"items":["Wear your assigned bib."]}',
     'Local practice race for registration, check-in, and scheduled-start tests.',
     now(), now(), now(), now(), registration_open, registration_close, package_id, package_expiry
   );

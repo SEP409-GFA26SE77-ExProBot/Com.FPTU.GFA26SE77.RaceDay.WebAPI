@@ -76,7 +76,8 @@ internal static class LeaderboardCommandHelper
             throw new DomainException("Đăng ký không thuộc giải hoặc cự ly này.");
         }
 
-        race.GetDistance(distanceId);
+        // Kết quả đã công bố là cơ sở trao giải — khóa sửa cho tới khi BTC hủy công bố.
+        race.GetDistance(distanceId).EnsureResultsEditable();
         return (race, registration);
     }
 
@@ -100,7 +101,7 @@ internal static class LeaderboardCommandHelper
             registration.BibNumber ?? string.Empty,
             registration.FullName,
             registration.Gender,
-            registration.StartedAtUtc,
+            registration.StartChipAtUtc,
             registration.FinishedAtUtc,
             $"{(int)total.TotalHours:D2}:{total.Minutes:D2}:{total.Seconds:D2}",
             distance.DistanceKm > 0 ? $"{(int)pace.TotalMinutes:D2}:{pace.Seconds:D2}" : "--:--");

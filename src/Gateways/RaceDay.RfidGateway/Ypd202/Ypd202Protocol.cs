@@ -6,7 +6,9 @@ public sealed record Ypd202TagObservation(string Epc, byte RssiRaw, DateTimeOffs
 
 public sealed record Ypd202InventoryResult(
     IReadOnlyList<Ypd202TagObservation> Observations,
-    string CompletionStatus);
+    string CompletionStatus,
+    int ValidEpcFrames = 0,
+    string EndReason = "");
 
 /// <summary>
 /// Khung AA TYPE CMD LEN_H LEN_L PAYLOAD CHECKSUM DD đã kiểm chứng với YPD-202/R200.

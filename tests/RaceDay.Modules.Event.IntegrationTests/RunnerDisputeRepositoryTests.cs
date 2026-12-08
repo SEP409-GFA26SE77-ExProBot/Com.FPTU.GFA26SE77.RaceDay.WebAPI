@@ -1,6 +1,5 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using RaceDay.Modules.Event.Domain.Disputes;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Infrastructure.Events;
@@ -102,6 +101,20 @@ public sealed class RunnerDisputeRepositoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RecentEvents_FinishedRegistration_IncludedEvenWhenEventDateIsAfterToday()
+    {
+        var finished = await AddEvent(Today.AddMonths(6), RegistrationStatus.Finished);
+        await AddEvent(Today.AddMonths(6), RegistrationStatus.Confirmed);
+        await _db.SaveChangesAsync();
+
+        var query = new RecentJoinedEventQuery(_db);
+        var result = await query.ListAsync(_runnerId, Today, 1, 20);
+
+        Assert.Equal(finished.Id, Assert.Single(result.Items).Id);
+        Assert.NotNull(await query.GetAsync(_runnerId, finished.Id, Today));
+    }
+
+    [Fact]
     public async Task RecentEvents_MonthEnd_UsesCalendarMonthInsteadOfThirtyDays()
     {
         var today = new DateOnly(2026, 3, 31);
@@ -112,32 +125,6 @@ public sealed class RunnerDisputeRepositoryTests : IAsyncLifetime
         var result = await new RecentJoinedEventQuery(_db).ListAsync(_runnerId, today, 1, 20);
 
         Assert.Equal(boundary.Id, Assert.Single(result.Items).Id);
-    }
-
-    [Fact]
-    public async Task Disputes_ReloadFromDatabase_IsolateRunner_AndListNewestFirst()
-    {
-        var race = await AddEvent(Today);
-        var now = new DateTime(2026, 10, 26, 10, 0, 0, DateTimeKind.Utc);
-        var repository = new EventDisputeRepository(_db);
-        var older = EventDispute.Create(race.Id, _runnerId, "Older", "First complaint", now.AddDays(-1));
-        var newest = EventDispute.Create(race.Id, _runnerId, "Newest", "Latest complaint", now);
-        await repository.AddAsync(older);
-        await repository.AddAsync(newest);
-        await repository.AddAsync(EventDispute.Create(race.Id, Guid.NewGuid(), "Other runner", "Private complaint", now));
-        await _db.SaveChangesAsync();
-        _db.ChangeTracker.Clear();
-
-        var first = await repository.ListByRunnerAsync(_runnerId, 1, 1);
-        var second = await repository.ListByRunnerAsync(_runnerId, 2, 1);
-
-        Assert.Equal(2, first.TotalCount);
-        Assert.Equal(2, first.TotalPages);
-        Assert.Equal(newest.Id, Assert.Single(first.Items).Id);
-        Assert.Equal(race.Name, first.Items[0].EventName);
-        Assert.Equal("open", first.Items[0].Status);
-        Assert.Equal(older.Id, Assert.Single(second.Items).Id);
-        Assert.Empty((await repository.ListByRunnerAsync(Guid.NewGuid(), 1, 10)).Items);
     }
 
     private async Task<RaceEvent> AddEvent(DateOnly date,
