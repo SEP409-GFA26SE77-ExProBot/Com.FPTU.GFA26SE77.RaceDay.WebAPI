@@ -12,6 +12,8 @@ public sealed class OrganizerBankAccount : AggregateRoot
     public string? Branch { get; private set; }
     public string? TransferNote { get; private set; }
     public string? Bin { get; private set; }
+    public DateTime? VerifiedAtUtc { get; private set; }
+    public void MarkVerified(DateTime at) => VerifiedAtUtc = at;
     public DateTime UpdatedAtUtc { get; private set; }
 
     private OrganizerBankAccount()
@@ -50,6 +52,8 @@ public sealed class OrganizerBankAccount : AggregateRoot
             throw new DomainException("Thiếu thông tin tài khoản ngân hàng.");
         }
 
+        if (Bin != bin?.Trim() || AccountNumber != accountNumber.Trim() || AccountHolderName != accountHolderName.Trim())
+            VerifiedAtUtc = null;
         BankName = bankName.Trim();
         AccountNumber = accountNumber.Trim();
         AccountHolderName = accountHolderName.Trim();

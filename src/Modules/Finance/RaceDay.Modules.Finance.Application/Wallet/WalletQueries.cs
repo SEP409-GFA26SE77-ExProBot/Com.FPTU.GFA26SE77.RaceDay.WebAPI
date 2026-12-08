@@ -50,7 +50,7 @@ public sealed class GetOrganizerWalletQueryHandler(
             dtos.Sum(x => x.WithdrawnTotal),
             "VND",
             bank is null ? null : new BankAccountDto(
-                bank.BankName, bank.AccountNumber, bank.AccountHolderName, bank.Branch, bank.TransferNote, bank.Bin),
+                bank.BankName, bank.AccountNumber, bank.AccountHolderName, bank.Branch, bank.TransferNote, bank.Bin, bank.VerifiedAtUtc),
             dtos);
     }
 }
@@ -112,34 +112,35 @@ public sealed class SaveOrganizerBankAccountCommandHandler(
     IOrganizerBankAccountRepository banks,
     IFinanceUnitOfWork uow,
     ICurrentUserAccessor currentUser,
-    IMediator mediator) : IRequestHandler<SaveOrganizerBankAccountCommand, OrganizerWalletDto>
+    IMediator mediator,
+    IBankVerification verification) : IRequestHandler<SaveOrganizerBankAccountCommand, OrganizerWalletDto>
 {
     public async Task<OrganizerWalletDto> Handle(SaveOrganizerBankAccountCommand request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var existing = await banks.GetByUserAsync(userId, cancellationToken);
+        // Saved verified accounts can be reused; never trust a client-supplied name or verification flag.
+        var same = existing?.VerifiedAtUtc is not null && existing.Bin == request.Account.Bin
+            && existing.AccountNumber == request.Account.AccountNumber.Trim()
+            && existing.AccountHolderName == request.Account.AccountHolderName.Trim();
+        var verified = same ? null : verification.Resolve(userId, request.Account);
+        var bin = verified?.Bin ?? existing!.Bin;
+        var name = verified?.BankName ?? existing!.BankName;
+        var number = verified?.AccountNumber ?? existing!.AccountNumber;
+        var holder = verified?.AccountHolderName ?? existing!.AccountHolderName;
+        var at = verified?.VerifiedAtUtc ?? existing!.VerifiedAtUtc!.Value;
         if (existing is null)
         {
-            await banks.AddAsync(OrganizerBankAccount.Create(
-                userId,
-                request.Account.BankName,
-                request.Account.AccountNumber,
-                request.Account.AccountHolderName,
-                request.Account.Branch,
-                request.Account.TransferNote,
-                request.Account.Bin), cancellationToken);
+            existing = OrganizerBankAccount.Create(userId, name, number, holder, request.Account.Branch,
+                request.Account.TransferNote, bin);
+            await banks.AddAsync(existing, cancellationToken);
         }
         else
         {
-            existing.Replace(
-                request.Account.BankName,
-                request.Account.AccountNumber,
-                request.Account.AccountHolderName,
-                request.Account.Branch,
-                request.Account.TransferNote,
-                request.Account.Bin);
+            existing.Replace(name, number, holder, request.Account.Branch, request.Account.TransferNote, bin);
             banks.Update(existing);
         }
+        existing.MarkVerified(at);
 
         await uow.SaveChangesAsync(cancellationToken);
         return await mediator.Send(new GetOrganizerWalletQuery(), cancellationToken);
