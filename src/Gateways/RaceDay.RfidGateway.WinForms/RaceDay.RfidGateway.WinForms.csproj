@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RaceDay.RfidGateway\RaceDay.RfidGateway.csproj" />
+    <InternalsVisibleTo Include="RaceDay.RfidGateway.UnitTests" />
   </ItemGroup>
 
   <ItemGroup>

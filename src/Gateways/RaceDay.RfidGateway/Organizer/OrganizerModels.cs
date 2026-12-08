@@ -74,6 +74,15 @@ public sealed class RegistrationItem
     public DateTime? CheckedInAtUtc { get; set; }
 }
 
+public sealed class ServerAssignmentItem
+{
+    public Guid AssignmentId { get; set; }
+    public Guid EventId { get; set; }
+    public Guid RegistrationId { get; set; }
+    public string? TagScheme { get; set; }
+    public string? TagId { get; set; }
+}
+
 public sealed class IssuedPairingCode
 {
     public string? ReaderId { get; set; }
@@ -85,6 +94,8 @@ public sealed class IssuedPairingCode
 public sealed class ReadRequestItem
 {
     public Guid RequestId { get; set; }
+    public Guid RegistrationId { get; set; }
+    public string? ReaderId { get; set; }
     public string? Status { get; set; }
     public List<string>? TagIds { get; set; }
     public DateTime ExpiresAtUtc { get; set; }
@@ -93,6 +104,16 @@ public sealed class ReadRequestItem
 public sealed class AssignmentItem
 {
     public Guid AssignmentId { get; set; }
+    public string? TagId { get; set; }
+    public bool Created { get; set; }
+}
+
+public sealed class SyncedAssignmentItem
+{
+    public Guid AssignmentId { get; set; }
+    public Guid EventId { get; set; }
+    public Guid RegistrationId { get; set; }
+    public string? TagScheme { get; set; }
     public string? TagId { get; set; }
     public bool Created { get; set; }
 }

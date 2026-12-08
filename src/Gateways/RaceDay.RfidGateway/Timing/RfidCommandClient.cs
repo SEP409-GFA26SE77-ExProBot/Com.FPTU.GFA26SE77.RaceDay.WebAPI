@@ -38,6 +38,11 @@ public sealed class RfidCommandClient : IRfidCommandClient, IDisposable
         Stamp(request);
         using var response = await _http.SendAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {
+            throw new RfidGatewayRejectedException((int)response.StatusCode);
+        }
+
         if (!response.IsSuccessStatusCode)
         {
             throw new InvalidOperationException($"Không kéo được lệnh đọc ({(int)response.StatusCode}): {body}");
