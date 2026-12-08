@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -65,37 +66,13 @@ public static class DependencyInjection
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddFixedWindowLimiter("public", limiter =>
-            {
-                limiter.PermitLimit = 200;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 20;
-            });
-            options.AddFixedWindowLimiter("admin", limiter =>
-            {
-                limiter.PermitLimit = 400;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 40;
-            });
+
+            AddPartitionedWindowPolicy(options, "public", configuration.GetValue("RateLimiting:PublicPermitPerMinute", 2000), queueLimit: 100);
+            AddPartitionedWindowPolicy(options, "admin", configuration.GetValue("RateLimiting:AdminPermitPerMinute", 3000), queueLimit: 100);
             // Organizer workspace (shell + page) gọi nhiều GET /event/{id}
-            options.AddFixedWindowLimiter("authenticated", limiter =>
-            {
-                limiter.PermitLimit = 400;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 40;
-            });
-            options.AddFixedWindowLimiter("device-code", limiter =>
-            {
-                limiter.PermitLimit = 10;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("device-token", limiter =>
-            {
-                limiter.PermitLimit = 30;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
+            AddPartitionedWindowPolicy(options, "authenticated", configuration.GetValue("RateLimiting:AuthenticatedPermitPerMinute", 3000), queueLimit: 100);
+            AddPartitionedWindowPolicy(options, "device-code", configuration.GetValue("RateLimiting:DeviceCodePermitPerMinute", 60), queueLimit: 0);
+            AddPartitionedWindowPolicy(options, "device-token", configuration.GetValue("RateLimiting:DeviceTokenPermitPerMinute", 120), queueLimit: 0);
         });
 
         return services;
@@ -138,5 +115,58 @@ public static class DependencyInjection
         app.UseCors("fe-dev");
         app.UseRateLimiter();
         return app;
+    }
+
+    private static void AddPartitionedWindowPolicy(
+        RateLimiterOptions options,
+        string policyName,
+        int permitLimit,
+        int queueLimit)
+    {
+        options.AddPolicy(policyName, httpContext =>
+            RateLimitPartition.GetFixedWindowLimiter(
+                ResolveRateLimitPartitionKey(httpContext),
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = Math.Max(1, permitLimit),
+                    Window = TimeSpan.FromMinutes(1),
+                    QueueLimit = Math.Max(0, queueLimit),
+                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                    AutoReplenishment = true
+                }));
+    }
+
+    /// <summary>
+    /// Resolve rate-limit partition per authenticated user or client IP so users do not share a single global bucket.
+    /// </summary>
+    public static string ResolveRateLimitPartitionKey(HttpContext context)
+    {
+        if (context.User.Identity?.IsAuthenticated == true)
+        {
+            var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? context.User.FindFirst("sub")?.Value;
+            if (!string.IsNullOrWhiteSpace(userId))
+            {
+                return $"user:{userId}";
+            }
+        }
+
+        var forwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(forwardedFor))
+        {
+            var firstIp = forwardedFor.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(firstIp))
+            {
+                return $"ip:{firstIp}";
+            }
+        }
+
+        var realIp = context.Request.Headers["X-Real-IP"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(realIp))
+        {
+            return $"ip:{realIp.Trim()}";
+        }
+
+        return $"ip:{context.Connection.RemoteIpAddress?.ToString() ?? "anonymous"}";
     }
 }
