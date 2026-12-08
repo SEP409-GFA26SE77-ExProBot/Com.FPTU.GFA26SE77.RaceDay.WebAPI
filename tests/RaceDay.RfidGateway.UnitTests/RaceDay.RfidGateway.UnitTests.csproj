@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -16,5 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Gateways\RaceDay.RfidGateway\RaceDay.RfidGateway.csproj" />
+    <ProjectReference Include="..\..\src\Gateways\RaceDay.RfidGateway.WinForms\RaceDay.RfidGateway.WinForms.csproj" />
   </ItemGroup>
 </Project>

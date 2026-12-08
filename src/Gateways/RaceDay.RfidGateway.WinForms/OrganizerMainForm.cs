@@ -166,7 +166,7 @@ public sealed partial class OrganizerMainForm : Form
     private CancellationTokenSource? _downloadCts;
     private OfflineTimingScope? _timingScope;
     private int _timingSync;
-    private OfflineAssignPick? _offlineAssign;
+    private readonly OrganizerAssignmentSession _assignment = new();
     private List<RfidReaderItem> _readerRows = [];
     private List<RfidCheckpointItem> _checkpointRows = [];
     private int _busy;
@@ -283,8 +283,8 @@ public sealed partial class OrganizerMainForm : Form
         _distances.SelectedIndexChanged += (_, _) => OnDistanceChanged();
         _checkpoints.SelectedIndexChanged += (_, _) => OnCheckpointChanged();
         _profiles.SelectedIndexChanged += (_, _) => OnProfileChanged();
-        _bibs.SelectedIndexChanged += (_, _) => OnAssignmentSelectionChanged();
-        _assignReaders.SelectedIndexChanged += (_, _) => OnAssignmentSelectionChanged();
+        AssignmentBibCombo.WireUserChoice(_bibs, () => OnAssignmentSelectionChanged(bibChanged: true));
+        _assignReaders.SelectedIndexChanged += (_, _) => OnAssignmentSelectionChanged(bibChanged: false);
         _password.KeyDown += async (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)

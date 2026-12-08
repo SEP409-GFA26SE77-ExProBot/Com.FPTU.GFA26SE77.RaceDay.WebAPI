@@ -613,7 +613,7 @@ public sealed partial class OrganizerMainForm
 
     private async Task ReadTagAsync()
     {
-        if (_offlineAssign is not null)
+        if (_assignment.Mode == AssignmentMode.Offline)
         {
             await ReadOfflineTagAsync();
             return;
@@ -625,10 +625,11 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
+        var online = _assignment.Mode == AssignmentMode.Online;
         var scanBusy = AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled);
         var rejection = AssignmentSessionPolicy.RejectRead(
-            SelectedBib() is not null,
-            SelectedAssignReader(),
+            online ? _assignment.RegistrationId != Guid.Empty : SelectedBib() is not null,
+            online ? _assignment.ReaderId : SelectedAssignReader(),
             DraftReaderId(),
             ConfigFileReady(),
             scanBusy,
@@ -642,6 +643,12 @@ public sealed partial class OrganizerMainForm
             }
 
             ShowStatus(rejection, false);
+            return;
+        }
+
+        if (online)
+        {
+            await ReadOnlineSessionAsync();
             return;
         }
 
@@ -679,6 +686,66 @@ public sealed partial class OrganizerMainForm
         }
 
         ShowStatus(result.Message, result.GatewayReady);
+    }
+
+    private async Task ReadOnlineSessionAsync()
+    {
+        var token = _token;
+        if (string.IsNullOrEmpty(token))
+        {
+            return;
+        }
+
+        var eventId = SelectedId(_events);
+        var readerId = _assignment.ReaderId;
+        var registrationId = _assignment.RegistrationId;
+        var started = await _assignment.BeginOnlineAsync(
+            (registration, reader, ct) => _api.CreateReadRequestAsync(BaseUrl(), token, eventId, registration, reader, ct),
+            CancellationToken.None);
+        if (!started.Attachable)
+        {
+            if (started.RequestToCancel is Guid staleId)
+            {
+                await _api.CancelAsync(BaseUrl(), token, staleId, CancellationToken.None);
+            }
+
+            return;
+        }
+
+        var created = started.Created;
+        if (!created.Succeeded || created.Value is null || created.Value.RequestId == Guid.Empty)
+        {
+            ShowFailure(created.Failure);
+            if (created.Failure.Kind == OrganizerFailureKind.SessionExpired)
+            {
+                SignOut(clearMessage: false);
+            }
+
+            return;
+        }
+
+        var request = created.Value;
+        var attached = AttachGateway(request.RequestId, readerId);
+        if (attached.Kind == GatewayAttachKind.Failed)
+        {
+            _assignment.Cancel();
+            await _api.CancelAsync(BaseUrl(), token, request.RequestId, CancellationToken.None);
+            ShowStatus(string.IsNullOrWhiteSpace(attached.Message) ? "Không mở được Gateway." : attached.Message, false);
+            return;
+        }
+
+        _watch.Begin(eventId, registrationId, readerId, request.RequestId);
+        ApplyRequest(request);
+        if (RfidReadRequestRules.BlocksNewRequest(request.Status))
+        {
+            _pollTimer.Start();
+        }
+
+        ShowStatus(
+            string.IsNullOrWhiteSpace(attached.Message)
+                ? "Đã tạo yêu cầu đọc. Gateway đang chạy sẽ nộp EPC."
+                : attached.Message,
+            true);
     }
 
     private async Task RefreshRequestAsync()
@@ -831,23 +898,30 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        _offlineAssign = pick;
+        var dropped = _assignment.ChooseOffline(pick, readerId);
         _organizerId = pick.OrganizerId;
-        ShowOfflineBanner();
+        AlignCombosToSession();
+        ApplyAssignmentChange(dropped);
         ShowStatus($"Đang thao tác offline. {pick.FullName} · BIB {pick.BibNumber} · đầu đọc {readerId}.", true);
         UpdateButtons();
     }
 
     private async Task ReadOfflineTagAsync()
     {
-        var pick = _offlineAssign;
-        if (pick is null)
+        var pick = _assignment.Offline;
+        if (pick is null || _assignment.Mode != AssignmentMode.Offline)
         {
             return;
         }
 
         SelectProfile(pick.ProfilePath);
-        var readerId = DraftReaderId();
+        var readerId = _assignment.ReaderId;
+        if (!string.Equals(readerId, DraftReaderId(), StringComparison.OrdinalIgnoreCase))
+        {
+            ShowStatus("File cấu hình local không khớp đầu đọc đang chọn.", false);
+            return;
+        }
+
         var knownEvent = _readerRows
             .FirstOrDefault(item => string.Equals(item.ReaderId, readerId, StringComparison.OrdinalIgnoreCase))
             ?.EventId;
@@ -879,7 +953,7 @@ public sealed partial class OrganizerMainForm
             }
         }
 
-        var requestId = Guid.NewGuid();
+        var requestId = _assignment.OpenLocalRead();
         _localAssign.Begin(requestId, pick.RegistrationId, readerId);
         _watch.Begin(pick.EventId, pick.RegistrationId, readerId, requestId);
         ApplyRequest(new ReadRequestItem
@@ -897,25 +971,13 @@ public sealed partial class OrganizerMainForm
 
     private void ConfirmOfflineAssignment()
     {
-        var pick = _offlineAssign;
-        var held = _request?.TagIds is { Count: 1 } tags ? tags[0] : _localRead?.HeldEpc;
-        if (pick is null || string.IsNullOrWhiteSpace(held) || _localAssign.Current is null)
+        var result = _assignment.ConfirmOffline(_assignments, BaseUrl(), DateTime.UtcNow);
+        if (result.Outcome == OfflineAssignmentOutcome.WriteFailed && result.Assignment is null)
         {
-            ShowStatus("Chưa giữ được một EPC. Chưa lưu ánh xạ.", false);
+            ShowStatus(result.Message, false);
             return;
         }
 
-        var result = _assignments.Confirm(
-            BaseUrl(),
-            pick.OrganizerId,
-            pick.EventId,
-            pick.DistanceId,
-            pick.RegistrationId,
-            pick.BibNumber,
-            pick.FullName,
-            held,
-            DraftReaderId(),
-            DateTime.UtcNow);
         _localAssign.End();
         _watch.End();
         _request = null;
@@ -928,7 +990,7 @@ public sealed partial class OrganizerMainForm
 
     private void ShowOfflineBanner()
     {
-        if (_offlineAssign is not OfflineAssignPick pick)
+        if (_assignment.Mode != AssignmentMode.Offline || _assignment.Offline is not OfflineAssignPick pick)
         {
             _assignBanner.Text = "Gán online: chọn BIB và đầu đọc đã ghép trên RaceDay.";
             return;
@@ -944,7 +1006,7 @@ public sealed partial class OrganizerMainForm
             _ => "Chưa lưu ánh xạ"
         };
         _assignBanner.Text =
-            $"Đang thao tác offline. {pick.EventName} · {pick.DistanceName} · {pick.FullName} · BIB {pick.BibNumber} · đầu đọc {DraftReaderId()}. {state}. {saved?.ConflictReason}";
+            $"Đang thao tác offline. {pick.EventName} · {pick.DistanceName} · {pick.FullName} · BIB {pick.BibNumber} · đầu đọc {_assignment.ReaderId}. {state}. {saved?.ConflictReason}";
     }
 
     private async Task CancelOpenReadAsync()
@@ -962,9 +1024,15 @@ public sealed partial class OrganizerMainForm
 
     private async Task ConfirmAsync()
     {
-        if (_offlineAssign is not null && _localAssign.Current is not null)
+        if (_assignment.Mode == AssignmentMode.Offline)
         {
             ConfirmOfflineAssignment();
+            return;
+        }
+
+        if (_assignment.Mode == AssignmentMode.Online)
+        {
+            await ConfirmOnlineSessionAsync();
             return;
         }
 
@@ -1007,10 +1075,48 @@ public sealed partial class OrganizerMainForm
         await RefreshRequestAsync();
     }
 
+    private async Task ConfirmOnlineSessionAsync()
+    {
+        if (string.IsNullOrEmpty(_token) || !_assignment.CanConfirm(_request))
+        {
+            ShowStatus(
+                _request is not null
+                && RfidReadRequestRules.CanConfirm(_request.Status, _request.TagIds)
+                    ? "Yêu cầu đọc không còn khớp BIB hoặc đầu đọc đang chọn."
+                    : "Chỉ xác nhận khi yêu cầu đọc được đúng một EPC.",
+                false);
+            return;
+        }
+
+        var requestId = _request!.RequestId;
+        var saved = await _assignment.ConfirmOnlineAsync(
+            (id, tag, ct) => _api.ConfirmAssignmentAsync(BaseUrl(), _token, id, tag, ct),
+            CancellationToken.None);
+        if (saved is null || !AssignmentSessionPolicy.IsCurrent(_request?.RequestId, requestId))
+        {
+            return;
+        }
+
+        if (!saved.Succeeded)
+        {
+            ShowFailure(saved.Failure);
+            if (saved.Failure.Kind == OrganizerFailureKind.SessionExpired)
+            {
+                SignOut(clearMessage: false);
+            }
+
+            return;
+        }
+
+        ShowStatus(saved.Value?.Created == false ? "Cặp này đã được gán từ trước." : "Đã lưu gán EPC.", true);
+        await RefreshRequestAsync();
+    }
+
     private async Task CancelReadAsync()
     {
-        if (_localAssign.Current is not null)
+        if (_localAssign.Current is not null || _assignment.Mode == AssignmentMode.Offline)
         {
+            _assignment.Cancel();
             _localAssign.End();
             _watch.End();
             _request = null;
@@ -1028,6 +1134,7 @@ public sealed partial class OrganizerMainForm
         }
 
         var requestId = _request.RequestId;
+        _assignment.Cancel();
         var result = await _api.CancelAsync(BaseUrl(), _token, requestId, CancellationToken.None);
         if (!AssignmentSessionPolicy.IsCurrent(_request?.RequestId, requestId))
         {
@@ -1759,21 +1866,26 @@ public sealed partial class OrganizerMainForm
                 return;
             }
 
-            // Luôn giữ báo cáo mới nhất; tab chỉ dùng khi nó thuộc đúng yêu cầu đang mở.
-            _localRead = report;
-            if (_localAssign.Current is { } local && local.RequestId == report.RequestId)
+            if (_assignment.Mode == AssignmentMode.Offline)
             {
+                if (!_assignment.Matches(report))
+                {
+                    return;
+                }
+
+                _localRead = report;
                 if (report.State == AssignmentReadState.Held && !string.IsNullOrWhiteSpace(report.HeldEpc))
                 {
+                    _assignment.NoteHeld(report.HeldEpc);
                     _request = new ReadRequestItem
                     {
-                        RequestId = local.RequestId,
-                        RegistrationId = local.RegistrationId,
-                        ReaderId = local.ReaderId,
+                        RequestId = report.RequestId,
+                        RegistrationId = _assignment.RegistrationId,
+                        ReaderId = _assignment.ReaderId,
                         Status = "Observed",
                         TagIds = [report.HeldEpc]
                     };
-                    _watch.NoteHeld(local.RequestId);
+                    _watch.NoteHeld(report.RequestId);
                 }
 
                 RenderRequest();
@@ -1781,14 +1893,24 @@ public sealed partial class OrganizerMainForm
                 return;
             }
 
-            if (report.State == AssignmentReadState.Held && report.EpcCount == 1)
+            if (_assignment.Mode == AssignmentMode.Online && !_assignment.Matches(report))
             {
-                _watch.NoteHeld(report.RequestId);
+                return;
             }
 
             if (!AssignmentSessionPolicy.IsCurrent(_request?.RequestId, report.RequestId))
             {
                 return;
+            }
+
+            _localRead = report;
+            if (report.State == AssignmentReadState.Held && report.EpcCount == 1)
+            {
+                _watch.NoteHeld(report.RequestId);
+                if (_assignment.Mode == AssignmentMode.Online && !string.IsNullOrWhiteSpace(report.HeldEpc))
+                {
+                    _assignment.NoteHeld(report.HeldEpc);
+                }
             }
 
             RenderRequest();
@@ -1826,6 +1948,11 @@ public sealed partial class OrganizerMainForm
 
     private string DescribeEpc(IReadOnlyList<string> tags)
     {
+        if (_assignment.Mode != AssignmentMode.None && !SessionOwnsRequest())
+        {
+            return "EPC: —";
+        }
+
         if (tags.Count == 0)
         {
             return "EPC: —";
@@ -1839,11 +1966,17 @@ public sealed partial class OrganizerMainForm
         return "EPC: " + string.Join(", ", tags);
     }
 
+    private bool SessionOwnsRequest() =>
+        _request is not null
+        && _assignment.RequestId == _request.RequestId
+        && _request.RegistrationId == _assignment.RegistrationId
+        && string.Equals(_request.ReaderId?.Trim(), _assignment.ReaderId, StringComparison.OrdinalIgnoreCase);
+
     private string? AssignBib()
     {
-        if (_offlineAssign is { BibNumber: { Length: > 0 } number })
+        if (_assignment.Mode != AssignmentMode.None && !string.IsNullOrWhiteSpace(_assignment.BibNumber))
         {
-            return number.Trim();
+            return _assignment.BibNumber.Trim();
         }
 
         var selected = SelectedBib();
@@ -1877,6 +2010,10 @@ public sealed partial class OrganizerMainForm
         if (RfidReadRequestRules.CanConfirm(request.Status, request.TagIds))
         {
             _watch.NoteHeld(request.RequestId);
+            if (_assignment.Mode != AssignmentMode.None && SessionOwnsRequest())
+            {
+                _assignment.NoteHeld(request.TagIds![0]);
+            }
         }
 
         RenderRequest();
@@ -1896,6 +2033,8 @@ public sealed partial class OrganizerMainForm
     private void AbandonRead(bool cancelOnServer)
     {
         var open = _request;
+        _assignment.Cancel();
+        _localAssign.End();
         _watch.End();
         _request = null;
         _pollTimer.Stop();
@@ -2081,10 +2220,19 @@ public sealed partial class OrganizerMainForm
             .Where(row => checkpointId == Guid.Empty || row.CheckpointId == checkpointId)
             .Select(row => new Choice(Guid.Empty, row.ReaderId ?? "", AssignReaderLabel(row)))
             .ToList();
-        BindChoices(_assignReaders, choices);
-        if (!string.IsNullOrWhiteSpace(previous))
+        var keep = _assignment.Mode == AssignmentMode.None ? previous : _assignment.ReaderId;
+        _suppress++;
+        try
         {
-            SelectKey(_assignReaders, previous);
+            BindChoices(_assignReaders, choices);
+            if (!string.IsNullOrWhiteSpace(keep))
+            {
+                SelectKey(_assignReaders, keep);
+            }
+        }
+        finally
+        {
+            _suppress--;
         }
     }
 
@@ -2234,11 +2382,8 @@ public sealed partial class OrganizerMainForm
             .OrderBy(row => row.BibNumber, StringComparer.OrdinalIgnoreCase)
             .Select(row => new Choice(row.Id, row.BibNumber!.Trim(), BibLabel(row)))
             .ToList();
-        BindChoices(_bibs, choices);
-        if (previous != Guid.Empty)
-        {
-            SelectId(_bibs, previous);
-        }
+        var selectId = _assignment.Mode == AssignmentMode.None ? previous : _assignment.RegistrationId;
+        BindChoices(_bibs, choices, selectId);
     }
 
     private void BindTimeline(IReadOnlyList<TimelineItem> items)
@@ -2335,14 +2480,21 @@ public sealed partial class OrganizerMainForm
         _revoke.Enabled = loggedIn && !busy && !_gatewayRunning;
         var openRequest = RfidReadRequestRules.BlocksNewRequest(_request?.Status);
         var scanBusy = AssignmentSessionPolicy.IsScanBusy(_gatewayRunning, CheckpointTimingEnabled);
-        var offlineReady = _offlineAssign is not null && _localAssign.Current is null;
-        var localRead = _localAssign.Current is not null;
+        var offlineReady = _assignment.Mode == AssignmentMode.Offline
+            && _localAssign.Current is null
+            && _assignment.HasReadTarget;
+        var localRead = _assignment.Mode == AssignmentMode.Offline && _localAssign.Current is not null;
+        var onlineReady = _assignment.Mode == AssignmentMode.Online
+            ? _assignment.HasReadTarget
+            : SelectedBib() is not null && SelectedAssignReader() is not null;
         _bibs.Enabled = loggedIn && !busy && !openRequest;
         _assignReaders.Enabled = loggedIn && !busy && !openRequest;
         _pickOfflineBib.Enabled = !busy && !localRead;
-        _read.Enabled = !busy && !scanBusy && !openRequest && (
-            (loggedIn && SelectedBib() is not null && SelectedAssignReader() is not null) || offlineReady);
-        _confirm.Enabled = !busy && ((loggedIn && CanConfirmCurrent()) || localRead && CanConfirmLocal());
+        _read.Enabled = !busy && !scanBusy && !openRequest && ((loggedIn && onlineReady) || offlineReady);
+        _confirm.Enabled = !busy && (
+            (_assignment.Mode == AssignmentMode.Online && loggedIn && _assignment.CanConfirm(_request))
+            || (_assignment.Mode == AssignmentMode.Offline && _assignment.CanConfirm(_request))
+            || (_assignment.Mode == AssignmentMode.None && loggedIn && CanConfirmCurrent()));
         if (scanBusy && !openRequest)
         {
             _readStatus.Text = "Yêu cầu: Đầu đọc đang bận";
@@ -2467,32 +2619,80 @@ public sealed partial class OrganizerMainForm
         }
     }
 
-    private void OnAssignmentSelectionChanged()
+    private void OnAssignmentSelectionChanged(bool bibChanged)
     {
-        if (_suppress > 0 || _request is null)
+        if (_suppress > 0)
         {
             return;
         }
 
-        if (RfidReadRequestRules.BlocksNewRequest(_request.Status))
+        if (bibChanged)
         {
+            var bib = SelectedBib();
+            if (bib is null)
+            {
+                return;
+            }
+
+            ApplyAssignmentChange(_assignment.ChooseOnline(bib.Id, bib.Key, SelectedAssignReader()));
             return;
         }
 
-        if (AssignmentSessionPolicy.SameSelection(
-                _request.RegistrationId,
-                _request.ReaderId,
-                SelectedBib()?.Id ?? Guid.Empty,
-                SelectedAssignReader()))
+        ApplyAssignmentChange(_assignment.SetReader(SelectedAssignReader()));
+    }
+
+    private void ApplyAssignmentChange(OpenAssignmentRequest? dropped)
+    {
+        if (dropped is { } open)
         {
-            return;
+            _localAssign.End();
+            _watch.End();
+            _pollTimer.Stop();
+            if (_request?.RequestId == open.RequestId)
+            {
+                _request = null;
+                _localRead = null;
+                if (open.Online && !string.IsNullOrEmpty(_token))
+                {
+                    var token = _token;
+                    var id = open.RequestId;
+                    _ = _api.CancelAsync(BaseUrl(), token, id, CancellationToken.None);
+                }
+            }
         }
 
-        _watch.End();
-        _request = null;
-        _pollTimer.Stop();
+        ShowOfflineBanner();
         RenderRequest();
         UpdateButtons();
+    }
+
+    private void AlignCombosToSession()
+    {
+        _suppress++;
+        try
+        {
+            if (_assignment.RegistrationId == Guid.Empty)
+            {
+                _bibs.SelectedIndex = -1;
+            }
+            else
+            {
+                SelectId(_bibs, _assignment.RegistrationId);
+                if (SelectedBib()?.Id != _assignment.RegistrationId)
+                {
+                    _bibs.SelectedIndex = -1;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(_assignment.ReaderId))
+            {
+                SelectKey(_assignReaders, _assignment.ReaderId);
+            }
+        }
+        finally
+        {
+            _suppress--;
+        }
     }
 
     private void OnPowerReport(int generation, CheckpointPowerReport report)
@@ -2521,13 +2721,6 @@ public sealed partial class OrganizerMainForm
             _request.ReaderId,
             SelectedBib()?.Id ?? Guid.Empty,
             SelectedAssignReader());
-
-    private bool CanConfirmLocal() =>
-        _offlineAssign is not null
-        && _localAssign.Current is not null
-        && _request is not null
-        && _request.RequestId == _localAssign.Current.RequestId
-        && RfidReadRequestRules.CanConfirm(_request.Status, _request.TagIds);
 
     private bool ConfigFileReady()
     {
@@ -2702,7 +2895,7 @@ public sealed partial class OrganizerMainForm
         return value.ToString("yyyy-MM-dd HH:mm:ss'Z'");
     }
 
-    private sealed class Choice(Guid id, string key, string text)
+    internal sealed class Choice(Guid id, string key, string text)
     {
         public Guid Id { get; } = id;
         public string Key { get; } = key;
