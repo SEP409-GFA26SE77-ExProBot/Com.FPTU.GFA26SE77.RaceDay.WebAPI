@@ -1,0 +1,71 @@
+name: WebAPI CD (Deploy VPS)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'doc/**'
+      - 'docs/**'
+      - 'note/**'
+  workflow_dispatch:
+
+concurrency:
+  group: webapi-cd-vps
+  cancel-in-progress: false
+
+jobs:
+  verify-before-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build RaceDay.Api (Release)
+        run: dotnet build src/Hosts/RaceDay.Api/RaceDay.Api.csproj -c Release
+
+  deploy-vps:
+    needs: verify-before-deploy
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Deploy RaceDay.Api to VPS via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          command_timeout: 15m
+          script: |
+            set -euo pipefail
+            cd "${{ secrets.VPS_APP_DIR || '/root/SEP/Com.FPTU.GFA26SE77.RaceDay.WebAPI' }}"
+
+            git fetch origin main
+            git checkout -- deploy/docker-compose.yml 2>/dev/null || true
+            git checkout main
+            git pull --ff-only origin main
+
+            ln -sf ../.env deploy/.env
+            docker compose -f deploy/docker-compose.yml --profile api up -d --build --no-deps api
+
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:5080/health >/dev/null; then
+                echo "API healthy!"
+                docker image prune -f >/dev/null 2>&1 || true
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "API failed healthcheck!"
+            docker compose -f deploy/docker-compose.yml logs --tail=60 api
+            exit 1
