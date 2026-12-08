@@ -11,6 +11,7 @@
 #   -SkipBuild              compose up không --build
 #   -SkipPayOsWebhook       bỏ ngrok / confirm-webhook
 #   -SkipPhotoOcr           không khởi động Photo OCR service (:8089)
+#   -PhotoOcrDocker         chạy Photo OCR trong Docker container chung compose (profile ocr)
 #   -SkipFrontend           không mở User/Admin FE
 #   -SkipAdminFrontend      chỉ User FE
 #   -NoBrowser              không mở browser
@@ -33,6 +34,7 @@ param(
     [switch]$SkipBuild,
     [switch]$SkipPayOsWebhook,
     [switch]$SkipPhotoOcr,
+    [switch]$PhotoOcrDocker,
     [switch]$NoBrowser,
     [string]$FePath = "",
     [string]$FeAdminPath = "",
@@ -144,6 +146,20 @@ function Start-Compose {
 
     Push-Location $RepoRoot
     try {
+        $useDockerOcr = $PhotoOcrDocker -and (-not $InfraOnly) -and (-not $SkipPhotoOcr)
+        if ($useDockerOcr) {
+            $ocrDockerDir = Split-Path $PhotoOcrPath -Parent
+            $ocrDockerfile = Join-Path $ocrDockerDir "Dockerfile"
+            if (-not (Test-Path $ocrDockerfile)) {
+                throw "Photo OCR Dockerfile not found at $ocrDockerfile"
+            }
+            $env:PHOTO_OCR_BASE_URL = "http://photo-ocr:8089"
+            if (-not $env:PHOTO_OCR_MAX_INFLIGHT) { $env:PHOTO_OCR_MAX_INFLIGHT = "2" }
+        } else {
+            $env:PHOTO_OCR_BASE_URL = "http://host.docker.internal:8089"
+            if (-not $env:PHOTO_OCR_MAX_INFLIGHT) { $env:PHOTO_OCR_MAX_INFLIGHT = "3" }
+        }
+
         if ($InfraOnly) {
             Write-Step "docker compose up -d (infra only)"
             if ($SkipBuild) {
@@ -151,6 +167,11 @@ function Start-Compose {
             } else {
                 docker compose -f $ComposeFile up -d --build
             }
+        } elseif ($useDockerOcr) {
+            Write-Step "docker compose --profile api --profile ocr up -d"
+            $cargs = @("-f", $ComposeFile, "--profile", "api", "--profile", "ocr", "up", "-d")
+            if (-not $SkipBuild) { $cargs += "--build" }
+            docker compose @cargs
         } else {
             Write-Step "docker compose --profile api up -d --build"
             $cargs = @("-f", $ComposeFile, "--profile", "api", "up", "-d")
@@ -363,6 +384,16 @@ function Start-PhotoOcrService {
         return $null
     }
 
+    if ($PhotoOcrDocker) {
+        Write-Step "Photo OCR Service (Docker container) :8089"
+        if (Test-HttpOk "http://127.0.0.1:8089/healthz") {
+            Write-Host "Photo OCR container ready http://127.0.0.1:8089" -ForegroundColor Green
+            return $null
+        }
+        Write-Host "Waiting for Docker container photo-ocr warmup..." -ForegroundColor Yellow
+        return @{ Name = "Photo OCR (Docker) :8089"; Url = "http://127.0.0.1:8089/healthz" }
+    }
+
     Write-Step "Photo OCR Service (SEP_Service_Photo) :8089"
     if (Test-HttpOk "http://127.0.0.1:8089/healthz") {
         Write-Host "Photo OCR already running http://127.0.0.1:8089" -ForegroundColor Green
@@ -449,8 +480,9 @@ try {
     Write-Host "  ngrok UI:  http://127.0.0.1:4040"
     Write-Host "  Flagship:  VnExpress Marathon Quy Nhon 2026 (id …aaa1)"
     Write-Host ""
-    Write-Host "  Stop API/infra: docker compose -f deploy/docker-compose.yml --profile api down"
-    Write-Host "  Skip webhook:   .\deploy\dev-up.ps1 -SkipPayOsWebhook"
+    Write-Host "  Stop API/infra:   docker compose -f deploy/docker-compose.yml --profile api --profile ocr down"
+    Write-Host "  OCR in Docker:    .\deploy\dev-up.ps1 -PhotoOcrDocker"
+    Write-Host "  Skip webhook:     .\deploy\dev-up.ps1 -SkipPayOsWebhook"
     Write-Host "  Skip Photo OCR: .\deploy\dev-up.ps1 -SkipPhotoOcr"
     Write-Host "  Skip Admin FE:  .\deploy\dev-up.ps1 -SkipAdminFrontend"
     Write-Host "  Re-seed SQL (volume mới hoặc chạy tay upsert block trong raceday_init.sql)"
