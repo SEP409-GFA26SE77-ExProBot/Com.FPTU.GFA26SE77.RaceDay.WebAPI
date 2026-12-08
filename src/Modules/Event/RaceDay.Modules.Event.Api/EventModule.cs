@@ -339,6 +339,7 @@ public static class EventModule
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
             .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
             .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
+                + "StartTime của giải = giờ xuất phát sớm nhất của các cự ly; giải đang mở ĐK chuyển sang Closed. "
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
             .Produces<SimulationStartNowDto>();
 
@@ -348,7 +349,8 @@ public static class EventModule
                 eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
             .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
             .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
-                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. Chỉ chủ giải, và chỉ khi Simulation được bật.")
+                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. StartTime của giải được cập nhật, giải đang mở ĐK chuyển sang Closed. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật.")
             .Produces<SimulationStartNowDto>();
 
         organizerApi.MapGet("/{eventId:guid}/suspension", async (Guid eventId, IMediator mediator, CancellationToken ct) =>

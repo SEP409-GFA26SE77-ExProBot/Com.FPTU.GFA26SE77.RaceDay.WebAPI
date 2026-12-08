@@ -61,6 +61,7 @@ public sealed class SimulationStartNowCommandHandler(
         var time = new TimeOnly(localStart.Hour, localStart.Minute);
 
         race.RescheduleDistanceStart(request.DistanceId, date, time);
+        race.CloseRegistrationForRaceDay(utcNow);
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 

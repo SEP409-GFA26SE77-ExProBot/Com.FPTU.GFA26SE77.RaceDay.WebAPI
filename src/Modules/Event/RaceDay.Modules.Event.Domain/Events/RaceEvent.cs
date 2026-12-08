@@ -541,7 +541,30 @@ public sealed class RaceEvent : AggregateRoot
         }
 
         distance.RescheduleStart(startAt);
+        // Giờ xuất phát của giải = giờ xuất phát sớm nhất của các cự ly, để race_events.StartTime không còn null / lệch.
+        StartTime = EarliestStartTime;
         Touch();
+    }
+
+    /// <summary>
+    /// Mô phỏng: tới ngày thi đấu thì đóng đăng ký (RegistrationOpen → Closed) và kéo mốc đóng ĐK về <paramref name="utcNow"/>
+    /// nếu nó còn ở tương lai. Trạng thái khác giữ nguyên. Trả về true khi đã đóng.
+    /// </summary>
+    public bool CloseRegistrationForRaceDay(DateTime utcNow)
+    {
+        if (Status != RaceEventStatus.RegistrationOpen)
+        {
+            return false;
+        }
+
+        Status = RaceEventStatus.Closed;
+        if (!RegistrationClosesAtUtc.HasValue || RegistrationClosesAtUtc.Value > utcNow)
+        {
+            RegistrationClosesAtUtc = utcNow;
+        }
+
+        Touch();
+        return true;
     }
 
     public EventDistance GetDistance(Guid distanceId)
