@@ -25,10 +25,11 @@ public sealed class ManualRefundTests
         var refund = NewRequest();
         var manager = Guid.NewGuid();
         Assert.Throws<DomainException>(() => refund.Approve(manager));
-        refund.SetBankAccount(" VCB ", "001234", " NGUYEN VAN A ");
+        refund.SetBankAccount(" VCB ", "001234", " NGUYEN VAN A ", "970436");
         refund.Approve(manager);
         Assert.Equal(RefundRequestStatus.Approved, refund.Status);
         Assert.Equal("001234", refund.AccountNumber);
+        Assert.Equal("970436", refund.Bin);
         Assert.Equal(manager, refund.ApprovedBy);
         Assert.Null(refund.TransferredAtUtc);
         Assert.Null(refund.ReceiptUrl);

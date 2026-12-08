@@ -43,12 +43,40 @@ public sealed class ListMyRefundsQueryHandler(
         r.UserId,
         Bank(r), r.ReceiptUrl, r.ApprovedAtUtc, r.TransferredAtUtc);
 
-    internal static BankAccountDto? Bank(RefundRequest r) => r.HasBankAccount
-        ? new BankAccountDto(r.BankName!, r.AccountNumber!, r.AccountHolderName!) : null;
+    internal static BankAccountDto? Bank(RefundRequest r, string? resolvedBin = null) => r.HasBankAccount
+        ? new BankAccountDto(r.BankName!, r.AccountNumber!, r.AccountHolderName!, Bin: r.Bin ?? resolvedBin) : null;
+
+    internal static async Task<string?> TryResolveBinAsync(
+        string? bankName,
+        string? providedBin,
+        IBankVerification? verification,
+        CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(providedBin))
+        {
+            return providedBin.Trim();
+        }
+        if (verification is null || string.IsNullOrWhiteSpace(bankName))
+        {
+            return null;
+        }
+        try
+        {
+            var banks = await verification.BanksAsync(ct);
+            var trimmed = bankName.Trim();
+            return banks.FirstOrDefault(b =>
+                string.Equals(b.Name, trimmed, StringComparison.OrdinalIgnoreCase))?.Bin;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     internal static ManagerSystemErrorRefundDto MapManager(
         RefundRequest r,
-        RegistrationFinanceInfo? reg = null)
+        RegistrationFinanceInfo? reg = null,
+        string? resolvedBin = null)
     {
         var (reasonText, evidence, category) = SplitSystemErrorReason(r.Reason);
         return new ManagerSystemErrorRefundDto(
@@ -73,7 +101,7 @@ public sealed class ListMyRefundsQueryHandler(
             reasonText,
             evidence,
             r.AutoFromOrganizerReject ? "organizer_rejected" : category,
-            Bank(r), r.ReceiptUrl, r.ApprovedAtUtc, r.TransferredAtUtc);
+            Bank(r, resolvedBin), r.ReceiptUrl, r.ApprovedAtUtc, r.TransferredAtUtc);
     }
 
     internal static (string ReasonText, IReadOnlyList<string> EvidenceUrls, string ClaimCategory) SplitSystemErrorReason(string raw)
@@ -190,7 +218,8 @@ public sealed class CreateRefundCommandHandler(
     IPaymentFinancePort payments,
     IEventFinanceQuery events,
     IFinanceUnitOfWork uow,
-    ICurrentUserAccessor currentUser) : IRequestHandler<CreateRefundCommand, RefundRequestDto>
+    ICurrentUserAccessor currentUser,
+    IBankVerification? bankVerification = null) : IRequestHandler<CreateRefundCommand, RefundRequestDto>
 {
     public const string SystemErrorReasonPrefix = "[Lỗi hệ thống]";
 
@@ -248,7 +277,8 @@ public sealed class CreateRefundCommandHandler(
             isSystemErrorClaim: true);
 
         var bank = request.Body.BankAccount ?? throw new DomainException("Cần tài khoản nhận hoàn tiền.");
-        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName);
+        var bin = await ListMyRefundsQueryHandler.TryResolveBinAsync(bank.BankName, bank.Bin, bankVerification, cancellationToken);
+        refund.SetBankAccount(bank.BankName, bank.AccountNumber, bank.AccountHolderName, bin);
         await refunds.AddAsync(refund, cancellationToken);
         // Chờ Manager/Admin xác minh — chưa trừ ledger / PayOS / slot.
         await uow.SaveChangesAsync(cancellationToken);
@@ -359,7 +389,8 @@ public sealed record ListSystemErrorRefundsQuery(bool PendingOnly = true)
 public sealed class ListSystemErrorRefundsQueryHandler(
     IRefundRequestRepository refunds,
     IEventFinanceQuery events,
-    ICurrentUserAccessor currentUser)
+    ICurrentUserAccessor currentUser,
+    IBankVerification? bankVerification = null)
     : IRequestHandler<ListSystemErrorRefundsQuery, IReadOnlyList<ManagerSystemErrorRefundDto>>
 {
     public async Task<IReadOnlyList<ManagerSystemErrorRefundDto>> Handle(
@@ -372,7 +403,10 @@ public sealed class ListSystemErrorRefundsQueryHandler(
         foreach (var r in list)
         {
             var reg = await events.GetRegistrationAsync(r.RegistrationId, cancellationToken);
-            result.Add(ListMyRefundsQueryHandler.MapManager(r, reg));
+            var bin = r.HasBankAccount && string.IsNullOrWhiteSpace(r.Bin)
+                ? await ListMyRefundsQueryHandler.TryResolveBinAsync(r.BankName, null, bankVerification, cancellationToken)
+                : r.Bin;
+            result.Add(ListMyRefundsQueryHandler.MapManager(r, reg, bin));
         }
 
         return result;
@@ -397,7 +431,8 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
     IRegistrationCapacityPort capacity,
     IEventFinanceQuery events,
     IFinanceUnitOfWork uow,
-    ICurrentUserAccessor currentUser)
+    ICurrentUserAccessor currentUser,
+    IBankVerification? bankVerification = null)
     : IRequestHandler<ApproveSystemErrorRefundCommand, ManagerSystemErrorRefundDto>
 {
     public async Task<ManagerSystemErrorRefundDto> Handle(
@@ -411,8 +446,11 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
         {
             // Retry also repairs cancellation if the Event module failed after approval was saved.
             await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
+            var binRetry = refund.HasBankAccount && string.IsNullOrWhiteSpace(refund.Bin)
+                ? await ListMyRefundsQueryHandler.TryResolveBinAsync(refund.BankName, null, bankVerification, cancellationToken)
+                : refund.Bin;
             return ListMyRefundsQueryHandler.MapManager(refund,
-                await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken));
+                await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken), binRetry);
         }
         var payment = await payments.GetByIdAsync(refund.PaymentId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giao dịch.");
@@ -431,7 +469,10 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
         await uow.SaveChangesAsync(cancellationToken);
         await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
         var reg = await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken);
-        return ListMyRefundsQueryHandler.MapManager(refund, reg);
+        var bin = refund.HasBankAccount && string.IsNullOrWhiteSpace(refund.Bin)
+            ? await ListMyRefundsQueryHandler.TryResolveBinAsync(refund.BankName, null, bankVerification, cancellationToken)
+            : refund.Bin;
+        return ListMyRefundsQueryHandler.MapManager(refund, reg, bin);
     }
 }
 
