@@ -1,3 +1,4 @@
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,11 +21,21 @@ builder.Services.AddReverseProxy()
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddFixedWindowLimiter("gateway", limiter =>
+    options.AddPolicy("gateway", httpContext =>
     {
-        limiter.PermitLimit = 200;
-        limiter.Window = TimeSpan.FromMinutes(1);
-        limiter.QueueLimit = 0;
+        var forwarded = httpContext.Request.Headers["X-Forwarded-For"].FirstOrDefault();
+        var ip = forwarded?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault()
+            ?? httpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "anonymous";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            $"ip:{ip}",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 2000,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 100,
+                AutoReplenishment = true
+            });
     });
 });
 

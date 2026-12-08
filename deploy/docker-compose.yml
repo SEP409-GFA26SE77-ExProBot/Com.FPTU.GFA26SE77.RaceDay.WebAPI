@@ -84,7 +84,7 @@ services:
   photo-ocr:
     profiles: ["ocr"]
     build:
-      context: ../../SEP_Service_Photo
+      context: ${PHOTO_OCR_CONTEXT:-../../SEP_Service_Photo}
       dockerfile: Dockerfile
       args:
         TORCH_INDEX_URL: ${PHOTO_OCR_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
