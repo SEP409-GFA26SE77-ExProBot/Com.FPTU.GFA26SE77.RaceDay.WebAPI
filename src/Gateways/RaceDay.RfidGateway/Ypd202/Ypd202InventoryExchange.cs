@@ -17,7 +17,8 @@ public static class Ypd202InventoryExchange
         List<byte> pending,
         TimeSpan budget,
         Func<bool> dataAvailable,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool holdFirstValidEpc = false)
     {
         await DiscardStaleAsync(stream, pending, dataAvailable, cancellationToken);
         var frame = Ypd202Protocol.BuildFrame(Ypd202Protocol.HostType, Ypd202Protocol.InventoryCommand, []);
@@ -76,6 +77,12 @@ public static class Ypd202InventoryExchange
                 {
                     validEpcFrames++;
                     observations.Add(tag);
+                    if (holdFirstValidEpc)
+                    {
+                        // Phiên gán giữ EPC đầu tiên ngay khi frame đã xác thực.
+                        // Không chờ frame sau và không áp FrameGap.
+                        return new Ypd202InventoryResult(observations, "Confirmed", validEpcFrames, "first-epc");
+                    }
                 }
 
                 continue;

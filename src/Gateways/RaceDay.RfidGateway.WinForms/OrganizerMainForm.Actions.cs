@@ -1820,8 +1820,34 @@ public sealed partial class OrganizerMainForm
         var tags = _request.TagIds ?? [];
         var local = LocalRead();
         _readStatus.Text = "Yêu cầu: " + RfidReadRequestRules.StatusLabel(_request.Status, local);
-        _epc.Text = tags.Count == 0 ? "EPC: —" : "EPC: " + string.Join(", ", tags);
+        _epc.Text = DescribeEpc(tags);
         _hint.Text = RfidReadRequestRules.Describe(_request.Status, local);
+    }
+
+    private string DescribeEpc(IReadOnlyList<string> tags)
+    {
+        if (tags.Count == 0)
+        {
+            return "EPC: —";
+        }
+
+        if (tags.Count == 1 && AssignBib() is string bib)
+        {
+            return $"BIB {bib} · EPC: {tags[0]}";
+        }
+
+        return "EPC: " + string.Join(", ", tags);
+    }
+
+    private string? AssignBib()
+    {
+        if (_offlineAssign is { BibNumber: { Length: > 0 } number })
+        {
+            return number.Trim();
+        }
+
+        var selected = SelectedBib();
+        return selected is null || string.IsNullOrWhiteSpace(selected.Key) ? null : selected.Key.Trim();
     }
 
     private void OnReaderLink(int generation, string readerId, bool connected)

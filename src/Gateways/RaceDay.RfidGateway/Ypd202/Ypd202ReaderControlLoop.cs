@@ -12,8 +12,8 @@ public sealed record ReaderControlRunResult(
 /// <summary>
 /// Vòng YPD-202 kéo lệnh, dùng chung cho WinForms và CLI.
 /// Một chu kỳ gồm một lần kéo lệnh RaceDay và nhiều nhất một lệnh inventory, rồi nghỉ đúng một lần.
-/// Lượt gán không gửi timing-reads và không có cửa sổ tổng. Lượt rỗng hoặc nhiều thẻ thì đọc tiếp.
-/// Đúng một EPC trong lượt hoàn chỉnh thì dừng inventory và giữ kết quả theo yêu cầu.
+/// Lượt gán không gửi timing-reads và không có cửa sổ tổng. Lượt rỗng thì đọc tiếp.
+/// EPC hợp lệ đầu tiên của phiên gán được giữ ngay, không chờ frame kết thúc, rồi dừng inventory.
 /// Nhánh timing chỉ chạy khi <c>allowCheckpointTiming</c> cho phép. CLI không truyền cờ thì vẫn quét.
 /// Công suất chỉ chạy trên adapter <see cref="IRfPowerSession"/>, khi bắt đầu quét và khi nối lại.
 /// </summary>
@@ -101,8 +101,23 @@ public static class Ypd202ReaderControlLoop
         static RfidCommandPoll LocalPoll(LocalAssignmentOrder order) =>
             new("assign", order.RequestId, "Reading", null, order.RegistrationId, order.ReaderId, []);
 
+        bool LocalAssignmentStill(Guid request)
+        {
+            var still = localAssignment?.Invoke();
+            return still is not null
+                && still.RequestId == request
+                && string.Equals(still.ReaderId.Trim(), readerId, StringComparison.OrdinalIgnoreCase);
+        }
+
         async Task<TimeSpan> CycleAsync()
         {
+            if (TryLocal(out var drivingOrder) && !(allowCheckpointTiming?.Invoke() ?? false))
+            {
+                previousCommand = "assign";
+                polls++;
+                return await AssignAsync(LocalPoll(drivingOrder), publishObservations: false);
+            }
+
             RfidCommandPoll poll;
             using var pollLimit = pollBudget is TimeSpan budget && budget > TimeSpan.Zero
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
@@ -417,7 +432,7 @@ public static class Ypd202ReaderControlLoop
             Exception? failure = null;
             try
             {
-                result = await session.InventoryOnceAsync(cancellationToken, budget);
+                result = await session.InventoryOnceAsync(cancellationToken, budget, holdFirstValidEpc: true);
                 readerConnected?.Invoke(true);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -445,6 +460,12 @@ public static class Ypd202ReaderControlLoop
                 Write($"[assign] {DescribeLink(failure)} Vẫn đang chờ thẻ. Có thể bấm Hủy.");
                 Report(current);
                 return ReconnectDelay;
+            }
+
+            if (!publishObservations && !LocalAssignmentStill(assignmentId))
+            {
+                Write($"[assign] request={assignmentId} đã kết thúc trước khi giữ. Bỏ EPC, không chuyển sang phiên khác.");
+                return pollInterval;
             }
 
             var unique = Unique(result!);

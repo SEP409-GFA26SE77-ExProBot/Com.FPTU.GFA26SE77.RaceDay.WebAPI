@@ -8,6 +8,16 @@ public interface IYpd202Session : IDisposable
 
     Task<Ypd202InventoryResult> InventoryOnceAsync(CancellationToken cancellationToken, TimeSpan budget)
         => InventoryOnceAsync(cancellationToken);
+
+    /// <summary>
+    /// <paramref name="holdFirstValidEpc"/> chỉ dùng cho phiên gán.
+    /// Checkpoint gọi overload không cờ và vẫn đọc hết lượt.
+    /// </summary>
+    Task<Ypd202InventoryResult> InventoryOnceAsync(
+        CancellationToken cancellationToken,
+        TimeSpan budget,
+        bool holdFirstValidEpc)
+        => InventoryOnceAsync(cancellationToken, budget);
 }
 
 /// <summary>
@@ -68,11 +78,17 @@ public sealed class Ypd202Reader : IYpd202Session
     }
 
     public Task<Ypd202InventoryResult> InventoryOnceAsync(CancellationToken cancellationToken) =>
-        InventoryOnceAsync(cancellationToken, Ypd202InventoryExchange.DefaultBudget);
+        InventoryOnceAsync(cancellationToken, Ypd202InventoryExchange.DefaultBudget, holdFirstValidEpc: false);
+
+    public Task<Ypd202InventoryResult> InventoryOnceAsync(
+        CancellationToken cancellationToken,
+        TimeSpan budget) =>
+        InventoryOnceAsync(cancellationToken, budget, holdFirstValidEpc: false);
 
     public async Task<Ypd202InventoryResult> InventoryOnceAsync(
         CancellationToken cancellationToken,
-        TimeSpan budget)
+        TimeSpan budget,
+        bool holdFirstValidEpc)
     {
         EnsureReady();
         if (Interlocked.CompareExchange(ref _commandPending, 1, 0) != 0)
@@ -88,7 +104,8 @@ public sealed class Ypd202Reader : IYpd202Session
                 _pending,
                 budget,
                 _dataAvailable,
-                cancellationToken);
+                cancellationToken,
+                holdFirstValidEpc);
         }
         catch (OperationCanceledException)
         {
