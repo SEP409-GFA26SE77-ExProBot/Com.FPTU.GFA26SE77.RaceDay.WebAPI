@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Domain.Events;
@@ -40,6 +41,61 @@ public static class TicketPricingValidator
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Xóa dateFrom/dateTo của mọi loại giá vé (giữ key, tên, giá). Dùng khi BTC chọn lại ngày mở đăng ký:
+    /// khoảng ngày cũ không còn khớp lịch mới nên BTC phải nhập lại ở trang Cự ly &amp; giá vé.
+    /// Trả về null khi không có ngày nào để xóa.
+    /// </summary>
+    public static string? ClearPricingDates(string? ticketPricingJson)
+    {
+        if (!HasConfiguredPricingDates(ticketPricingJson))
+            return null;
+
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(ticketPricingJson!);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (root is not JsonObject rootObj)
+            return null;
+
+        var cleared = false;
+
+        void ClearTypes(JsonObject owner)
+        {
+            foreach (var name in new[] { "types", "phases" })
+            {
+                if (owner[name] is not JsonArray arr) continue;
+                foreach (var item in arr)
+                {
+                    if (item is not JsonObject type) continue;
+                    cleared |= type.Remove("dateFrom");
+                    cleared |= type.Remove("dateTo");
+                }
+            }
+        }
+
+        if (rootObj["byDistanceName"] is JsonObject byName)
+        {
+            foreach (var (_, group) in byName)
+            {
+                if (group is JsonObject groupObj)
+                    ClearTypes(groupObj);
+            }
+        }
+        else
+        {
+            ClearTypes(rootObj);
+        }
+
+        return cleared ? rootObj.ToJsonString() : null;
     }
 
     public static void Validate(

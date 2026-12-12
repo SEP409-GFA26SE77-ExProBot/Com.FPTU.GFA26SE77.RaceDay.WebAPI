@@ -517,11 +517,28 @@ public sealed class RaceEvent : AggregateRoot
             }
         }
 
-        TicketPricingValidator.Validate(
-            TicketPricingJson,
-            normOpen,
-            normClose,
-            requireRegistrationWindow: false);
+        // BTC chọn lại ngày mở đăng ký → xóa ngày áp dụng của các loại vé để nhập lại theo lịch mới
+        // (tránh kẹt: ngày vé cũ nằm ngoài lịch mới khiến không lưu được lịch, cũng không chọn được ngày vé).
+        var openDateChanged = RegistrationOpensAtUtc.HasValue
+            && normOpen.HasValue
+            && DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(RegistrationOpensAtUtc.Value))
+               != DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(normOpen.Value));
+        var clearedPricing = openDateChanged
+            ? TicketPricingValidator.ClearPricingDates(TicketPricingJson)
+            : null;
+
+        if (clearedPricing is not null)
+        {
+            TicketPricingJson = clearedPricing;
+        }
+        else
+        {
+            TicketPricingValidator.Validate(
+                TicketPricingJson,
+                normOpen,
+                normClose,
+                requireRegistrationWindow: false);
+        }
 
         RegistrationOpensAtUtc = normOpen;
         RegistrationClosesAtUtc = normClose;
