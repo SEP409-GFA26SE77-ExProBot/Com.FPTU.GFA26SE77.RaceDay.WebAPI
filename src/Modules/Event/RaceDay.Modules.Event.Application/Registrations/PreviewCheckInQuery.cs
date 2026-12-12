@@ -1,0 +1,56 @@
+using MediatR;
+using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Domain.Exceptions;
+
+namespace RaceDay.Modules.Event.Application.Registrations;
+
+public sealed record CheckInPreviewDto(
+    Guid RegistrationId,
+    Guid EventId,
+    string BibNumber,
+    string FullName,
+    string? IdNumber,
+    string Status,
+    bool CheckedIn,
+    DateTime? CheckedInAtUtc,
+    string? DistanceLabel,
+    double? DistanceKm,
+    string? ShirtType,
+    string? ShirtSize,
+    string? ShirtColor);
+
+public sealed record PreviewCheckInQuery(Guid EventId, string? Bib, string? QrPayload, string? IdNumber = null)
+    : IRequest<CheckInPreviewDto>;
+
+public sealed class PreviewCheckInQueryHandler(
+    IRaceEventRepository events,
+    IEventRegistrationRepository registrations,
+    IEventStaffMemberRepository staff,
+    ICurrentUserAccessor currentUser) : IRequestHandler<PreviewCheckInQuery, CheckInPreviewDto>
+{
+    public async Task<CheckInPreviewDto> Handle(PreviewCheckInQuery request, CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        if (request.EventId == Guid.Empty) throw new DomainException("Thiếu eventId.");
+        var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giải.");
+        var allowed = currentUser.IsAdmin || race.OrganizerUserId == userId
+            || await staff.ExistsActiveStaffUserAsync(request.EventId, userId, cancellationToken);
+        if (!allowed) throw new DomainException("Bạn không có quyền check-in giải này.");
+
+        var reg = await CheckInRegistrationCommandHandler.ResolveRegistrationAsync(
+            registrations, request.EventId, request.Bib, request.QrPayload, request.IdNumber, cancellationToken);
+        if (reg.Status != RegistrationStatus.Confirmed)
+            throw new DomainException("Chỉ VĐV đã được duyệt (confirmed) mới check-in được.");
+        if (string.IsNullOrWhiteSpace(reg.BibNumber)) throw new DomainException("Đăng ký chưa có số BIB.");
+
+        var distance = race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId);
+        return new CheckInPreviewDto(
+            reg.Id, reg.EventId, reg.BibNumber, reg.FullName, reg.IdNumber,
+            RegistrationDtoMapper.ToApiStatus(reg.Status), reg.CheckedInAtUtc is not null, reg.CheckedInAtUtc,
+            distance is null ? null : $"{distance.Type} · {distance.Name}", distance?.DistanceKm,
+            reg.ShirtType, reg.ShirtSize, reg.ShirtColor);
+    }
+}

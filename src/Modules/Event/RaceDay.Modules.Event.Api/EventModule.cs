@@ -708,6 +708,15 @@ public static class EventModule
             .WithDescription("opensAtUtc/closesAtUtc là khung hiệu lực: BTC đặt, hoặc mặc định 3 giờ trước giờ xuất phát sớm nhất → giờ xuất phát. "
                 + "isDefault = BTC chưa đặt. Vật phẩm phát cho từng VĐV (BIB, áo) nằm trong kết quả POST /check-in.");
 
+        userApi.MapPost("/check-in/preview", async (CheckInRequestDto body, IMediator mediator, HttpContext context, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await mediator.Send(
+                new PreviewCheckInQuery(body.EventId, body.Bib, body.QrPayload, body.IdNumber), ct));
+        })
+            .WithSummary("Tra cứu BIB, CCCD và thông tin VĐV trước khi staff xác nhận check-in")
+            .Produces<CheckInPreviewDto>();
+
         userApi.MapPost("/check-in", async (CheckInRequestDto body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(
                 new CheckInRegistrationCommand(body.EventId, body.Bib, body.QrPayload, body.IdNumber,
