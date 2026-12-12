@@ -69,7 +69,9 @@ public sealed record RegistrationDto(
     bool ResultsPublished = false,
     IReadOnlyList<RegistrationTimelineItemDto>? Timeline = null,
     /// <summary>Giải thưởng / trạng thái trao thưởng — chỉ có ở API của chính VĐV (registrations/mine, registrations/{id}).</summary>
-    RegistrationPrizeDto? Prize = null);
+    RegistrationPrizeDto? Prize = null,
+    Guid? GroupId = null, // nhóm đăng ký (đăng ký nhiều người); null với đơn lẻ
+    bool IsProxy = false); // đơn đăng ký hộ — VĐV không phải chủ tài khoản
 
 public static class RegistrationDtoMapper
 {
@@ -136,7 +138,9 @@ public static class RegistrationDtoMapper
             r.CanReportKitNotReceived,
             distance?.ResultsPublished ?? false,
             timeline,
-            prize);
+            prize,
+            r.GroupId,
+            r.IsProxy);
     }
 }
 
@@ -241,6 +245,18 @@ public sealed class CreateRegistrationCommandHandler(
             else
             {
                 throw new DomainException("Bạn đã đăng ký cự ly này.");
+            }
+        }
+
+        // 1 người 1 cự ly / giải theo CCCD: chặn khi CCCD đã có đơn (đăng ký hộ trong nhóm hoặc tài khoản khác).
+        var normalizedId = RunnerIdNumber.Normalize(request.IdNumber);
+        if (normalizedId is not null)
+        {
+            var sameId = await registrations.ListActiveByEventAndIdNumbersAsync(
+                request.EventId, [normalizedId], cancellationToken);
+            if (sameId.Any(x => (x.IsProxy || x.UserId != userId) && RunnerSiblings.IsHoldingIdNumber(x, now)))
+            {
+                throw new DomainException("Số CCCD này đã được đăng ký trên giải (có thể do người khác đăng ký hộ).");
             }
         }
 
@@ -743,6 +759,11 @@ public sealed class CancelUnpaidRegistrationCommandHandler(
         if (reg.UserId != userId && !currentUser.IsAdmin)
         {
             throw new DomainException("Không thể hủy đăng ký của người khác.");
+        }
+
+        if (reg.GroupId is not null)
+        {
+            throw new DomainException("Đăng ký này thuộc đơn nhóm. Hãy hủy cả nhóm ở trang thanh toán nhóm.");
         }
 
         var race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken);

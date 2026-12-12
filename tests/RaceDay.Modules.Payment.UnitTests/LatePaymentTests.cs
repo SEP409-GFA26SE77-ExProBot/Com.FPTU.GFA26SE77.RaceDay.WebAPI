@@ -75,6 +75,7 @@ public class LatePaymentTests
         public Task<PaymentOrder?> GetPendingByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.FromResult<PaymentOrder?>(null);
         public Task<PaymentOrder?> GetPendingByReferenceAsync(PaymentPurpose purpose, Guid referenceId, CancellationToken cancellationToken = default) => Task.FromResult<PaymentOrder?>(null);
         public Task<IReadOnlyList<PaymentOrder>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<PaymentOrder>>([]);
+        public Task<IReadOnlyList<PaymentOrder>> ListChildrenAsync(Guid parentPaymentId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<PaymentOrder>>([]);
         public Task AddAsync(PaymentOrder payment, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void AddTransaction(PaymentTransaction transaction) { }
         public void Update(PaymentOrder payment) { }

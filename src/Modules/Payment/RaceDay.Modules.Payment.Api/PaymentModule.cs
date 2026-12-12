@@ -55,6 +55,18 @@ public static class PaymentModule
             + "Webhook/sync PAID vẫn idempotent trên cùng PaymentOrder. "
             + "FE: sau POST /event/{id}/registrations → checkout(registrationId, returnUrl, cancelUrl).");
 
+        api.MapPost("/checkout/group", async (CreateGroupCheckoutRequest body, IMediator mediator, CancellationToken ct) =>
+        {
+            var result = await mediator.Send(new CreateGroupCheckoutCommand(body.GroupId, body.ReturnUrl, body.CancelUrl), ct);
+            return Results.Ok(result);
+        })
+        .RequireAuthorization(AuthPolicies.PublicUser)
+        .WithSummary("Tạo 1 link thanh toán PayOS cho cả nhóm đăng ký")
+        .WithDescription(
+            "Idempotent theo groupId. Tạo đơn cha (purpose registration_group, tổng tiền) + 1 đơn con / VĐV. "
+            + "PAID → mọi đơn con paid → mỗi VĐV được xác nhận + cấp BIB như đơn lẻ. "
+            + "FE: sau POST /event/{id}/registration-groups → checkout/group(groupId, returnUrl, cancelUrl).");
+
         api.MapPost("/checkout/package", async (CreatePackageCheckoutRequest body, IMediator mediator, CancellationToken ct) =>
         {
             var result = await mediator.Send(
@@ -269,5 +281,6 @@ public static class PaymentModule
     }
 
     private sealed record CreateCheckoutRequest(Guid RegistrationId, string ReturnUrl, string CancelUrl);
+    private sealed record CreateGroupCheckoutRequest(Guid GroupId, string ReturnUrl, string CancelUrl);
     private sealed record CreatePackageCheckoutRequest(Guid PackagePurchaseId, string ReturnUrl, string CancelUrl);
 }

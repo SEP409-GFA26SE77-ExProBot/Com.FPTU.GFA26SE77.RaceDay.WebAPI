@@ -292,8 +292,35 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         => await db.Registrations
             .Where(x => x.EventId == eventId
                         && x.UserId == userId
+                        && !x.IsProxy
                         && x.Status != RegistrationStatus.Cancelled
                         && x.Status != RegistrationStatus.Rejected)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndIdNumbersAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> normalizedIdNumbers,
+        CancellationToken cancellationToken = default)
+    {
+        if (normalizedIdNumbers.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = normalizedIdNumbers.Distinct().ToArray();
+        return await db.Registrations
+            .Where(x => x.EventId == eventId
+                        && x.IdNumberNormalized != null
+                        && ids.Contains(x.IdNumberNormalized)
+                        && x.Status != RegistrationStatus.Cancelled
+                        && x.Status != RegistrationStatus.Rejected)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default)
+        => await db.Registrations
+            .Where(x => x.GroupId == groupId)
+            .OrderBy(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
     public async Task<string> NextBibNumberAsync(
@@ -436,6 +463,17 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
             .FirstOrDefaultAsync(cancellationToken);
 
     public void Update(EventRegistration registration) => db.Registrations.Update(registration);
+}
+
+public sealed class RegistrationGroupRepository(EventDbContext db) : IRegistrationGroupRepository
+{
+    public Task<RegistrationGroup?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+        => db.RegistrationGroups.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+
+    public async Task AddAsync(RegistrationGroup group, CancellationToken cancellationToken = default)
+        => await db.RegistrationGroups.AddAsync(group, cancellationToken);
+
+    public void Update(RegistrationGroup group) => db.RegistrationGroups.Update(group);
 }
 
 public sealed class RegistrationCheckpointPassageRepository(EventDbContext db) : IRegistrationCheckpointPassageRepository

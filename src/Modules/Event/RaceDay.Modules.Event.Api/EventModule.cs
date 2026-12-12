@@ -800,6 +800,39 @@ public static class EventModule
             "Giải phải registration-open. Tiếp: POST /api/v1/payment/checkout. "
             + "PayOS PAID → auto confirmed+BIB nếu không bệnh lý đặc biệt; có bệnh lý → pending_approval chờ BTC duyệt.");
 
+        // ── Đăng ký nhóm (đăng ký hộ nhiều người, 1 lần thanh toán) ──
+        userApi.MapPost("/{eventId:guid}/registration-groups/check-member", async (
+            Guid eventId, CheckGroupMemberRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new CheckGroupMemberQuery(eventId, body.IdNumber, body.IsSelf), ct)))
+            .WithSummary("Kiểm tra CCCD của 1 người trong nhóm trước khi sang người tiếp theo")
+            .WithDescription("Body { idNumber, isSelf }. Trả { ok, message }. Không trả thông tin đơn của người khác.")
+            .Produces<GroupMemberCheckDto>();
+
+        userApi.MapPost("/{eventId:guid}/registration-groups", async (
+            Guid eventId, CreateRegistrationGroupRequest body, IMediator mediator, CancellationToken ct) =>
+        {
+            var result = await mediator.Send(
+                new CreateRegistrationGroupCommand(eventId, body.Members ?? [], body.LiabilityAccepted), ct);
+            return Results.Created($"/api/v1/event/registration-groups/{result.Id}", result);
+        })
+        .WithSummary("Đăng ký nhóm → N đơn pending_payment, giữ chỗ cả nhóm")
+        .WithDescription(
+            "Body { members: [{ distanceId, isSelf, fullName, email, phone, dateOfBirth, gender, idNumber, heightCm, weightKg, "
+            + "bloodType, emergencyName, emergencyPhone, shirtType, shirtSize, shirtColor, medicalCodes, healthCertFileName, healthCertUrl }], "
+            + "liabilityAccepted }. 2–10 người; người được đăng ký hộ không cần tài khoản, bắt buộc CCCD; mỗi CCCD 1 cự ly / giải. "
+            + "Thiếu chỗ ở 1 cự ly → không tạo đơn nào. Tiếp: POST /api/v1/payments/checkout/group.")
+        .Produces<RegistrationGroupDto>(StatusCodes.Status201Created);
+
+        userApi.MapGet("/registration-groups/{groupId:guid}", async (Guid groupId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetRegistrationGroupQuery(groupId), ct)))
+            .WithSummary("Chi tiết nhóm đăng ký (chủ nhóm) — danh sách vé, BIB, QR từng người")
+            .Produces<RegistrationGroupDto>();
+
+        userApi.MapPost("/registration-groups/{groupId:guid}/cancel", async (Guid groupId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new CancelRegistrationGroupCommand(groupId), ct)))
+            .WithSummary("Chủ nhóm hủy nhóm chưa thanh toán (nhả chỗ cả nhóm)")
+            .Produces<RegistrationGroupDto>();
+
         // ── Endpoint Khiếu Nại cho VĐV ──
         userApi.MapPost("/complaints", async (
             CreateComplaintRequest body,
@@ -1189,6 +1222,12 @@ public static class EventModule
             HeightCm, WeightKg, BloodType, EmergencyName, EmergencyPhone,
             ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted);
     }
+
+    private sealed record CheckGroupMemberRequest(string? IdNumber, bool IsSelf);
+
+    private sealed record CreateRegistrationGroupRequest(
+        IReadOnlyList<GroupMemberInput>? Members,
+        bool LiabilityAccepted);
 
     private sealed record ResubmitRegistrationRequest(
         string FullName,

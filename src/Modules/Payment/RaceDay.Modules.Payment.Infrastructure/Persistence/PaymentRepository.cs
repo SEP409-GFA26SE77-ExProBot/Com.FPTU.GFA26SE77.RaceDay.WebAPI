@@ -33,7 +33,7 @@ public sealed class PaymentRepository(PaymentDbContext db) : IPaymentRepository
     public Task<PaymentOrder?> GetPendingByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default)
         => db.PaymentOrders
             .Include(x => x.Transactions)
-            .Where(x => x.RegistrationId == registrationId && x.Status == PaymentStatus.Pending)
+            .Where(x => x.RegistrationId == registrationId && x.ParentPaymentId == null && x.Status == PaymentStatus.Pending)
             .OrderByDescending(x => x.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -47,8 +47,15 @@ public sealed class PaymentRepository(PaymentDbContext db) : IPaymentRepository
     public async Task<IReadOnlyList<PaymentOrder>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default)
         => await db.PaymentOrders
             .Include(x => x.Transactions)
-            .Where(x => x.UserId == userId)
+            .Where(x => x.UserId == userId && x.ParentPaymentId == null)
             .OrderByDescending(x => x.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<PaymentOrder>> ListChildrenAsync(Guid parentPaymentId, CancellationToken cancellationToken = default)
+        => await db.PaymentOrders
+            .Include(x => x.Transactions)
+            .Where(x => x.ParentPaymentId == parentPaymentId)
+            .OrderBy(x => x.OrderCode)
             .ToListAsync(cancellationToken);
 
     public async Task AddAsync(PaymentOrder payment, CancellationToken cancellationToken = default)

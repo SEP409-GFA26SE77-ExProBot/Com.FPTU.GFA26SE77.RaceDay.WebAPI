@@ -61,7 +61,12 @@ public sealed class PaymentTransaction : Entity
 public enum PaymentPurpose
 {
     Registration = 0,
-    EventPackage = 1
+    EventPackage = 1,
+    /// <summary>
+    /// Đơn cha của đăng ký nhóm: 1 link PayOS cho cả nhóm (ReferenceId = GroupId). Không tính doanh thu —
+    /// mỗi VĐV có 1 đơn con Purpose Registration (ParentPaymentId trỏ về đây) để hoàn tiền / đối soát theo từng người.
+    /// </summary>
+    RegistrationGroup = 2
 }
 
 public sealed class PaymentOrder : AggregateRoot
@@ -71,6 +76,8 @@ public sealed class PaymentOrder : AggregateRoot
     public PaymentPurpose Purpose { get; private set; } = PaymentPurpose.Registration;
     public Guid? RegistrationId { get; private set; }
     public Guid? ReferenceId { get; private set; }
+    /// <summary>Đơn con của thanh toán nhóm: id đơn cha (Purpose RegistrationGroup). Null với đơn thường.</summary>
+    public Guid? ParentPaymentId { get; private set; }
     public Guid UserId { get; private set; }
     public decimal Amount { get; private set; }
     public decimal? ListAmount { get; private set; }
@@ -130,6 +137,62 @@ public sealed class PaymentOrder : AggregateRoot
         };
     }
 
+    /// <summary>Đơn cha thanh toán nhóm — dùng để tạo link PayOS cho tổng tiền cả nhóm.</summary>
+    public static PaymentOrder CreateForGroup(
+        Guid groupId,
+        Guid userId,
+        decimal amount,
+        string currency,
+        long orderCode)
+    {
+        if (groupId == Guid.Empty || userId == Guid.Empty)
+        {
+            throw new DomainException("Tham chiếu thanh toán không hợp lệ.");
+        }
+
+        if (amount <= 0)
+        {
+            throw new DomainException("Số tiền phải > 0.");
+        }
+
+        var now = DateTime.UtcNow;
+        return new PaymentOrder
+        {
+            Purpose = PaymentPurpose.RegistrationGroup,
+            ReferenceId = groupId,
+            RegistrationId = null,
+            UserId = userId,
+            Amount = amount,
+            ListAmount = amount,
+            DiscountAmount = 0,
+            Currency = string.IsNullOrWhiteSpace(currency) ? "VND" : currency.Trim().ToUpperInvariant(),
+            PaymentMethod = "PayOS",
+            PaymentGateway = "PayOS",
+            Status = PaymentStatus.Pending,
+            OrderCode = orderCode,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+    }
+
+    /// <summary>Đơn con của thanh toán nhóm: phần tiền của 1 VĐV, paid cùng lúc với đơn cha.</summary>
+    public static PaymentOrder CreateGroupItem(
+        PaymentOrder parent,
+        Guid registrationId,
+        decimal amount,
+        long orderCode)
+    {
+        if (parent.Purpose != PaymentPurpose.RegistrationGroup)
+        {
+            throw new DomainException("Đơn cha không phải thanh toán nhóm.");
+        }
+
+        var item = Create(registrationId, parent.UserId, amount, parent.Currency, orderCode);
+        item.ParentPaymentId = parent.Id;
+        item.ReferenceId = parent.ReferenceId;
+        return item;
+    }
+
     public static PaymentOrder CreateForPackage(
         Guid referenceId,
         Guid userId,
@@ -186,6 +249,17 @@ public sealed class PaymentOrder : AggregateRoot
     public void AddTransaction(PaymentTransaction tx)
     {
         _transactions.Add(tx);
+        Touch();
+    }
+
+    public void MarkExpiredOrCancelledWithParent(PaymentStatus parentStatus)
+    {
+        if (Status != PaymentStatus.Pending)
+        {
+            return;
+        }
+
+        Status = parentStatus is PaymentStatus.Cancelled ? PaymentStatus.Cancelled : PaymentStatus.Expired;
         Touch();
     }
 

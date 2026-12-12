@@ -17,6 +17,15 @@ public sealed class EventRegistration : AggregateRoot
     public DateOnly? DateOfBirth { get; private set; }
     public string? Gender { get; private set; }
     public string? IdNumber { get; private set; }
+    /// <summary>CCCD/giấy tờ đã chuẩn hoá (<see cref="RunnerIdNumber.Normalize"/>) — khoá «1 người 1 cự ly / giải».</summary>
+    public string? IdNumberNormalized { get; private set; }
+    /// <summary>Nhóm đăng ký (đăng ký nhiều người 1 lần); null với đơn lẻ.</summary>
+    public Guid? GroupId { get; private set; }
+    /// <summary>
+    /// Đăng ký hộ: VĐV không phải chủ tài khoản <see cref="UserId"/> (người được đăng ký hộ không cần tài khoản,
+    /// định danh bằng CCCD). UserId vẫn là tài khoản chủ nhóm — người quản lý vé.
+    /// </summary>
+    public bool IsProxy { get; private set; }
     public int? HeightCm { get; private set; }
     public int? WeightKg { get; private set; }
     public string? BloodType { get; private set; }
@@ -100,7 +109,9 @@ public sealed class EventRegistration : AggregateRoot
         string medicalCodesJson,
         string? healthCertFileName,
         string? healthCertUrl,
-        bool liabilityAccepted)
+        bool liabilityAccepted,
+        Guid? groupId = null,
+        bool isProxy = false)
     {
         if (eventId == Guid.Empty || distanceId == Guid.Empty || userId == Guid.Empty)
         {
@@ -130,6 +141,9 @@ public sealed class EventRegistration : AggregateRoot
             DateOfBirth = dateOfBirth,
             Gender = gender?.Trim(),
             IdNumber = idNumber?.Trim(),
+            IdNumberNormalized = RunnerIdNumber.Normalize(idNumber),
+            GroupId = groupId == Guid.Empty ? null : groupId,
+            IsProxy = isProxy,
             HeightCm = heightCm,
             WeightKg = weightKg,
             BloodType = bloodType?.Trim(),
@@ -362,6 +376,7 @@ public sealed class EventRegistration : AggregateRoot
         DateOfBirth = dateOfBirth;
         Gender = gender?.Trim();
         IdNumber = idNumber?.Trim();
+        IdNumberNormalized = RunnerIdNumber.Normalize(idNumber);
         HeightCm = heightCm;
         WeightKg = weightKg;
         BloodType = bloodType?.Trim();

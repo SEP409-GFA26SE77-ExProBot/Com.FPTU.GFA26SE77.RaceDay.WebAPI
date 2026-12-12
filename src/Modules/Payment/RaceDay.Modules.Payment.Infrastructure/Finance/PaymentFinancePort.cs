@@ -109,6 +109,7 @@ public sealed class PaymentFinancePort(
         var query = db.PaymentOrders
             .Where(x => x.Purpose == PaymentPurpose.Registration
                         && x.RegistrationId.HasValue
+                        && x.ParentPaymentId == null // đơn con nhóm không có link PayOS riêng — theo đơn cha
                         && x.CreatedAtUtc >= lookbackFromUtc
                         && (x.Status == PaymentStatus.Pending || x.Status == PaymentStatus.Expired));
 

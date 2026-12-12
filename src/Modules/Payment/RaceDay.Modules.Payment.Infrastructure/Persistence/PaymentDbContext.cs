@@ -21,6 +21,8 @@ public sealed class PaymentDbContext(DbContextOptions<PaymentDbContext> options)
             entity.Property(x => x.Purpose).HasConversion<string>().HasMaxLength(40).HasDefaultValue(PaymentPurpose.Registration);
             entity.Property(x => x.RegistrationId);
             entity.Property(x => x.ReferenceId);
+            entity.Property(x => x.ParentPaymentId);
+            entity.HasIndex(x => x.ParentPaymentId);
             entity.Property(x => x.Amount).HasPrecision(15, 2);
             entity.Property(x => x.ListAmount).HasPrecision(15, 2);
             entity.Property(x => x.DiscountAmount).HasPrecision(15, 2);
