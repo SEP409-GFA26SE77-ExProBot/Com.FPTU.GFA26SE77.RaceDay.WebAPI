@@ -21,7 +21,8 @@ public sealed class PaymentCompletedEventHandler(
     IEmailSender emailSender,
     ILogger<PaymentCompletedEventHandler> logger,
     IUserPushNotifier? pushNotifier = null,
-    IUserNotificationRepository? inbox = null) : INotificationHandler<IntegrationEventOccurred>
+    IUserNotificationRepository? inbox = null,
+    IRegistrationGroupRepository? groups = null) : INotificationHandler<IntegrationEventOccurred>
 {
     public async Task Handle(IntegrationEventOccurred notification, CancellationToken cancellationToken)
     {
@@ -70,6 +71,25 @@ public sealed class PaymentCompletedEventHandler(
 
         reg.MarkPaidPendingApproval();
         await FinalizePaidRegistrationAsync(reg, race, distance, paid, cancellationToken);
+        await MarkGroupPaidAsync(reg, cancellationToken);
+    }
+
+    private async Task MarkGroupPaidAsync(EventRegistration reg, CancellationToken cancellationToken)
+    {
+        if (groups is null || reg.GroupId is not Guid groupId)
+        {
+            return;
+        }
+
+        var group = await groups.GetByIdAsync(groupId, cancellationToken);
+        if (group is null || group.Status == RegistrationGroupStatus.Paid)
+        {
+            return;
+        }
+
+        group.MarkPaid();
+        groups.Update(group);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     private async Task HandleLatePaymentAsync(
@@ -88,7 +108,7 @@ public sealed class PaymentCompletedEventHandler(
             return;
         }
 
-        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
         if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
         {
             await TriggerLatePaymentRefundAsync(
@@ -120,6 +140,7 @@ public sealed class PaymentCompletedEventHandler(
             reg, race, distance, paid.Amount, paid.Currency,
             events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
 
+        await MarkGroupPaidAsync(reg, cancellationToken);
         await eventBus.PublishAsync(
             new LatePaymentRestoredIntegrationEvent(paid.PaymentId, reg.Id, reg.EventId, reg.UserId),
             cancellationToken);
@@ -195,7 +216,7 @@ public sealed class RestoreLateRegistrationCommandHandler(
             return false;
         }
 
-        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
         if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
         {
             return false;
@@ -266,7 +287,8 @@ internal static class LatePaymentSupport
     {
         registrations.Update(reg);
 
-        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        // Chỉ hủy đơn chờ TT khác của CÙNG VĐV (cùng chủ TK tự đăng ký hoặc cùng CCCD) — không đụng đơn của người khác trong nhóm.
+        var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
         foreach (var unpaid in siblings.Where(x =>
                      x.Id != reg.Id && x.Status == RegistrationStatus.PendingPayment))
         {

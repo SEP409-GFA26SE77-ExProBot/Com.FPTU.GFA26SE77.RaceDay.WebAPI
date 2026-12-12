@@ -21,6 +21,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventCheckpoint> Checkpoints => Set<EventCheckpoint>();
     public DbSet<EventDocument> Documents => Set<EventDocument>();
     public DbSet<EventRegistration> Registrations => Set<EventRegistration>();
+    public DbSet<RegistrationGroup> RegistrationGroups => Set<RegistrationGroup>();
     public DbSet<RegistrationCheckpointPassage> RegistrationCheckpointPassages
         => Set<RegistrationCheckpointPassage>();
     public DbSet<EventPackagePurchase> PackagePurchases => Set<EventPackagePurchase>();
@@ -340,6 +341,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.Phone).HasMaxLength(20).IsRequired();
             entity.Property(x => x.Gender).HasMaxLength(20);
             entity.Property(x => x.IdNumber).HasMaxLength(30);
+            entity.Property(x => x.IdNumberNormalized).HasMaxLength(30);
+            entity.Property(x => x.IsProxy).HasDefaultValue(false);
             entity.Property(x => x.BloodType).HasMaxLength(10);
             entity.Property(x => x.EmergencyName).HasMaxLength(100);
             entity.Property(x => x.EmergencyPhone).HasMaxLength(20);
@@ -378,12 +381,30 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.HasIndex(x => new { x.Status, x.SlotHeldUntilUtc });
 
+            // Chủ tài khoản tự đăng ký: 1 đơn hiệu lực / cự ly. Đơn đăng ký hộ (nhóm) không tính vào ràng buộc này —
+            // trùng người được chặn theo CCCD ở tầng ứng dụng (index thường bên dưới).
             entity.HasIndex(x => new { x.EventId, x.DistanceId, x.UserId })
                 .IsUnique()
-                .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled')");
+                .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled') AND \"IsProxy\" = false");
+
+            entity.HasIndex(x => new { x.EventId, x.IdNumberNormalized });
+            entity.HasIndex(x => x.GroupId);
+            entity.HasOne<RegistrationGroup>().WithMany().HasForeignKey(x => x.GroupId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasIndex(x => x.EventId);
 
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<RegistrationGroup>(entity =>
+        {
+            entity.ToTable("registration_groups");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.TotalAmount).HasPrecision(18, 2);
+            entity.Property(x => x.Currency).HasMaxLength(10);
+            entity.HasIndex(x => new { x.OwnerUserId, x.EventId });
             entity.Ignore(x => x.DomainEvents);
         });
 

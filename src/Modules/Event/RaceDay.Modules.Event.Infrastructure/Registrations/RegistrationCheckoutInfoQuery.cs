@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Contracts.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Infrastructure.Persistence;
 
 namespace RaceDay.Modules.Event.Infrastructure.Registrations;
@@ -67,6 +68,52 @@ public sealed class RegistrationCheckoutInfoQuery(EventDbContext db) : IRegistra
             distance.DistanceKm,
             amount,
             string.IsNullOrWhiteSpace(distance.Currency) ? "VND" : distance.Currency,
-            status);
+            status,
+            reg.GroupId);
+    }
+}
+
+public sealed class RegistrationGroupCheckoutInfoQuery(EventDbContext db, IRegistrationCheckoutInfoQuery single)
+    : IRegistrationGroupCheckoutInfoQuery
+{
+    public async Task<RegistrationGroupCheckoutInfo?> GetAsync(Guid groupId, CancellationToken cancellationToken = default)
+    {
+        var group = await db.RegistrationGroups.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == groupId, cancellationToken);
+        if (group is null)
+        {
+            return null;
+        }
+
+        var regIds = await db.Registrations.AsNoTracking()
+            .Where(x => x.GroupId == groupId)
+            .OrderBy(x => x.CreatedAtUtc)
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
+
+        var items = new List<RegistrationCheckoutInfo>();
+        foreach (var id in regIds)
+        {
+            var info = await single.GetAsync(id, cancellationToken);
+            if (info is not null)
+            {
+                items.Add(info);
+            }
+        }
+
+        var eventName = items.FirstOrDefault()?.EventName
+            ?? await db.RaceEvents.AsNoTracking().Where(x => x.Id == group.EventId).Select(x => x.Name)
+                .FirstOrDefaultAsync(cancellationToken)
+            ?? string.Empty;
+
+        var status = group.Status switch
+        {
+            RegistrationGroupStatus.Paid => "paid",
+            RegistrationGroupStatus.Cancelled => "cancelled",
+            _ => items.Count > 0 && items.All(i => i.RegistrationStatus == "cancelled") ? "cancelled" : "pending_payment"
+        };
+
+        return new RegistrationGroupCheckoutInfo(
+            group.Id, group.OwnerUserId, group.EventId, eventName, status, group.Currency, items);
     }
 }

@@ -59,6 +59,9 @@ namespace RaceDay.Modules.Payment.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("PaidAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ParentPaymentId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PaymentGateway")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -103,6 +106,8 @@ namespace RaceDay.Modules.Payment.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("OrderCode")
                         .IsUnique();
+
+                    b.HasIndex("ParentPaymentId");
 
                     b.HasIndex("ReferenceId");
 

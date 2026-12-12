@@ -36,6 +36,7 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Finance.OrganizerRegistrationScopeQuery>();
         services.AddScoped<IRaceEventRepository, RaceEventRepository>();
         services.AddScoped<IEventRegistrationRepository, EventRegistrationRepository>();
+        services.AddScoped<IRegistrationGroupRepository, RegistrationGroupRepository>();
         services.AddScoped<IRaceStatusChangeRepository, RaceStatusChangeRepository>();
         services.AddScoped<IRegistrationCheckpointPassageRepository, RegistrationCheckpointPassageRepository>();
         services.AddScoped<IEventPackagePurchaseRepository, EventPackagePurchaseRepository>();
@@ -65,6 +66,8 @@ public static class DependencyInjection
         services.AddScoped<IEventComplaintRepository, EventComplaintRepository>();
         services.AddScoped<ICertificatePdfService, QuestPdfCertificateQuery>();
         services.AddScoped<ILeaderboardPdfService, QuestPdfLeaderboardService>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Registrations.IRegistrationGroupCheckoutInfoQuery,
+            RaceDay.Modules.Event.Infrastructure.Registrations.RegistrationGroupCheckoutInfoQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Registrations.IRegistrationCheckoutInfoQuery,
             RaceDay.Modules.Event.Infrastructure.Registrations.RegistrationCheckoutInfoQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Packages.IPackageCheckoutInfoQuery,
