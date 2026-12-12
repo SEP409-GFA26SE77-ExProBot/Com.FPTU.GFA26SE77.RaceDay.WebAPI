@@ -16,6 +16,7 @@ using RaceDay.Modules.Event.Application.Events.Update;
 using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Application.KitPickup;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Application.Reports;
@@ -767,6 +768,26 @@ public static class EventModule
             Results.Ok(await mediator.Send(new ListEventCheckInsQuery(eventId), ct)))
             .WithSummary("Danh sách VĐV confirmed + trạng thái / thời điểm check-in")
             .WithDescription("Query: eventId. Quyền giống POST /check-in.");
+
+        userApi.MapGet("/notifications/me", async (
+            int? page,
+            int? pageSize,
+            int? limit,
+            bool? onlyUnread,
+            IMediator mediator,
+            CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new GetMyNotificationsQuery(page ?? 1, pageSize ?? limit ?? 20, onlyUnread ?? false), ct)))
+            .WithSummary("Hộp thư thông báo cá nhân (phân trang + lọc chưa đọc + tổng số chưa đọc)");
+
+        userApi.MapPost("/notifications/{notificationId:guid}/read", async (
+            Guid notificationId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(new { marked = await mediator.Send(new MarkNotificationReadCommand(notificationId), ct) }))
+            .WithSummary("Đánh dấu 1 thông báo đã đọc");
+
+        userApi.MapPost("/notifications/read-all", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(new { markedCount = await mediator.Send(new MarkAllNotificationsReadCommand(), ct) }))
+            .WithSummary("Đánh dấu tất cả thông báo đã đọc");
 
         userApi.MapPost("/{eventId:guid}/registrations", async (
             Guid eventId, CreateRegistrationRequest body, IMediator mediator, CancellationToken ct) =>

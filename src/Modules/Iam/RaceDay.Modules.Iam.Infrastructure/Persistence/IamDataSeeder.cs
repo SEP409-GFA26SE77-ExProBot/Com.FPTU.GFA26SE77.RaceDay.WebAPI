@@ -39,6 +39,7 @@ public sealed class IamDataSeeder(
             await db.Database.MigrateAsync(cancellationToken);
             await EnsureOutboxTableAsync(db, cancellationToken);
             await EnsureEmailOtpsTableAsync(db, cancellationToken);
+            await EnsureUserDeviceTokensTableAsync(db, cancellationToken);
             await EnsureUsernameColumnAsync(db, cancellationToken);
             await BackfillMissingUsernamesFromFullNameAsync(db, cancellationToken);
         }
@@ -113,6 +114,35 @@ public sealed class IamDataSeeder(
             """
             CREATE INDEX IF NOT EXISTS ix_email_otps_email_purpose_created
                 ON iam.email_otps (email, purpose, created_on_utc);
+            """,
+            ct);
+    }
+
+    private static async Task EnsureUserDeviceTokensTableAsync(IamDbContext db, CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS iam.user_device_tokens (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES iam.users(user_id) ON DELETE CASCADE,
+                token varchar(512) NOT NULL,
+                platform varchar(20) NOT NULL,
+                device_label varchar(120) NULL,
+                created_at_utc timestamptz NOT NULL,
+                last_seen_at_utc timestamptz NOT NULL
+            );
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_user_device_tokens_token
+                ON iam.user_device_tokens (token);
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE INDEX IF NOT EXISTS ix_user_device_tokens_user_id
+                ON iam.user_device_tokens (user_id);
             """,
             ct);
     }

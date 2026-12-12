@@ -6,7 +6,9 @@ using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.Prizes;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Contracts.Events;
+using RaceDay.Modules.Iam.Contracts.Notifications;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -437,7 +439,9 @@ public sealed class ApproveRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<ApproveRegistrationCommandHandler> logger) : IRequestHandler<ApproveRegistrationCommand, RegistrationDto>
+    ILogger<ApproveRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null) : IRequestHandler<ApproveRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(ApproveRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -511,6 +515,24 @@ public sealed class ApproveRegistrationCommandHandler(
             logger.LogError(ex, "Failed to send ticket email for registration {RegistrationId}", reg.Id);
         }
 
+        var ticketPush = EventNotificationTemplates.TicketConfirmedPush(reg, race, distance);
+        await RaceNotificationService.SaveInboxFromPushAsync(inbox, reg.UserId, race.Id, ticketPush, logger, cancellationToken);
+
+        if (pushNotifier is not null)
+        {
+            try
+            {
+                await pushNotifier.SendToUserAsync(
+                    reg.UserId,
+                    ticketPush,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to send ticket push for registration {RegistrationId}", reg.Id);
+            }
+        }
+
         return RegistrationDtoMapper.ToDto(reg, race, distance);
     }
 }
@@ -530,7 +552,9 @@ public sealed class RejectRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<RejectRegistrationCommandHandler> logger) : IRequestHandler<RejectRegistrationCommand, RegistrationDto>
+    ILogger<RejectRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null) : IRequestHandler<RejectRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(RejectRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -561,6 +585,24 @@ public sealed class RejectRegistrationCommandHandler(
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to send rejection email for registration {RegistrationId}", reg.Id);
+        }
+
+        var rejectPush = EventNotificationTemplates.RegistrationRejectedPush(race, request.Reason);
+        await RaceNotificationService.SaveInboxFromPushAsync(inbox, reg.UserId, race.Id, rejectPush, logger, cancellationToken);
+
+        if (pushNotifier is not null)
+        {
+            try
+            {
+                await pushNotifier.SendToUserAsync(
+                    reg.UserId,
+                    rejectPush,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to send rejection push for registration {RegistrationId}", reg.Id);
+            }
         }
 
         EventDistance? distance = null;
@@ -624,7 +666,9 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<ResubmitRejectedRegistrationCommandHandler> logger)
+    ILogger<ResubmitRejectedRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null)
     : IRequestHandler<ResubmitRejectedRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(
@@ -674,7 +718,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
         if (distance is not null)
         {
             await RegistrationAutoApproval.TryConfirmAsync(
-                reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken);
+                reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);

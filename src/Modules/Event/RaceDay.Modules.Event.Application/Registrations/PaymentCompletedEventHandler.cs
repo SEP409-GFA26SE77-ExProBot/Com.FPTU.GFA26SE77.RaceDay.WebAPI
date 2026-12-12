@@ -1,9 +1,11 @@
 using MediatR;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Iam.Contracts.Notifications;
 using RaceDay.Modules.Payment.Contracts.Events;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Messaging;
@@ -17,7 +19,9 @@ public sealed class PaymentCompletedEventHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<PaymentCompletedEventHandler> logger) : INotificationHandler<IntegrationEventOccurred>
+    ILogger<PaymentCompletedEventHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null) : INotificationHandler<IntegrationEventOccurred>
 {
     public async Task Handle(IntegrationEventOccurred notification, CancellationToken cancellationToken)
     {
@@ -114,7 +118,7 @@ public sealed class PaymentCompletedEventHandler(
         reg.RestoreFromLatePayment();
         await LatePaymentSupport.FinalizePaidRegistrationAsync(
             reg, race, distance, paid.Amount, paid.Currency,
-            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken);
+            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
 
         await eventBus.PublishAsync(
             new LatePaymentRestoredIntegrationEvent(paid.PaymentId, reg.Id, reg.EventId, reg.UserId),
@@ -132,7 +136,7 @@ public sealed class PaymentCompletedEventHandler(
         CancellationToken cancellationToken)
         => LatePaymentSupport.FinalizePaidRegistrationAsync(
             reg, race, distance, paid.Amount, paid.Currency,
-            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken);
+            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
 
     private async Task TriggerLatePaymentRefundAsync(
         EventRegistration reg,
@@ -173,7 +177,9 @@ public sealed class RestoreLateRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<RestoreLateRegistrationCommandHandler> logger) : IRequestHandler<RestoreLateRegistrationCommand, bool>
+    ILogger<RestoreLateRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null) : IRequestHandler<RestoreLateRegistrationCommand, bool>
 {
     public async Task<bool> Handle(RestoreLateRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -218,7 +224,9 @@ public sealed class RestoreLateRegistrationCommandHandler(
             eventBus,
             emailSender,
             logger,
-            cancellationToken);
+            cancellationToken,
+            pushNotifier,
+            inbox);
 
         await eventBus.PublishAsync(
             new LatePaymentRestoredIntegrationEvent(Guid.Empty, reg.Id, reg.EventId, reg.UserId),
@@ -252,7 +260,9 @@ internal static class LatePaymentSupport
         IEventBus eventBus,
         IEmailSender emailSender,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IUserPushNotifier? pushNotifier = null,
+        IUserNotificationRepository? inbox = null)
     {
         registrations.Update(reg);
 
@@ -279,7 +289,7 @@ internal static class LatePaymentSupport
         }
 
         var autoApproved = await RegistrationAutoApproval.TryConfirmAsync(
-            reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken);
+            reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
 
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -298,6 +308,24 @@ internal static class LatePaymentSupport
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to send payment-received email for registration {RegistrationId}", reg.Id);
+        }
+
+        var payPush = EventNotificationTemplates.PaymentReceivedPush(race, distance);
+        await RaceNotificationService.SaveInboxFromPushAsync(inbox, reg.UserId, race.Id, payPush, logger, cancellationToken);
+
+        if (pushNotifier is not null)
+        {
+            try
+            {
+                await pushNotifier.SendToUserAsync(
+                    reg.UserId,
+                    payPush,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to send payment-received push for registration {RegistrationId}", reg.Id);
+            }
         }
     }
 }

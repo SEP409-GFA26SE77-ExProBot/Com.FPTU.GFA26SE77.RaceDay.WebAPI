@@ -1,6 +1,7 @@
 using FluentValidation;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Validation;
@@ -66,7 +67,8 @@ public sealed record ApproveRaceEventCommand(Guid EventId, bool OpenRegistration
 public sealed class ApproveRaceEventCommandHandler(
     IRaceEventRepository events,
     IEventUnitOfWork unitOfWork,
-    IEventBus eventBus) : IRequestHandler<ApproveRaceEventCommand, RaceEventDto>
+    IEventBus eventBus,
+    RaceNotificationService? notificationService = null) : IRequestHandler<ApproveRaceEventCommand, RaceEventDto>
 {
     public async Task<RaceEventDto> Handle(ApproveRaceEventCommand request, CancellationToken cancellationToken)
     {
@@ -84,6 +86,10 @@ public sealed class ApproveRaceEventCommandHandler(
             new RaceEventApprovedIntegrationEvent(race.Id, race.Name, race.OrganizerUserId),
             cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        if (notificationService is not null)
+        {
+            await notificationService.NotifyEventApprovedAsync(race, request.OpenRegistration, cancellationToken);
+        }
         return RaceEventDtoMapper.ToDetail(race);
     }
 }
@@ -99,7 +105,8 @@ public sealed class RejectRaceEventCommandValidator : AbstractValidator<RejectRa
 public sealed class RejectRaceEventCommandHandler(
     IRaceEventRepository events,
     IEventUnitOfWork unitOfWork,
-    IEventBus eventBus) : IRequestHandler<RejectRaceEventCommand, RaceEventDto>
+    IEventBus eventBus,
+    RaceNotificationService? notificationService = null) : IRequestHandler<RejectRaceEventCommand, RaceEventDto>
 {
     public async Task<RaceEventDto> Handle(RejectRaceEventCommand request, CancellationToken cancellationToken)
     {
@@ -112,6 +119,10 @@ public sealed class RejectRaceEventCommandHandler(
             new RaceEventRejectedIntegrationEvent(race.Id, race.Name, race.OrganizerUserId, request.Reason),
             cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        if (notificationService is not null)
+        {
+            await notificationService.NotifyEventRejectedAsync(race, request.Reason, cancellationToken);
+        }
         return RaceEventDtoMapper.ToDetail(race);
     }
 }
