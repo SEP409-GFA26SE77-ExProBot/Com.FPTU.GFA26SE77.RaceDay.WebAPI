@@ -99,10 +99,27 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
         // Clear tracker — tránh concurrency owned Start/Finish từ Include trước đó.
         db.ChangeTracker.Clear();
 
+        var ownsTransaction = db.Database.CurrentTransaction is null;
+        await using var transaction = ownsTransaction
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var currentEvent = await db.RaceEvents
+            .AsNoTracking()
+            .Where(e => e.Id == eventId)
+            .Select(e => new { e.StartTime })
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giải.");
+
         var existing = await db.Distances
             .Where(d => d.EventId == eventId)
             .ToListAsync(cancellationToken);
         var existingById = existing.ToDictionary(d => d.Id);
+        var existingStarts = existing
+            .Where(d => d.StartAt.HasValue)
+            .Select(d => d.StartAt!.Value)
+            .ToList();
+        TimeOnly? previousEarliestDistanceStart = existingStarts.Count > 0 ? existingStarts.Min() : null;
         var incomingIds = distances.Select(d => d.Id).ToHashSet();
 
         var removeIds = existing
@@ -139,23 +156,20 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
                     cancellationToken);
             }
 
-            if (removeIds.Count > 0)
+            var staffRows = await db.StaffMembers
+                .Where(x => x.EventId == eventId)
+                .ToListAsync(cancellationToken);
+            foreach (var member in staffRows)
             {
-                var staffRows = await db.StaffMembers
-                    .Where(x => x.EventId == eventId)
-                    .ToListAsync(cancellationToken);
-                foreach (var member in staffRows)
+                var changed = false;
+                foreach (var distId in removeIds)
                 {
-                    var changed = false;
-                    foreach (var distId in removeIds)
-                    {
-                        changed |= member.RemoveStationsForDistance(distId);
-                    }
+                    changed |= member.RemoveStationsForDistance(distId);
+                }
 
-                    if (changed)
-                    {
-                        db.StaffMembers.Update(member);
-                    }
+                if (changed)
+                {
+                    db.StaffMembers.Update(member);
                 }
             }
         }
@@ -180,31 +194,40 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
             }
         }
 
-        if (ticketPricingJson is not null)
-        {
-            var updated = await db.RaceEvents
-                .Where(e => e.Id == eventId)
-                .ExecuteUpdateAsync(
-                    s => s
-                        .SetProperty(e => e.TicketPricingJson, ticketPricingJson)
-                        .SetProperty(e => e.UpdatedAtUtc, DateTime.UtcNow),
-                    cancellationToken);
+        var distanceStarts = distances
+            .Where(d => d.StartAt.HasValue)
+            .Select(d => d.StartAt!.Value)
+            .ToList();
+        TimeOnly? earliestDistanceStart = distanceStarts.Count > 0 ? distanceStarts.Min() : null;
+        TimeOnly? nextEventStart = earliestDistanceStart
+            ?? (previousEarliestDistanceStart.HasValue && currentEvent.StartTime == previousEarliestDistanceStart
+                ? null
+                : currentEvent.StartTime);
 
-            if (updated == 0)
-            {
-                throw new DomainException("Không tìm thấy giải khi cập nhật giá vé.");
-            }
-        }
-        else
+        var updated = await db.RaceEvents
+            .Where(e => e.Id == eventId)
+            .ExecuteUpdateAsync(
+                s =>
+                {
+                    s.SetProperty(e => e.UpdatedAtUtc, DateTime.UtcNow);
+                    s.SetProperty(e => e.StartTime, nextEventStart);
+                    if (ticketPricingJson is not null)
+                    {
+                        s.SetProperty(e => e.TicketPricingJson, ticketPricingJson);
+                    }
+                },
+                cancellationToken);
+
+        if (updated == 0)
         {
-            await db.RaceEvents
-                .Where(e => e.Id == eventId)
-                .ExecuteUpdateAsync(
-                    s => s.SetProperty(e => e.UpdatedAtUtc, DateTime.UtcNow),
-                    cancellationToken);
+            throw new DomainException("Không tìm thấy giải.");
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
     }
 
     public async Task PersistDocumentsReplaceAsync(
