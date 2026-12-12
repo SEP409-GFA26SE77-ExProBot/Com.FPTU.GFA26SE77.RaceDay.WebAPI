@@ -13,6 +13,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using RaceDay.Modules.Event.Api;
+using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Infrastructure.Events;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Web;
@@ -23,23 +25,46 @@ namespace RaceDay.Modules.Event.IntegrationTests;
 
 public class RaceStatusEndpointTests
 {
-    [Fact]
-    public async Task Patch_BindsRouteAndBody_AndRequiresHumanAuthentication()
+    private static WebApplication BuildApp(IMediator mediator)
     {
-        var mediator = Substitute.For<IMediator>();
         var builder = WebApplication.CreateBuilder();
         builder.Configuration["Jwt:SigningKey"] = "race-status-test-only-signing-key-1234567890";
         builder.Services.AddSharedWeb(builder.Configuration);
         builder.Services.AddSingleton(mediator);
         builder.Services.AddSingleton(Substitute.For<IFileStorage>());
-        await using var app = builder.Build();
+        // Other event endpoints take these as services; without them minimal APIs infer a body and refuse to build.
+        builder.Services.AddSingleton(Substitute.For<IRaceEventRepository>());
+        builder.Services.AddSingleton(Substitute.For<ILeaderboardPdfService>());
+        var app = builder.Build();
         app.MapEventEndpoints();
-        var endpoint = ((IEndpointRouteBuilder)app).DataSources.SelectMany(x => x.Endpoints)
-            .OfType<RouteEndpoint>().Single(x => x.RoutePattern.RawText == "/api/v1/event/{eventId:guid}/registrations/{registrationId:guid}/race-status");
-        Assert.Contains("PATCH", endpoint.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
+        return app;
+    }
+
+    private static RouteEndpoint Endpoint(WebApplication app, string method, string route) =>
+        ((IEndpointRouteBuilder)app).DataSources.SelectMany(x => x.Endpoints).OfType<RouteEndpoint>()
+            .Single(x => x.RoutePattern.RawText == route
+                && x.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods.Contains(method));
+
+    [Fact]
+    public async Task OldRegistrationIdRoute_IsGone()
+    {
+        await using var app = BuildApp(Substitute.For<IMediator>());
+        Assert.DoesNotContain(((IEndpointRouteBuilder)app).DataSources.SelectMany(x => x.Endpoints).OfType<RouteEndpoint>(),
+            x => x.RoutePattern.RawText!.Contains("registrations/{registrationId:guid}/race-status"));
+    }
+
+    [Fact]
+    public async Task Post_BindsBibBody_AndRequiresHumanAuthentication()
+    {
+        var mediator = Substitute.For<IMediator>();
+        await using var app = BuildApp(mediator);
+        var endpoint = Endpoint(app, "POST", "/api/v1/event/race-status");
         var policies = endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>();
         Assert.Contains(policies, x => x.Policy == AuthPolicies.HumanUser);
         Assert.Contains(policies, x => x.Policy == AuthPolicies.PublicUser);
+        foreach (var (method, route) in new[] { ("GET", "/api/v1/event/race-status"), ("GET", "/api/v1/event/race-status/lookup") })
+            Assert.Contains(Endpoint(app, method, route).Metadata.GetOrderedMetadata<IAuthorizeData>(),
+                x => x.Policy == AuthPolicies.HumanUser);
 
         var auth = app.Services.GetRequiredService<IAuthorizationService>();
         var human = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"));
@@ -49,15 +74,12 @@ public class RaceStatusEndpointTests
         Assert.False((await auth.AuthorizeAsync(new ClaimsPrincipal(), null, AuthPolicies.HumanUser)).Succeeded);
 
         var eventId = Guid.NewGuid();
-        var registrationId = Guid.NewGuid();
-        var result = new RaceStatusChangeDto(registrationId, eventId, "1001", "running", "dnf",
-            "Stopped at CP2", DateTime.UtcNow, Guid.NewGuid());
-        mediator.Send(Arg.Any<ChangeRaceStatusCommand>(), Arg.Any<CancellationToken>()).Returns(result);
+        var result = new RaceStatusEntryDto("1001", "Nguyen Van A", "1001-Nguyen Van A", "running", "dnf",
+            "Stopped at CP2", DateTime.UtcNow, "manual", null, true);
+        mediator.Send(Arg.Any<RecordRaceStatusByBibCommand>(), Arg.Any<CancellationToken>()).Returns(result);
         var context = new DefaultHttpContext { RequestServices = app.Services, User = human };
-        context.Request.Method = "PATCH";
-        context.Request.RouteValues["eventId"] = eventId.ToString();
-        context.Request.RouteValues["registrationId"] = registrationId.ToString();
-        var body = Encoding.UTF8.GetBytes("""{"status":"dnf","reason":"Stopped at CP2"}""");
+        context.Request.Method = "POST";
+        var body = Encoding.UTF8.GetBytes($$"""{"eventId":"{{eventId}}","bib":"1001","status":"dnf","reason":"Stopped at CP2"}""");
         context.Request.ContentType = "application/json";
         context.Request.ContentLength = body.Length;
         context.Request.Body = new MemoryStream(body);
@@ -66,12 +88,12 @@ public class RaceStatusEndpointTests
 
         await endpoint.RequestDelegate!(context);
         Assert.Equal(200, context.Response.StatusCode);
-        await mediator.Received(1).Send(Arg.Is<ChangeRaceStatusCommand>(x => x.EventId == eventId
-            && x.RegistrationId == registrationId && x.Status == "dnf" && x.Reason == "Stopped at CP2"), Arg.Any<CancellationToken>());
+        await mediator.Received(1).Send(Arg.Is<RecordRaceStatusByBibCommand>(x => x.EventId == eventId
+            && x.Bib == "1001" && x.Status == "dnf" && x.Reason == "Stopped at CP2"), Arg.Any<CancellationToken>());
         context.Response.Body.Position = 0;
         using var json = await JsonDocument.ParseAsync(context.Response.Body);
         Assert.Equal("dnf", json.RootElement.GetProperty("raceStatus").GetString());
-        Assert.Equal(registrationId, json.RootElement.GetProperty("registrationId").GetGuid());
+        Assert.Equal("1001-Nguyen Van A", json.RootElement.GetProperty("label").GetString());
     }
 
     [Fact]

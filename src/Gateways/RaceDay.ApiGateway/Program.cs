@@ -27,11 +27,12 @@ builder.Services.AddRateLimiter(options =>
         var ip = forwarded?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault()
             ?? httpContext.Connection.RemoteIpAddress?.ToString()
             ?? "anonymous";
+        var gatewayPermitPerMinute = Math.Max(1, builder.Configuration.GetValue("RateLimiting:GatewayPermitPerMinute", 6000));
         return RateLimitPartition.GetFixedWindowLimiter(
             $"ip:{ip}",
             _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 2000,
+                PermitLimit = gatewayPermitPerMinute,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 100,
                 AutoReplenishment = true

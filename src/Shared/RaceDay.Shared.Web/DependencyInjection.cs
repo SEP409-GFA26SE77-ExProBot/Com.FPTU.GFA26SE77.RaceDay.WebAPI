@@ -67,12 +67,12 @@ public static class DependencyInjection
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
-            AddPartitionedWindowPolicy(options, "public", configuration.GetValue("RateLimiting:PublicPermitPerMinute", 2000), queueLimit: 100);
-            AddPartitionedWindowPolicy(options, "admin", configuration.GetValue("RateLimiting:AdminPermitPerMinute", 3000), queueLimit: 100);
+            AddPartitionedWindowPolicy(options, "public", configuration.GetValue("RateLimiting:PublicPermitPerMinute", 6000), queueLimit: 100);
+            AddPartitionedWindowPolicy(options, "admin", configuration.GetValue("RateLimiting:AdminPermitPerMinute", 10000), queueLimit: 100);
             // Organizer workspace (shell + page) gọi nhiều GET /event/{id}
-            AddPartitionedWindowPolicy(options, "authenticated", configuration.GetValue("RateLimiting:AuthenticatedPermitPerMinute", 3000), queueLimit: 100);
-            AddPartitionedWindowPolicy(options, "device-code", configuration.GetValue("RateLimiting:DeviceCodePermitPerMinute", 60), queueLimit: 0);
-            AddPartitionedWindowPolicy(options, "device-token", configuration.GetValue("RateLimiting:DeviceTokenPermitPerMinute", 120), queueLimit: 0);
+            AddPartitionedWindowPolicy(options, "authenticated", configuration.GetValue("RateLimiting:AuthenticatedPermitPerMinute", 10000), queueLimit: 100);
+            AddPartitionedWindowPolicy(options, "device-code", configuration.GetValue("RateLimiting:DeviceCodePermitPerMinute", 120), queueLimit: 0);
+            AddPartitionedWindowPolicy(options, "device-token", configuration.GetValue("RateLimiting:DeviceTokenPermitPerMinute", 300), queueLimit: 0);
         });
 
         return services;
