@@ -6,6 +6,7 @@ using RaceDay.Shared.Infrastructure.Email;
 using RaceDay.Shared.Infrastructure.Messaging;
 using RaceDay.Shared.Infrastructure.Messaging.Outbox;
 using RaceDay.Shared.Infrastructure.Messaging.RabbitMq;
+using RaceDay.Shared.Infrastructure.Notifications;
 using RaceDay.Shared.Infrastructure.Storage;
 
 namespace RaceDay.Shared.Infrastructure;
@@ -44,6 +45,16 @@ public static class DependencyInjection
         else
         {
             services.AddSingleton<IEmailSender, LoggingEmailSender>();
+        }
+
+        if (!string.IsNullOrWhiteSpace(configuration["Fcm:ServiceAccountJson"])
+            || !string.IsNullOrWhiteSpace(configuration["Fcm:CredentialsPath"]))
+        {
+            services.AddSingleton<IPushNotificationSender, FcmPushNotificationSender>();
+        }
+        else
+        {
+            services.AddSingleton<IPushNotificationSender, LoggingPushNotificationSender>();
         }
 
         var rabbitConnection = configuration.GetConnectionString("RabbitMq");

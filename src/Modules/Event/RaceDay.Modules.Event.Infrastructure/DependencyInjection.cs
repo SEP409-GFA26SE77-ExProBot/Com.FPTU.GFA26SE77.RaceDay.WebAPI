@@ -6,11 +6,13 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Events;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Packages;
 using RaceDay.Modules.Event.Domain.Supplies;
 using RaceDay.Modules.Event.Infrastructure.Events;
+using RaceDay.Modules.Event.Infrastructure.Notifications;
 using RaceDay.Modules.Event.Infrastructure.Packages;
 using RaceDay.Modules.Event.Infrastructure.Persistence;
 using RaceDay.Modules.Event.Infrastructure.Persistence.Repositories;
@@ -50,9 +52,13 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<PackagePricingService>();
         services.AddScoped<IEventUnitOfWork, EventUnitOfWork>();
+        services.AddScoped<INotificationDispatchStore, EfNotificationDispatchStore>();
+        services.AddScoped<IUserNotificationRepository, EfUserNotificationRepository>();
+        services.AddScoped<RaceNotificationService>();
         services.AddHostedService<PackageExpiryLockHostedService>();
         services.AddHostedService<RegistrationWindowHostedService>();
         services.AddHostedService<RegistrationSlotHoldExpiryHostedService>();
+        services.AddHostedService<RaceNotificationHostedService>();
         services.AddScoped<RaceDay.Modules.Event.Application.Registrations.IRegistrationTimelineQuery, RaceDay.Modules.Event.Infrastructure.Registrations.RegistrationTimelineQuery>();
         services.AddSingleton<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>());
@@ -148,6 +154,7 @@ public sealed class EventDataSeeder(
         try
         {
             await db.Database.MigrateAsync(cancellationToken);
+            await EnsureNotificationDispatchesTableAsync(db, cancellationToken);
             try
             {
                 await SeedPromoCodesAsync(db, cancellationToken);
@@ -566,6 +573,70 @@ public sealed class EventDataSeeder(
         var prop = entity.GetType().GetProperty("Id")
                    ?? throw new InvalidOperationException("Entity missing Id");
         prop.SetValue(entity, id);
+    }
+
+    private static async Task EnsureNotificationDispatchesTableAsync(EventDbContext db, CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS event.notification_dispatches (
+                id uuid PRIMARY KEY,
+                dispatch_key varchar(240) NOT NULL,
+                event_id uuid NULL,
+                user_id uuid NOT NULL,
+                notification_type varchar(60) NOT NULL,
+                channel varchar(30) NOT NULL,
+                sent_at_utc timestamptz NOT NULL
+            );
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_notification_dispatches_dispatch_key"
+                ON event.notification_dispatches (dispatch_key);
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE INDEX IF NOT EXISTS "IX_notification_dispatches_event_id"
+                ON event.notification_dispatches (event_id);
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE INDEX IF NOT EXISTS "IX_notification_dispatches_user_id"
+                ON event.notification_dispatches (user_id);
+            """,
+            ct);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS event.user_notifications (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL,
+                event_id uuid NULL,
+                category varchar(60) NOT NULL,
+                title varchar(200) NOT NULL,
+                body varchar(500) NOT NULL,
+                click_url varchar(300) NULL,
+                is_read boolean NOT NULL DEFAULT false,
+                read_at_utc timestamptz NULL,
+                created_at_utc timestamptz NOT NULL
+            );
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE INDEX IF NOT EXISTS "IX_user_notifications_user_created"
+                ON event.user_notifications (user_id, created_at_utc DESC);
+            """,
+            ct);
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE INDEX IF NOT EXISTS "IX_user_notifications_user_unread"
+                ON event.user_notifications (user_id, is_read);
+            """,
+            ct);
     }
     private static async Task SeedLeaderboardDataAsync(EventDbContext db, CancellationToken ct)
     {
