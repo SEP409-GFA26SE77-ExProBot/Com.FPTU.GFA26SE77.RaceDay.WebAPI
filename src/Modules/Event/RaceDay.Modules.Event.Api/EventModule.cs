@@ -455,9 +455,13 @@ public static class EventModule
             Results.Ok(await mediator.Send(new CloseRegistrationCommand(eventId), ct)))
             .WithSummary("Đóng đăng ký VĐV (registration-open → closed)");
 
-        organizerApi.MapGet("/{eventId:guid}/registrations", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListEventRegistrationsQuery(eventId), ct)))
-            .WithSummary("Danh sách đăng ký của giải");
+        organizerApi.MapGet("/{eventId:guid}/registrations", async (Guid eventId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            return Results.Ok(await mediator.Send(new ListEventRegistrationsQuery(eventId), ct));
+        })
+            .WithSummary("Danh sách đăng ký của giải")
+            .WithDescription("Race-staff đang được phân công chỉ nhận các trường hồ sơ phục vụ ngày đua.");
 
         organizerApi.MapPost("/registrations/{registrationId:guid}/approve", async (
             Guid registrationId, ApproveRegistrationRequest? body, IMediator mediator, CancellationToken ct) =>
@@ -654,8 +658,9 @@ public static class EventModule
                 _ => Results.Forbid()
             };
         })
-            .WithSummary("Tra cứu liên hệ khẩn cấp của VĐV theo BIB")
-            .WithDescription("Chỉ Race-staff Active của giải. Nếu BIB trùng giữa các cự ly, truyền thêm distanceId.")
+            .WithSummary("Tra cứu hồ sơ, bệnh lý và liên hệ khẩn cấp của VĐV theo BIB")
+            .WithDescription("Chỉ Race-staff Active của giải. Nếu BIB trùng giữa các cự ly, truyền thêm distanceId. "
+                + "medicalCodes là danh sách mã bệnh lý đã khai báo. Giá trị null nghĩa là không đọc được dữ liệu.")
             .Produces<RunnerEmergencyContactDto>()
             .Produces(400).Produces(401).Produces(403).Produces(404).Produces(409);
 

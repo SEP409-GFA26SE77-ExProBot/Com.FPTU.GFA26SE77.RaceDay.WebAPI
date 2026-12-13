@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Domain.Staff;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -15,6 +16,44 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 [Trait("Workflow", "WF-02")]
 public class CheckInWorkflowTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Staff_roster_limits_fields_and_includes_both_check_in_states(bool checkedIn)
+    {
+        var h = new Harness();
+        var id = Guid.NewGuid();
+        h.Current.UserId.Returns(id);
+        var member = EventStaffMember.AddDirect(h.Race.Id, EventStaffRole.RaceStaff, "Staff", "staff@test.vn", null, null, null);
+        member.LinkUser(id);
+        h.Staff.ListActiveByUserIdAsync(id, default).Returns(new[] { member });
+        if (checkedIn) h.Registration.CheckIn(id);
+        h.Registrations.ListByEventAsync(h.Race.Id, default).Returns(new[] { h.Registration });
+        var handler = new ListEventRegistrationsQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);
+        var row = JsonSerializer.SerializeToElement(Assert.Single(await handler.Handle(new(h.Race.Id), default)));
+        Assert.Equal(checkedIn, row.GetProperty("CheckedInAtUtc").ValueKind != JsonValueKind.Null);
+        Assert.True(row.TryGetProperty("MedicalCodes", out _));
+        Assert.True(row.TryGetProperty("ShirtSize", out _));
+        foreach (var key in new[] { "QrPayload", "IdNumber", "HealthCertUrl", "TicketCode", "EmergencyPhone" })
+            Assert.False(row.TryGetProperty(key, out _));
+    }
+
+    [Theory]
+    [InlineData(EventStaffRole.Photographer, true)]
+    [InlineData(EventStaffRole.RaceStaff, false)]
+    public async Task Roster_denies_other_roles_and_events(EventStaffRole role, bool sameEvent)
+    {
+        var h = new Harness();
+        var id = Guid.NewGuid();
+        h.Current.UserId.Returns(id);
+        var member = EventStaffMember.AddDirect(sameEvent ? h.Race.Id : Guid.NewGuid(), role, "Staff", "staff@test.vn", null, null, null);
+        member.LinkUser(id);
+        h.Staff.ListActiveByUserIdAsync(id, default).Returns(new[] { member });
+        var handler = new ListEventRegistrationsQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(h.Race.Id), default));
+        await h.Registrations.DidNotReceive().ListByEventAsync(h.Race.Id, default);
+    }
+
     [Fact]
     public async Task Preview_signed_qr_returns_identity_without_recording_check_in()
     {
