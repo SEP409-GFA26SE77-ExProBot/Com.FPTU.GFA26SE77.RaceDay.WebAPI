@@ -680,6 +680,11 @@ ON CONFLICT ("Id") DO NOTHING;
 
 COMMIT;
 
+-- CCCD chuẩn hoá (mỗi CCCD chỉ 1 cự ly / giải dựa vào cột này)
+UPDATE event.event_registrations
+SET "IdNumberNormalized" = NULLIF(UPPER(REGEXP_REPLACE("IdNumber", '[[:space:].-]', '', 'g')), '')
+WHERE "IdNumberNormalized" IS NULL AND "IdNumber" IS NOT NULL;
+
 -- Verify
 SELECT 'users' AS k, COUNT(*)::text AS v FROM iam.users
 UNION ALL SELECT 'events', COUNT(*)::text FROM event.race_events

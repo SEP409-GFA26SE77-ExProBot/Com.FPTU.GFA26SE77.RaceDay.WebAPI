@@ -21,6 +21,8 @@ public sealed class PaymentDbContext(DbContextOptions<PaymentDbContext> options)
             entity.Property(x => x.Purpose).HasConversion<string>().HasMaxLength(40).HasDefaultValue(PaymentPurpose.Registration);
             entity.Property(x => x.RegistrationId);
             entity.Property(x => x.ReferenceId);
+            entity.Property(x => x.ParentPaymentId);
+            entity.HasIndex(x => x.ParentPaymentId);
             entity.Property(x => x.Amount).HasPrecision(15, 2);
             entity.Property(x => x.ListAmount).HasPrecision(15, 2);
             entity.Property(x => x.DiscountAmount).HasPrecision(15, 2);
@@ -33,6 +35,10 @@ public sealed class PaymentDbContext(DbContextOptions<PaymentDbContext> options)
             entity.Property(x => x.CheckoutUrl).HasMaxLength(1000);
             entity.HasIndex(x => x.RegistrationId);
             entity.HasIndex(x => x.ReferenceId);
+            // Mỗi nhóm đăng ký chỉ có tối đa 1 đơn cha đang chờ thanh toán (chặn link PayOS thứ hai).
+            entity.HasIndex(x => x.ReferenceId, "UX_payments_group_pending_reference")
+                .IsUnique()
+                .HasFilter("\"Purpose\" = 'RegistrationGroup' AND \"Status\" = 'Pending' AND \"ParentPaymentId\" IS NULL");
             entity.HasIndex(x => x.OrderCode).IsUnique();
             entity.HasIndex(x => x.UserId);
             entity.HasMany(x => x.Transactions)

@@ -21,7 +21,8 @@ public sealed class PaymentCompletedEventHandler(
     IEmailSender emailSender,
     ILogger<PaymentCompletedEventHandler> logger,
     IUserPushNotifier? pushNotifier = null,
-    IUserNotificationRepository? inbox = null) : INotificationHandler<IntegrationEventOccurred>
+    IUserNotificationRepository? inbox = null,
+    IRegistrationGroupRepository? groups = null) : INotificationHandler<IntegrationEventOccurred>
 {
     public async Task Handle(IntegrationEventOccurred notification, CancellationToken cancellationToken)
     {
@@ -69,7 +70,37 @@ public sealed class PaymentCompletedEventHandler(
         }
 
         reg.MarkPaidPendingApproval();
+        await TrackGroupAsync(reg, memberRestored: true, cancellationToken);
         await FinalizePaidRegistrationAsync(reg, race, distance, paid, cancellationToken);
+    }
+
+    /// <summary>
+    /// Cập nhật trạng thái nhóm theo từng người (chỉ sửa entity, lưu chung với SaveChanges của người đó):
+    /// có người phải hoàn tiền → PartiallyRefunded (không bị «Paid» của người khác ghi đè); còn lại → Paid.
+    /// </summary>
+    private async Task TrackGroupAsync(EventRegistration reg, bool memberRestored, CancellationToken cancellationToken)
+    {
+        if (groups is null || reg.GroupId is not Guid groupId)
+        {
+            return;
+        }
+
+        var group = await groups.GetByIdAsync(groupId, cancellationToken);
+        if (group is null)
+        {
+            return;
+        }
+
+        if (memberRestored)
+        {
+            group.MarkPaid();
+        }
+        else
+        {
+            group.MarkPartiallyRefunded();
+        }
+
+        groups.Update(group);
     }
 
     private async Task HandleLatePaymentAsync(
@@ -88,7 +119,7 @@ public sealed class PaymentCompletedEventHandler(
             return;
         }
 
-        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
         if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
         {
             await TriggerLatePaymentRefundAsync(
@@ -116,6 +147,7 @@ public sealed class PaymentCompletedEventHandler(
         var distance = race.GetDistance(reg.DistanceId);
 
         reg.RestoreFromLatePayment();
+        await TrackGroupAsync(reg, memberRestored: true, cancellationToken);
         await LatePaymentSupport.FinalizePaidRegistrationAsync(
             reg, race, distance, paid.Amount, paid.Currency,
             events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
@@ -146,6 +178,7 @@ public sealed class PaymentCompletedEventHandler(
     {
         reg.RecordLatePaymentRefundPending(reason);
         registrations.Update(reg);
+        await TrackGroupAsync(reg, memberRestored: false, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         await eventBus.PublishAsync(
@@ -195,7 +228,7 @@ public sealed class RestoreLateRegistrationCommandHandler(
             return false;
         }
 
-        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
         if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
         {
             return false;
@@ -266,7 +299,8 @@ internal static class LatePaymentSupport
     {
         registrations.Update(reg);
 
-        var siblings = await registrations.ListActiveByUserEventAsync(reg.EventId, reg.UserId, cancellationToken);
+        // Chỉ hủy đơn chờ TT khác của CÙNG VĐV (cùng chủ TK tự đăng ký hoặc cùng CCCD) — không đụng đơn của người khác trong nhóm.
+        var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
         foreach (var unpaid in siblings.Where(x =>
                      x.Id != reg.Id && x.Status == RegistrationStatus.PendingPayment))
         {

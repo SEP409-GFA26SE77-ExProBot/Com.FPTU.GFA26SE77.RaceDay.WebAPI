@@ -126,7 +126,8 @@ public sealed class RaceNotificationService(
 
         var stamp = gunUtc.ToString("yyyyMMddHHmm");
         var candidateKeys = startedRunners
-            .Select(r => (Reg: r, Key: $"race-started:{distance.Id}:{stamp}:{r.UserId}"))
+            .Where(r => !r.IsProxy) // chỉ push → người đăng ký hộ không có thiết bị nhận
+            .Select(r => (Reg: r, Key: $"race-started:{distance.Id}:{stamp}:{Recipient(r)}"))
             .ToList();
 
         var alreadySent = await dispatchStore.ListSentKeysAsync(
@@ -134,7 +135,7 @@ public sealed class RaceNotificationService(
 
         foreach (var (reg, key) in candidateKeys)
         {
-            if (alreadySent.Contains(key))
+            if (!alreadySent.Add(key))
             {
                 continue;
             }
@@ -166,7 +167,7 @@ public sealed class RaceNotificationService(
 
         var stamp = (distance.ResultsPublishedAtUtc ?? utcNow).ToString("yyyyMMddHHmm");
         var candidateKeys = targets
-            .Select(r => (Reg: r, Key: $"results-pub:{distance.Id}:{stamp}:{r.UserId}"))
+            .Select(r => (Reg: r, Key: $"results-pub:{distance.Id}:{stamp}:{Recipient(r)}"))
             .ToList();
 
         var alreadySent = await dispatchStore.ListSentKeysAsync(
@@ -174,7 +175,7 @@ public sealed class RaceNotificationService(
 
         foreach (var (reg, key) in candidateKeys)
         {
-            if (alreadySent.Contains(key))
+            if (!alreadySent.Add(key))
             {
                 continue;
             }
@@ -188,10 +189,13 @@ public sealed class RaceNotificationService(
                     ct);
             }
 
-            await TrySendPushAsync(
-                reg.UserId,
-                EventNotificationTemplates.ResultsPublishedPush(race, reg, distance),
-                ct);
+            if (!reg.IsProxy)
+            {
+                await TrySendPushAsync(
+                    reg.UserId,
+                    EventNotificationTemplates.ResultsPublishedPush(race, reg, distance),
+                    ct);
+            }
 
             await dispatchStore.RecordSentAsync(
                 key, race.Id, reg.UserId, "results_published", "email+fcm", utcNow, ct);
@@ -284,7 +288,7 @@ public sealed class RaceNotificationService(
         var distanceMap = race.Distances.ToDictionary(d => d.Id);
         var items = confirmed
             .Where(r => distanceMap.ContainsKey(r.DistanceId))
-            .Select(r => (Reg: r, Dist: distanceMap[r.DistanceId], Key: $"kit-pickup:{race.Id}:{stamp}:{r.UserId}"))
+            .Select(r => (Reg: r, Dist: distanceMap[r.DistanceId], Key: $"kit-pickup:{race.Id}:{stamp}:{Recipient(r)}"))
             .ToList();
 
         var sentKeys = await dispatchStore.ListSentKeysAsync(items.Select(x => x.Key).ToList(), ct);
@@ -292,7 +296,7 @@ public sealed class RaceNotificationService(
 
         foreach (var (reg, distance, key) in items)
         {
-            if (sentKeys.Contains(key))
+            if (!sentKeys.Add(key))
             {
                 continue;
             }
@@ -306,10 +310,13 @@ public sealed class RaceNotificationService(
                     ct);
             }
 
-            await TrySendPushAsync(
-                reg.UserId,
-                EventNotificationTemplates.KitPickupReminderPush(race, reg, kit),
-                ct);
+            if (!reg.IsProxy)
+            {
+                await TrySendPushAsync(
+                    reg.UserId,
+                    EventNotificationTemplates.KitPickupReminderPush(race, reg, kit),
+                    ct);
+            }
 
             await dispatchStore.RecordSentAsync(
                 key, race.Id, reg.UserId, "kit_pickup", "email+fcm", utcNow, ct);
@@ -331,7 +338,7 @@ public sealed class RaceNotificationService(
 
         var runnerItems = confirmed
             .Where(r => distanceMap.ContainsKey(r.DistanceId))
-            .Select(r => (Reg: r, Dist: distanceMap[r.DistanceId], Key: $"remind-t1:{race.Id}:{dateStamp}:{r.UserId}"))
+            .Select(r => (Reg: r, Dist: distanceMap[r.DistanceId], Key: $"remind-t1:{race.Id}:{dateStamp}:{Recipient(r)}"))
             .ToList();
 
         var allKeys = runnerItems.Select(x => x.Key).Append(orgKey).ToList();
@@ -362,7 +369,7 @@ public sealed class RaceNotificationService(
 
         foreach (var (reg, distance, key) in runnerItems)
         {
-            if (sentKeys.Contains(key))
+            if (!sentKeys.Add(key))
             {
                 continue;
             }
@@ -377,10 +384,13 @@ public sealed class RaceNotificationService(
                     ct);
             }
 
-            await TrySendPushAsync(
-                reg.UserId,
-                EventNotificationTemplates.DayBeforeRunnerPush(race, reg, startTime),
-                ct);
+            if (!reg.IsProxy)
+            {
+                await TrySendPushAsync(
+                    reg.UserId,
+                    EventNotificationTemplates.DayBeforeRunnerPush(race, reg, startTime),
+                    ct);
+            }
 
             await dispatchStore.RecordSentAsync(
                 key, race.Id, reg.UserId, "race_day_minus_1", "email+fcm", utcNow, ct);
@@ -401,7 +411,8 @@ public sealed class RaceNotificationService(
     {
         var stamp = gunUtc.ToString("yyyyMMddHHmm");
         var items = runners
-            .Select(r => (Reg: r, Key: $"remind-t60m:{distance.Id}:{stamp}:{r.UserId}"))
+            .Where(r => !r.IsProxy) // chỉ push → người đăng ký hộ không có thiết bị nhận
+            .Select(r => (Reg: r, Key: $"remind-t60m:{distance.Id}:{stamp}:{Recipient(r)}"))
             .ToList();
 
         var sentKeys = await dispatchStore.ListSentKeysAsync(items.Select(x => x.Key).ToList(), ct);
@@ -409,7 +420,7 @@ public sealed class RaceNotificationService(
 
         foreach (var (reg, key) in items)
         {
-            if (sentKeys.Contains(key))
+            if (!sentKeys.Add(key))
             {
                 continue;
             }
@@ -426,6 +437,12 @@ public sealed class RaceNotificationService(
 
         return count;
     }
+
+    /// <summary>
+    /// Người nhận trong khóa chống gửi trùng: đơn chính chủ giữ khóa theo UserId (như cũ);
+    /// đơn đăng ký hộ dùng chung UserId của chủ nhóm nên phải khóa theo từng đơn.
+    /// </summary>
+    public static string Recipient(EventRegistration r) => r.IsProxy ? $"reg-{r.Id:N}" : r.UserId.ToString();
 
     private async Task<string?> ResolveOrganizerEmailAsync(RaceEvent race, CancellationToken ct)
     {

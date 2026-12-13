@@ -168,7 +168,7 @@ public sealed class CheckInRegistrationCommandHandler(
             reg.KitCollectedAtUtc);
     }
 
-    private static async Task<EventRegistration> ResolveRegistrationAsync(
+    internal static async Task<EventRegistration> ResolveRegistrationAsync(
         IEventRegistrationRepository registrations,
         Guid eventId,
         string? bib,

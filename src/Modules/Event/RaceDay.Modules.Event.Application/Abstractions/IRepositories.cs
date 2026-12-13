@@ -64,7 +64,14 @@ public interface IEventRegistrationRepository
     Task<IReadOnlyList<EventRegistration>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventRegistration>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<bool> ExistsForUserDistanceAsync(Guid eventId, Guid distanceId, Guid userId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn còn hiệu lực (không Rejected/Cancelled) của CHÍNH chủ tài khoản trên giải — bỏ qua đơn đăng ký hộ.</summary>
     Task<IReadOnlyList<EventRegistration>> ListActiveByUserEventAsync(Guid eventId, Guid userId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn còn hiệu lực trên giải có CCCD (đã chuẩn hoá) thuộc danh sách — gồm cả đơn đăng ký hộ.</summary>
+    Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndIdNumbersAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> normalizedIdNumbers,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default);
     /// <summary>Cấp BIB tiếp theo theo dải của cự ly đăng ký (số 4 chữ số).</summary>
     Task<string> NextBibNumberAsync(
         Guid eventId,
@@ -94,6 +101,21 @@ public interface IEventRegistrationRepository
         CancellationToken cancellationToken = default);
     Task AddAsync(EventRegistration registration, CancellationToken cancellationToken = default);
     void Update(EventRegistration registration);
+
+    /// <summary>
+    /// Giành quyền nhả chỗ đang giữ của đơn chờ TT (UPDATE có điều kiện, nguyên tử).
+    /// true = lần gọi này là lần duy nhất được nhả slot → caller gọi <c>ReleaseDistanceSlotAsync</c>.
+    /// Hai luồng hủy cùng lúc (hủy nhóm + job hết hạn) không trừ RegisteredCount hai lần.
+    /// </summary>
+    Task<bool> TryClaimSlotHoldAsync(Guid registrationId, CancellationToken cancellationToken = default)
+        => Task.FromResult(true);
+}
+
+public interface IRegistrationGroupRepository
+{
+    Task<RegistrationGroup?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task AddAsync(RegistrationGroup group, CancellationToken cancellationToken = default);
+    void Update(RegistrationGroup group);
 }
 
 public interface IRegistrationCheckpointPassageRepository

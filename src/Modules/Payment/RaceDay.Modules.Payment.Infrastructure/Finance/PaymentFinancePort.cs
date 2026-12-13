@@ -106,9 +106,12 @@ public sealed class PaymentFinancePort(
         var ttl = CheckoutPendingGuard.ResolveTtlMinutes(configuration);
         var limit = Math.Clamp(maxOrdersToCheck, 1, 200);
 
+        // Đơn lẻ (Registration) + đơn cha nhóm (RegistrationGroup, giữ link PayOS chung).
+        // Đơn con nhóm không có link PayOS riêng → đi theo đơn cha.
         var query = db.PaymentOrders
-            .Where(x => x.Purpose == PaymentPurpose.Registration
-                        && x.RegistrationId.HasValue
+            .Where(x => ((x.Purpose == PaymentPurpose.Registration && x.RegistrationId.HasValue)
+                         || x.Purpose == PaymentPurpose.RegistrationGroup)
+                        && x.ParentPaymentId == null
                         && x.CreatedAtUtc >= lookbackFromUtc
                         && (x.Status == PaymentStatus.Pending || x.Status == PaymentStatus.Expired));
 
@@ -120,7 +123,12 @@ public sealed class PaymentFinancePort(
             }
 
             var ids = registrationIds.Distinct().ToArray();
-            query = query.Where(x => ids.Contains(x.RegistrationId!.Value));
+            query = query.Where(x =>
+                (x.RegistrationId.HasValue && ids.Contains(x.RegistrationId.Value))
+                || (x.Purpose == PaymentPurpose.RegistrationGroup
+                    && db.PaymentOrders.Any(c => c.ParentPaymentId == x.Id
+                                                 && c.RegistrationId.HasValue
+                                                 && ids.Contains(c.RegistrationId.Value))));
         }
 
         var candidates = await query
@@ -140,6 +148,7 @@ public sealed class PaymentFinancePort(
                 if (order.Status == PaymentStatus.Pending && CheckoutPendingGuard.IsLocallyExpired(order, ttl))
                 {
                     order.MarkExpired();
+                    await ExpireGroupChildrenAsync(order, cancellationToken);
                     markedExpired++;
                 }
 
@@ -174,6 +183,7 @@ public sealed class PaymentFinancePort(
                          || CheckoutPendingGuard.IsLocallyExpired(order, ttl)))
             {
                 order.MarkExpired();
+                await ExpireGroupChildrenAsync(order, cancellationToken);
                 markedExpired++;
             }
         }
@@ -189,6 +199,20 @@ public sealed class PaymentFinancePort(
             recoveredOrderCodes.Count,
             markedExpired,
             recoveredOrderCodes);
+    }
+
+    private async Task ExpireGroupChildrenAsync(PaymentOrder parent, CancellationToken ct)
+    {
+        if (parent.Purpose != PaymentPurpose.RegistrationGroup)
+        {
+            return;
+        }
+
+        var children = await db.PaymentOrders.Where(c => c.ParentPaymentId == parent.Id).ToListAsync(ct);
+        foreach (var child in children)
+        {
+            child.MarkExpiredOrCancelledWithParent(parent.Status);
+        }
     }
 
     private static PaymentReconcileInfo MapReconcile(PaymentOrder p) => new(

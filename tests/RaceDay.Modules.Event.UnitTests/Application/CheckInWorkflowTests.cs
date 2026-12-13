@@ -16,6 +16,91 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 public class CheckInWorkflowTests
 {
     [Fact]
+    public async Task Preview_signed_qr_returns_identity_without_recording_check_in()
+    {
+        var h = new Harness();
+        var qr = JsonSerializer.Serialize(TicketQr.Payload(h.Registration, h.Distance));
+
+        var result = await h.Preview.Handle(new PreviewCheckInQuery(h.Race.Id, null, qr), CancellationToken.None);
+
+        Assert.Equal(h.Registration.Id, result.RegistrationId);
+        Assert.Equal(h.Registration.BibNumber, result.BibNumber);
+        Assert.Equal("079123456789", result.IdNumber);
+        Assert.Equal(h.Registration.FullName, result.FullName);
+        Assert.False(result.CheckedIn);
+        Assert.Null(result.CheckedInAtUtc);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+        Assert.Null(h.Registration.CheckedInByUserId);
+        h.Registrations.DidNotReceive().Update(Arg.Any<EventRegistration>());
+        await h.UnitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+
+        await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, null, qr), CancellationToken.None);
+        Assert.NotNull(h.Registration.CheckedInAtUtc);
+        await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Preview_outside_window_is_read_only_and_preserves_existing_check_in()
+    {
+        var h = StaffOutsideWindow(out var staffId);
+        var request = new PreviewCheckInQuery(h.Race.Id, "21K0001", null);
+        Assert.False((await h.Preview.Handle(request, CancellationToken.None)).CheckedIn);
+        h.Registration.CheckIn(staffId);
+        var at = h.Registration.CheckedInAtUtc;
+
+        var result = await h.Preview.Handle(request, CancellationToken.None);
+
+        Assert.True(result.CheckedIn);
+        Assert.Equal(at, result.CheckedInAtUtc);
+        Assert.Equal(at, h.Registration.CheckedInAtUtc);
+        await h.UnitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Preview_rejects_unassigned_users_before_resolving_identity()
+    {
+        var h = new Harness();
+        h.Current.UserId.Returns(Guid.NewGuid());
+        await Assert.ThrowsAsync<DomainException>(() => h.Preview.Handle(
+            new PreviewCheckInQuery(h.Race.Id, "21K0001", null), CancellationToken.None));
+        await h.Registrations.DidNotReceive().GetByEventAndBibAsync(
+            Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(RegistrationStatus.PendingPayment)]
+    [InlineData(RegistrationStatus.Cancelled)]
+    [InlineData(RegistrationStatus.Finished)]
+    public async Task Preview_rejects_ineligible_registrations(RegistrationStatus status)
+    {
+        var h = new Harness(status);
+        await Assert.ThrowsAsync<DomainException>(() => h.Preview.Handle(
+            new PreviewCheckInQuery(h.Race.Id, "21K0001", null), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("unsigned")]
+    [InlineData("wrong-sig")]
+    [InlineData("other-bib")]
+    [InlineData("other-user")]
+    public async Task Preview_rejects_tampered_qr(string variant)
+    {
+        var h = new Harness();
+        var bib = h.Registration.BibNumber!;
+        var payload = new Dictionary<string, object>
+        {
+            ["event_id"] = h.Race.Id,
+            ["user_id"] = variant == "other-user" ? Guid.NewGuid() : h.Registration.UserId,
+            ["bib"] = variant == "other-bib" ? bib + "9" : bib,
+        };
+        if (variant != "unsigned")
+            payload["sig"] = variant == "wrong-sig" ? "invalid" : TicketQr.Sign(h.Race.Id, bib, h.Registration.UserId);
+        await Assert.ThrowsAsync<DomainException>(() => h.Preview.Handle(
+            new PreviewCheckInQuery(h.Race.Id, null, JsonSerializer.Serialize(payload)), CancellationToken.None));
+        Assert.Null(h.Registration.CheckedInAtUtc);
+    }
+
+    [Fact]
     [Trait("Feature", "MF-05")]
     public async Task Approve_Paid_Registration_Assigns_Bib_And_CheckIn_Qr()
     {
@@ -461,6 +546,7 @@ public class CheckInWorkflowTests
         public ICurrentUserAccessor Current { get; } = Substitute.For<ICurrentUserAccessor>();
         public IEventUnitOfWork UnitOfWork { get; } = Substitute.For<IEventUnitOfWork>();
         public CheckInRegistrationCommandHandler CheckIn { get; }
+        public PreviewCheckInQueryHandler Preview => new(Events, Registrations, Staff, Current);
         public ApproveRegistrationCommandHandler Approve { get; }
 
         public Harness(RegistrationStatus status = RegistrationStatus.Confirmed)
@@ -497,6 +583,6 @@ public class CheckInWorkflowTests
 
         public EventRegistration CreateRegistration() => EventRegistration.Create(
             Race.Id, Distance.Id, Guid.NewGuid(), "Runner", "runner@raceday.vn", "0901234567",
-            null, null, null, null, null, null, null, null, null, null, null, "[]", null, null, true);
+            null, null, "079123456789", null, null, null, null, null, null, null, null, "[]", null, null, true);
     }
 }
