@@ -15,7 +15,7 @@ public sealed partial class OrganizerMainForm
 
         var entered = ProfileNameDialog.Ask(this);
         var result = OrganizerProfileFactory.TryCreateFromEntry(
-            OrganizerUiPreferences.ProfileDirectory,
+            _profileDirectory,
             entered,
             cancelled: entered is null);
         if (!result.Created || result.Path is null)
@@ -65,13 +65,11 @@ public sealed partial class OrganizerMainForm
         }
 
         var input = ConfigEditDialog.Ask(this, session);
-        var result = GatewayConfigEditor.TryApplyFromEntry(
+        var result = GatewayConfigEditor.TryApplyOrganizerHardware(
             session,
-            input?.BaseUrl,
             input?.Host,
             input?.PortText,
-            cancelled: input is null,
-            urlChangeAccepted: input?.UrlChangeAccepted ?? false);
+            cancelled: input is null);
         if (!result.Saved)
         {
             ShowStatus(result.Message, false);

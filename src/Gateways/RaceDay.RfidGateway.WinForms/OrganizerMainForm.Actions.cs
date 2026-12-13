@@ -33,12 +33,7 @@ public sealed partial class OrganizerMainForm
 
     private void LoadPreferences()
     {
-        var prefs = OrganizerUiPreferences.Load(OrganizerUiPreferences.DefaultPath);
-        if (GatewayConfigRules.IsValidBaseUrl(prefs.BaseUrl))
-        {
-            _baseUrl.Text = prefs.BaseUrl;
-        }
-
+        var prefs = OrganizerUiPreferences.Load(_preferencesPath);
         _username.Text = prefs.Username;
         BindProfiles(prefs.ConfigPath);
     }
@@ -49,11 +44,11 @@ public sealed partial class OrganizerMainForm
         {
             var prefs = new OrganizerUiPreferences
             {
-                BaseUrl = BaseUrl(),
+                BaseUrl = OrganizerBackend.BaseUrl,
                 Username = _username.Text.Trim(),
                 ConfigPath = SelectedPath() ?? ""
             };
-            prefs.Save(OrganizerUiPreferences.DefaultPath);
+            prefs.Save(_preferencesPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -387,13 +382,8 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        GatewayPairingWorkflow.PrepareDraft(
-            draft,
-            GatewayConfigEditor.ResolveEndpointSaveBaseUrl(
-                GatewayConfigLoader.ReadString(draft, "Api", "BaseUrl"),
-                BaseUrl()),
-            host,
-            port);
+        OrganizerBackend.Retarget(draft);
+        GatewayPairingWorkflow.PrepareDraft(draft, OrganizerBackend.BaseUrl, host, port);
         var failure = GatewayConfigStore.TrySave(path, draft);
         if (failure is not null)
         {
@@ -500,7 +490,8 @@ public sealed partial class OrganizerMainForm
             }
         }
 
-        GatewayPairingWorkflow.PrepareDraft(draft, BaseUrl(), host, port);
+        OrganizerBackend.Retarget(draft);
+        GatewayPairingWorkflow.PrepareDraft(draft, OrganizerBackend.BaseUrl, host, port);
         var issued = reissue
             ? await _api.ReissuePairingCodeAsync(BaseUrl(), _token, readerId!, CancellationToken.None)
             : await _api.IssuePairingCodeAsync(BaseUrl(), _token, SelectedId(_events), SelectedId(_distances), SelectedId(_checkpoints), CancellationToken.None);
@@ -1341,17 +1332,16 @@ public sealed partial class OrganizerMainForm
         try
         {
             var loaded = GatewayConfigLoader.Load(path, AppContext.BaseDirectory, Path.GetDirectoryName(path)!);
-            foreach (var line in loaded.DescribeStartup())
+            options = OrganizerBackend.ForOrganizerSession(loaded.Options);
+            foreach (var line in new LoadedGatewayConfig(loaded.Path, options, loaded.Document).DescribeStartup())
             {
                 AppendLog(line);
             }
 
-            foreach (var warning in ReaderIdentityWarnings.Find(loaded.Path, loaded.Options))
+            foreach (var warning in ReaderIdentityWarnings.Find(loaded.Path, options))
             {
                 AppendLog(warning);
             }
-
-            options = loaded.Options;
         }
         catch (InvalidOperationException ex)
         {
@@ -1390,7 +1380,8 @@ public sealed partial class OrganizerMainForm
                     powerReport: report => OnPowerReport(generation, report),
                     offlineTiming: _timingCapture,
                     pollBudget: Ypd202ReaderControlLoop.PollCadence,
-                    localAssignment: () => _localAssign.Current);
+                    localAssignment: () => _localAssign.Current,
+                    httpHandler: _gatewayHandler);
                 Post(() =>
                 {
                     var failedRequest = result.ExitCode != 0 ? _failRequestId : null;
@@ -1606,14 +1597,16 @@ public sealed partial class OrganizerMainForm
         }
 
         var options = GatewayConfigLoader.Load(path, AppContext.BaseDirectory, Path.GetDirectoryName(path)!).Options;
-        if (!OfflineEnvironmentKey.TryCreate(baseUrl, out var saved)
-            || !OfflineEnvironmentKey.TryCreate(options.BaseUrl, out var configured)
-            || !string.Equals(saved, configured, StringComparison.Ordinal))
+        var serviceKey = OrganizerBackend.ServiceKeyForSession(options.BaseUrl, options.ServiceKey);
+        if (serviceKey is null
+            || !OfflineEnvironmentKey.TryCreate(baseUrl, out var saved)
+            || !OfflineEnvironmentKey.TryCreate(OrganizerBackend.BaseUrl, out var official)
+            || !string.Equals(saved, official, StringComparison.Ordinal))
         {
-            throw new HttpRequestException("URL đầu đọc không cùng môi trường với lượt đã lưu.");
+            throw new HttpRequestException("Đầu đọc chưa ghép với RaceDay hoặc lượt không thuộc môi trường này.");
         }
 
-        using var sender = new TimingReadSender(baseUrl, options.TimingReadsPath, options.ServiceKey);
+        using var sender = new TimingReadSender(OrganizerBackend.BaseUrl, options.TimingReadsPath, serviceKey, _gatewayHandler);
         return await sender.SendAsync(read, cancellationToken);
     }
 
@@ -2054,7 +2047,7 @@ public sealed partial class OrganizerMainForm
 
     private void BindProfiles(string? selectedPath)
     {
-        var directory = OrganizerUiPreferences.ProfileDirectory;
+        var directory = _profileDirectory;
         Directory.CreateDirectory(directory);
         var paths = OrganizerUiPreferences.StandardFiles
             .Select(name => Path.Combine(directory, name))
@@ -2178,8 +2171,7 @@ public sealed partial class OrganizerMainForm
             return;
         }
 
-        _gatewayUrl.Text = GatewayConfigEditor.DescribeNextRunUrl(
-            GatewayConfigLoader.ReadString(_draft, "Api", "BaseUrl"));
+        _gatewayUrl.Text = GatewayConfigEditor.DescribeNextRunUrl(OrganizerBackend.BaseUrl);
     }
 
     private void BindReaders()
@@ -2754,10 +2746,14 @@ public sealed partial class OrganizerMainForm
         return path;
     }
 
-    private string BaseUrl() => _baseUrl.Text.Trim();
+    private string BaseUrl() => OrganizerBackend.BaseUrl;
 
     private string? ServiceKey() =>
-        _draft is null ? null : GatewayConfigLoader.ReadString(_draft, "Api", "ServiceKey");
+        _draft is null
+            ? null
+            : OrganizerBackend.ServiceKeyForSession(
+                GatewayConfigLoader.ReadString(_draft, "Api", "BaseUrl"),
+                GatewayConfigLoader.ReadString(_draft, "Api", "ServiceKey"));
 
     private string DraftReaderId() =>
         _draft is null ? "" : GatewayConfigLoader.ReadString(_draft, "Reader", "ReaderId") ?? "";

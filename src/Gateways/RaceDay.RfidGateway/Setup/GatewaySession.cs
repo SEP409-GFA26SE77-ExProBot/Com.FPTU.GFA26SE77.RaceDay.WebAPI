@@ -28,14 +28,15 @@ public static class GatewaySession
         Action<CheckpointPowerReport>? powerReport = null,
         IOfflineTimingCapture? offlineTiming = null,
         TimeSpan? pollBudget = null,
-        Func<LocalAssignmentOrder?>? localAssignment = null)
+        Func<LocalAssignmentOrder?>? localAssignment = null,
+        HttpMessageHandler? httpHandler = null)
     {
         var ownsCommands = commands is null;
         var ownsTiming = timing is null;
         try
         {
-            commands ??= new RfidCommandClient(options.BaseUrl, options.ReadRequestsPath, options.ServiceKey);
-            timing ??= new TimingReadSender(options.BaseUrl, options.TimingReadsPath, options.ServiceKey);
+            commands ??= new RfidCommandClient(options.BaseUrl, options.ReadRequestsPath, options.ServiceKey, httpHandler);
+            timing ??= new TimingReadSender(options.BaseUrl, options.TimingReadsPath, options.ServiceKey, httpHandler);
             connect ??= token => Connect(options.Host, options.Port, token);
             var cadence = Ypd202ReaderControlLoop.PollCadence;
             var write = log ?? Console.WriteLine;
