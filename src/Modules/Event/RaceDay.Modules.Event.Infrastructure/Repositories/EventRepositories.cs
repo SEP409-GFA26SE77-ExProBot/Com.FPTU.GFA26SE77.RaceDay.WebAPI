@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Modules.Event.Domain.Supplies;
@@ -424,6 +425,22 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         }
 
         return int.TryParse(raw[prefix.Length..], out sequence);
+    }
+
+    public async Task<IReadOnlyList<RunnerEmergencyContactDto>> LookupEmergencyContactsAsync(
+        Guid eventId, string bibNumber, Guid? distanceId, CancellationToken cancellationToken)
+    {
+        var matches = from reg in db.Registrations
+                      join distance in db.Distances on reg.DistanceId equals distance.Id
+                      where reg.EventId == eventId && distance.EventId == eventId
+                          && reg.BibNumber == bibNumber
+                          && (distanceId == null || reg.DistanceId == distanceId)
+                          && (reg.Status == RegistrationStatus.Confirmed || reg.Status == RegistrationStatus.Finished)
+                      select new RunnerEmergencyContactDto(reg.BibNumber!, reg.FullName, distance.Name,
+                          reg.EmergencyName, reg.EmergencyPhone, null, reg.LiabilityAccepted);
+
+        // Two rows suffice to detect an ambiguous BIB.
+        return await matches.Take(2).ToListAsync(cancellationToken);
     }
 
     public async Task<EventRegistration?> GetByEventAndBibAsync(
