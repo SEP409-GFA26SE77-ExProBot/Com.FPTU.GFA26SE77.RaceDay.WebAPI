@@ -19,7 +19,9 @@ public sealed record CheckInPreviewDto(
     double? DistanceKm,
     string? ShirtType,
     string? ShirtSize,
-    string? ShirtColor);
+    string? ShirtColor,
+    Guid? GroupId = null,
+    bool IsProxy = false);
 
 public sealed record PreviewCheckInQuery(Guid EventId, string? Bib, string? QrPayload, string? IdNumber = null)
     : IRequest<CheckInPreviewDto>;
@@ -51,6 +53,7 @@ public sealed class PreviewCheckInQueryHandler(
             reg.Id, reg.EventId, reg.BibNumber, reg.FullName, reg.IdNumber,
             RegistrationDtoMapper.ToApiStatus(reg.Status), reg.CheckedInAtUtc is not null, reg.CheckedInAtUtc,
             distance is null ? null : $"{distance.Type} · {distance.Name}", distance?.DistanceKm,
-            reg.ShirtType, reg.ShirtSize, reg.ShirtColor);
+            reg.ShirtType, reg.ShirtSize, reg.ShirtColor,
+            reg.GroupId, reg.IsProxy);
     }
 }
