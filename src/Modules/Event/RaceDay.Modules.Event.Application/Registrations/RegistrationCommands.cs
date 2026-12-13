@@ -72,7 +72,8 @@ public sealed record RegistrationDto(
     /// <summary>Giải thưởng / trạng thái trao thưởng — chỉ có ở API của chính VĐV (registrations/mine, registrations/{id}).</summary>
     RegistrationPrizeDto? Prize = null,
     Guid? GroupId = null, // nhóm đăng ký (đăng ký nhiều người); null với đơn lẻ
-    bool IsProxy = false); // đơn đăng ký hộ — VĐV không phải chủ tài khoản
+    bool IsProxy = false, // đơn đăng ký hộ — VĐV không phải chủ tài khoản
+    string? BibName = null); // tên in trên BIB (khác số BIB)
 
 public static class RegistrationDtoMapper
 {
@@ -141,7 +142,8 @@ public static class RegistrationDtoMapper
             timeline,
             prize,
             r.GroupId,
-            r.IsProxy);
+            r.IsProxy,
+            r.BibName);
     }
 }
 
@@ -165,7 +167,8 @@ public sealed record CreateRegistrationCommand(
     IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName,
     string? HealthCertUrl,
-    bool LiabilityAccepted) : IRequest<RegistrationDto>;
+    bool LiabilityAccepted,
+    string? BibName = null) : IRequest<RegistrationDto>;
 
 public sealed class CreateRegistrationCommandValidator : AbstractValidator<CreateRegistrationCommand>
 {
@@ -187,6 +190,8 @@ public sealed class CreateRegistrationCommandValidator : AbstractValidator<Creat
         RuleFor(x => x.ShirtType).MaximumLength(50);
         RuleFor(x => x.ShirtSize).MaximumLength(20);
         RuleFor(x => x.ShirtColor).MaximumLength(50);
+        RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
+            .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -330,7 +335,8 @@ public sealed class CreateRegistrationCommandHandler(
             medicalJson,
             request.HealthCertFileName,
             request.HealthCertUrl,
-            request.LiabilityAccepted);
+            request.LiabilityAccepted,
+            bibName: request.BibName);
 
         // Chốt giá theo phase tại thời điểm tạo ĐK — checkout/PayOS/refund bám snapshot này.
         var quoted = TicketPricingResolver.Resolve(
@@ -675,7 +681,8 @@ public sealed record ResubmitRejectedRegistrationCommand(
     IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName,
     string? HealthCertUrl,
-    bool LiabilityAccepted) : IRequest<RegistrationDto>;
+    bool LiabilityAccepted,
+    string? BibName = null) : IRequest<RegistrationDto>;
 
 public sealed class ResubmitRejectedRegistrationCommandValidator
     : AbstractValidator<ResubmitRejectedRegistrationCommand>
@@ -697,6 +704,8 @@ public sealed class ResubmitRejectedRegistrationCommandValidator
         RuleFor(x => x.ShirtType).MaximumLength(50);
         RuleFor(x => x.ShirtSize).MaximumLength(20);
         RuleFor(x => x.ShirtColor).MaximumLength(50);
+        RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
+            .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -759,7 +768,8 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             medicalJson,
             request.HealthCertFileName,
             request.HealthCertUrl,
-            request.LiabilityAccepted);
+            request.LiabilityAccepted,
+            request.BibName);
 
         registrations.Update(reg);
 

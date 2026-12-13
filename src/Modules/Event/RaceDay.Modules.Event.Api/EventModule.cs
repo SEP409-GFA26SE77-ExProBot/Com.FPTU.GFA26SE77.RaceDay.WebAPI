@@ -1292,12 +1292,13 @@ public static class EventModule
         IReadOnlyList<string>? MedicalCodes,
         string? HealthCertFileName,
         string? HealthCertUrl,
-        bool LiabilityAccepted)
+        bool LiabilityAccepted,
+        string? BibName = null)
     {
         public CreateRegistrationCommand ToCommand(Guid eventId) => new(
             eventId, DistanceId, FullName, Email, Phone, DateOfBirth, Gender, IdNumber,
             HeightCm, WeightKg, BloodType, EmergencyName, EmergencyPhone,
-            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted);
+            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted, BibName);
     }
 
     private sealed record CheckGroupMemberRequest(string? IdNumber, bool IsSelf);
@@ -1324,12 +1325,13 @@ public static class EventModule
         IReadOnlyList<string>? MedicalCodes,
         string? HealthCertFileName,
         string? HealthCertUrl,
-        bool LiabilityAccepted)
+        bool LiabilityAccepted,
+        string? BibName = null)
     {
         public ResubmitRejectedRegistrationCommand ToCommand(Guid registrationId) => new(
             registrationId, FullName, Email, Phone, DateOfBirth, Gender, IdNumber,
             HeightCm, WeightKg, BloodType, EmergencyName, EmergencyPhone,
-            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted);
+            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted, BibName);
     }
 
     // ĐÃ CHUYỂN VÀO TRONG CLASS EventModule

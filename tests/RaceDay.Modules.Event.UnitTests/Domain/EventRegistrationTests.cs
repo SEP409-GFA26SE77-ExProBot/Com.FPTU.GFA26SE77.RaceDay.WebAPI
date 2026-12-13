@@ -126,4 +126,37 @@ public class EventRegistrationTests
         Assert.Equal(RegistrationStatus.Cancelled, reg.Status);
         Assert.False(reg.HasSlotHold);
     }
+
+    [Fact]
+    public void Create_Stores_Trimmed_BibName_And_Collapses_Spaces()
+    {
+        var reg = EventRegistration.Create(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            "Nguyen Van A", "a@raceday.vn", "0901111222", null, null, null, null, null, null,
+            null, null, null, null, null, "[]", null, null, true, bibName: "  An   Nguyen ");
+
+        Assert.Equal("An Nguyen", reg.BibName);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void Create_Blank_BibName_Is_Null(string? bibName)
+    {
+        var reg = EventRegistration.Create(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            "Nguyen Van A", "a@raceday.vn", "0901111222", null, null, null, null, null, null,
+            null, null, null, null, null, "[]", null, null, true, bibName: bibName);
+
+        Assert.Null(reg.BibName);
+    }
+
+    [Fact]
+    public void Create_Rejects_BibName_Over_40_Chars()
+    {
+        Assert.Throws<DomainException>(() => EventRegistration.Create(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            "Nguyen Van A", "a@raceday.vn", "0901111222", null, null, null, null, null, null,
+            null, null, null, null, null, "[]", null, null, true, bibName: new string('A', 41)));
+    }
 }
