@@ -825,10 +825,10 @@ public static class EventModule
 
         // Path riêng (không dùng GET /check-in) — tránh 405 khi container chưa rebuild
         // hoặc proxy chỉ cho phép POST trên /check-in.
-        userApi.MapGet("/check-ins", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListEventCheckInsQuery(eventId), ct)))
+        userApi.MapGet("/check-ins", async (Guid eventId, Guid? groupId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListEventCheckInsQuery(eventId, groupId), ct)))
             .WithSummary("Danh sách VĐV confirmed + trạng thái / thời điểm check-in")
-            .WithDescription("Query: eventId. Quyền giống POST /check-in.");
+            .WithDescription("Query: eventId, groupId? (xem mọi thành viên trong nhóm, kể cả chưa đủ điều kiện check-in). Quyền giống POST /check-in; chỉ xem nhóm thuộc giải được phân công.");
 
         userApi.MapGet("/notifications/me", async (
             int? page,

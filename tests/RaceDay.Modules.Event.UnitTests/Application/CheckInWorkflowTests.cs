@@ -16,6 +16,64 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 [Trait("Workflow", "WF-02")]
 public class CheckInWorkflowTests
 {
+    [Fact]
+    public async Task Group_roster_returns_each_member_and_pending_status_without_sensitive_fields()
+    {
+        var h = new Harness();
+        var groupId = Guid.NewGuid();
+        var first = h.CreateRegistration(groupId);
+        var second = h.CreateRegistration(groupId, isProxy: true);
+        first.MarkPaidPendingApproval();
+        first.Confirm("21K0002");
+        h.Registrations.ListByEventAsync(h.Race.Id, default).Returns(new[] { h.Registration, first, second });
+        var handler = new ListEventCheckInsQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);
+
+        var members = await handler.Handle(new(h.Race.Id, groupId), default);
+
+        Assert.Equal(2, members.Count);
+        Assert.All(members, r => Assert.Equal(groupId, r.GroupId));
+        Assert.Contains(members, r => r.RegistrationId == first.Id && !r.IsProxy && r.Status == "confirmed");
+        Assert.Contains(members, r => r.RegistrationId == second.Id && r.IsProxy && r.Status == "pending_payment");
+        Assert.All(members, r => Assert.False(r.CheckedIn));
+        var payload = JsonSerializer.SerializeToElement(members);
+        foreach (var row in payload.EnumerateArray())
+            foreach (var key in new[] { "IdNumber", "QrPayload", "Email", "Phone", "HealthCertUrl" })
+                Assert.False(row.TryGetProperty(key, out _));
+        Assert.Empty(await handler.Handle(new(h.Race.Id, Guid.NewGuid()), default));
+        Assert.Equal(2, (await handler.Handle(new(h.Race.Id), default)).Count);
+    }
+
+    [Fact]
+    public async Task Group_roster_denies_unassigned_staff_before_loading_members()
+    {
+        var h = new Harness();
+        h.Current.UserId.Returns(Guid.NewGuid());
+        var handler = new ListEventCheckInsQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(h.Race.Id, Guid.NewGuid()), default));
+        await h.Registrations.DidNotReceive().ListByEventAsync(Arg.Any<Guid>(), default);
+    }
+
+    [Fact]
+    public async Task Group_preview_and_check_in_identify_only_the_scanned_member()
+    {
+        var h = new Harness();
+        var groupId = Guid.NewGuid();
+        var first = h.CreateRegistration(groupId, isProxy: true);
+        var second = h.CreateRegistration(groupId, isProxy: true);
+        first.MarkPaidPendingApproval(); first.Confirm("21K0002");
+        second.MarkPaidPendingApproval(); second.Confirm("21K0003");
+        h.Registrations.GetByEventAndBibAsync(h.Race.Id, "21K0002", default).Returns(first);
+        var preview = await h.Preview.Handle(new(h.Race.Id, "21K0002", null), default);
+        Assert.Equal(groupId, preview.GroupId);
+        Assert.True(preview.IsProxy);
+        Assert.Null(first.CheckedInAtUtc);
+        var result = await h.CheckIn.Handle(new(h.Race.Id, "21K0002", null), default);
+        Assert.Equal(groupId, result.GroupId);
+        Assert.True(result.IsProxy);
+        Assert.NotNull(first.CheckedInAtUtc);
+        Assert.Null(second.CheckedInAtUtc);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -620,8 +678,8 @@ public class CheckInWorkflowTests
                 Substitute.For<IEventBus>(), Substitute.For<IEmailSender>(), NullLogger<ApproveRegistrationCommandHandler>.Instance);
         }
 
-        public EventRegistration CreateRegistration() => EventRegistration.Create(
+        public EventRegistration CreateRegistration(Guid? groupId = null, bool isProxy = false) => EventRegistration.Create(
             Race.Id, Distance.Id, Guid.NewGuid(), "Runner", "runner@raceday.vn", "0901234567",
-            null, null, "079123456789", null, null, null, null, null, null, null, null, "[]", null, null, true);
+            null, null, "079123456789", null, null, null, null, null, null, null, null, "[]", null, null, true, groupId, isProxy);
     }
 }
