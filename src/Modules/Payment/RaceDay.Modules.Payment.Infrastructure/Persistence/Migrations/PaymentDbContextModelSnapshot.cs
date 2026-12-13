@@ -115,6 +115,10 @@ namespace RaceDay.Modules.Payment.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UserId");
 
+                    b.HasIndex(new[] { "ReferenceId" }, "UX_payments_group_pending_reference")
+                        .IsUnique()
+                        .HasFilter("\"Purpose\" = 'RegistrationGroup' AND \"Status\" = 'Pending' AND \"ParentPaymentId\" IS NULL");
+
                     b.ToTable("payments", "payment");
                 });
 

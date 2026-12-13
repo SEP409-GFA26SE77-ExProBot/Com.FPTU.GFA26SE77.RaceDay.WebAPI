@@ -82,7 +82,7 @@ internal static class ReportEligibility
     public static async Task<Domain.Registrations.EventRegistration?> FindAsync(
         IEventRegistrationRepository registrations, Guid userId, Guid eventId, CancellationToken ct)
         => (await registrations.ListByUserAsync(userId, ct))
-            .Where(r => r.EventId == eventId && r.Status is RegistrationStatus.Confirmed or RegistrationStatus.Finished)
+            .Where(r => r.EventId == eventId && !r.IsProxy && r.Status is RegistrationStatus.Confirmed or RegistrationStatus.Finished)
             .OrderBy(r => r.CreatedAtUtc)
             .FirstOrDefault();
 }

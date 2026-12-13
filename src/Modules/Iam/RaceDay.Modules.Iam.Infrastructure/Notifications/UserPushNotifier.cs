@@ -71,4 +71,11 @@ public sealed class UserContactQuery(IamDbContext db) : IUserContactQuery
             .Where(u => ids.Contains(u.Id) && !string.IsNullOrEmpty(u.Email))
             .ToDictionaryAsync(u => u.Id, u => u.Email, cancellationToken);
     }
+
+    public async Task<string?> GetIdNumberAsync(Guid userId, CancellationToken cancellationToken = default)
+        => await db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.IdNumber)
+            .FirstOrDefaultAsync(cancellationToken);
 }

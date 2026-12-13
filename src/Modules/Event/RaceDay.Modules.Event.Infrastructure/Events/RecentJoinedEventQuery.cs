@@ -33,7 +33,7 @@ public sealed class RecentJoinedEventQuery(EventDbContext db) : IRecentJoinedEve
             .Where(e => e.EventDate >= fromDate
                 && (e.Status == RaceEventStatus.Approved || e.Status == RaceEventStatus.RegistrationOpen
                     || e.Status == RaceEventStatus.Closed || e.Status == RaceEventStatus.Completed))
-            .Where(e => db.Registrations.Any(r => r.EventId == e.Id && r.UserId == runnerUserId
+            .Where(e => db.Registrations.Any(r => r.EventId == e.Id && r.UserId == runnerUserId && !r.IsProxy
                 && (r.Status == RegistrationStatus.Finished
                     || (r.Status == RegistrationStatus.Confirmed && e.EventDate <= today))));
     }

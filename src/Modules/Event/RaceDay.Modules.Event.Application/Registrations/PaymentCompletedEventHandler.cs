@@ -70,11 +70,15 @@ public sealed class PaymentCompletedEventHandler(
         }
 
         reg.MarkPaidPendingApproval();
+        await TrackGroupAsync(reg, memberRestored: true, cancellationToken);
         await FinalizePaidRegistrationAsync(reg, race, distance, paid, cancellationToken);
-        await MarkGroupPaidAsync(reg, cancellationToken);
     }
 
-    private async Task MarkGroupPaidAsync(EventRegistration reg, CancellationToken cancellationToken)
+    /// <summary>
+    /// Cập nhật trạng thái nhóm theo từng người (chỉ sửa entity, lưu chung với SaveChanges của người đó):
+    /// có người phải hoàn tiền → PartiallyRefunded (không bị «Paid» của người khác ghi đè); còn lại → Paid.
+    /// </summary>
+    private async Task TrackGroupAsync(EventRegistration reg, bool memberRestored, CancellationToken cancellationToken)
     {
         if (groups is null || reg.GroupId is not Guid groupId)
         {
@@ -82,14 +86,21 @@ public sealed class PaymentCompletedEventHandler(
         }
 
         var group = await groups.GetByIdAsync(groupId, cancellationToken);
-        if (group is null || group.Status == RegistrationGroupStatus.Paid)
+        if (group is null)
         {
             return;
         }
 
-        group.MarkPaid();
+        if (memberRestored)
+        {
+            group.MarkPaid();
+        }
+        else
+        {
+            group.MarkPartiallyRefunded();
+        }
+
         groups.Update(group);
-        await unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     private async Task HandleLatePaymentAsync(
@@ -136,11 +147,11 @@ public sealed class PaymentCompletedEventHandler(
         var distance = race.GetDistance(reg.DistanceId);
 
         reg.RestoreFromLatePayment();
+        await TrackGroupAsync(reg, memberRestored: true, cancellationToken);
         await LatePaymentSupport.FinalizePaidRegistrationAsync(
             reg, race, distance, paid.Amount, paid.Currency,
             events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
 
-        await MarkGroupPaidAsync(reg, cancellationToken);
         await eventBus.PublishAsync(
             new LatePaymentRestoredIntegrationEvent(paid.PaymentId, reg.Id, reg.EventId, reg.UserId),
             cancellationToken);
@@ -167,6 +178,7 @@ public sealed class PaymentCompletedEventHandler(
     {
         reg.RecordLatePaymentRefundPending(reason);
         registrations.Update(reg);
+        await TrackGroupAsync(reg, memberRestored: false, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         await eventBus.PublishAsync(

@@ -7,7 +7,9 @@ public enum RegistrationGroupStatus
 {
     PendingPayment = 0,
     Paid = 1,
-    Cancelled = 2
+    Cancelled = 2,
+    /// <summary>Nhóm đã trả tiền nhưng có người không khôi phục được (thanh toán muộn, hết chỗ) → chờ hoàn tiền phần đó.</summary>
+    PartiallyRefunded = 3
 }
 
 /// <summary>
@@ -69,7 +71,7 @@ public sealed class RegistrationGroup : AggregateRoot
 
     public void MarkPaid()
     {
-        if (Status == RegistrationGroupStatus.Paid)
+        if (Status is RegistrationGroupStatus.Paid or RegistrationGroupStatus.PartiallyRefunded)
         {
             return;
         }
@@ -78,9 +80,23 @@ public sealed class RegistrationGroup : AggregateRoot
         UpdatedAtUtc = DateTime.UtcNow;
     }
 
+    /// <summary>Một người trong nhóm đã trả tiền nhưng phải hoàn (không giữ/khôi phục được chỗ).</summary>
+    public void MarkPartiallyRefunded()
+    {
+        if (Status == RegistrationGroupStatus.PartiallyRefunded)
+        {
+            return;
+        }
+
+        Status = RegistrationGroupStatus.PartiallyRefunded;
+        UpdatedAtUtc = DateTime.UtcNow;
+    }
+
+    public bool IsPaidAny => Status is RegistrationGroupStatus.Paid or RegistrationGroupStatus.PartiallyRefunded;
+
     public void Cancel()
     {
-        if (Status == RegistrationGroupStatus.Paid)
+        if (IsPaidAny)
         {
             throw new DomainException("Nhóm đã thanh toán, không thể hủy.");
         }

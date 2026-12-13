@@ -7,6 +7,7 @@ using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Iam.Contracts.Notifications;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Validation;
 using RaceDay.Shared.Domain.Exceptions;
@@ -63,6 +64,11 @@ public static class RegistrationGroupMapper
             return "paid";
         }
 
+        if (group.Status == RegistrationGroupStatus.PartiallyRefunded)
+        {
+            return "partially_refunded";
+        }
+
         if (group.Status == RegistrationGroupStatus.Cancelled
             || (members.Count > 0 && members.All(m => m.Status == RegistrationStatus.Cancelled)))
         {
@@ -112,7 +118,8 @@ public sealed record CheckGroupMemberQuery(Guid EventId, string? IdNumber, bool 
 
 public sealed class CheckGroupMemberQueryHandler(
     IEventRegistrationRepository registrations,
-    ICurrentUserAccessor currentUser) : IRequestHandler<CheckGroupMemberQuery, GroupMemberCheckDto>
+    ICurrentUserAccessor currentUser,
+    IUserContactQuery? userContacts = null) : IRequestHandler<CheckGroupMemberQuery, GroupMemberCheckDto>
 {
     public async Task<GroupMemberCheckDto> Handle(CheckGroupMemberQuery request, CancellationToken cancellationToken)
     {
@@ -122,7 +129,17 @@ public sealed class CheckGroupMemberQueryHandler(
             return new GroupMemberCheckDto(false, "Số CCCD / hộ chiếu không hợp lệ.");
         }
 
-        var normalized = RunnerIdNumber.Normalize(request.IdNumber)!;
+        if (request.IsSelf
+            && await AccountIdNumberGuard.CheckAsync(userContacts, userId, request.IdNumber, cancellationToken) is { } selfError)
+        {
+            return new GroupMemberCheckDto(false, selfError);
+        }
+
+        if (RunnerIdNumber.Normalize(request.IdNumber) is not { } normalized)
+        {
+            return new GroupMemberCheckDto(false, "Số CCCD / hộ chiếu không hợp lệ.");
+        }
+
         var now = DateTime.UtcNow;
         var existing = await registrations.ListActiveByEventAndIdNumbersAsync(
             request.EventId, [normalized], cancellationToken);
@@ -191,7 +208,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
-    IConfiguration configuration) : IRequestHandler<CreateRegistrationGroupCommand, RegistrationGroupDto>
+    IConfiguration configuration,
+    IUserContactQuery? userContacts = null) : IRequestHandler<CreateRegistrationGroupCommand, RegistrationGroupDto>
 {
     public async Task<RegistrationGroupDto> Handle(CreateRegistrationGroupCommand request, CancellationToken cancellationToken)
     {
@@ -238,6 +256,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
         var ownUnpaid = new List<EventRegistration>();
         if (selfIndex >= 0)
         {
+            await AccountIdNumberGuard.EnsureAsync(userContacts, userId, members[selfIndex].IdNumber, cancellationToken);
+
             var mine = await registrations.ListByUserAsync(userId, cancellationToken);
             if (mine.Any(x => x.EventId == request.EventId && !x.IsProxy && x.Status == RegistrationStatus.Rejected))
             {
@@ -251,6 +271,11 @@ public sealed class CreateRegistrationGroupCommandHandler(
             {
                 throw new DomainException(
                     "Bạn đã có đăng ký trên giải này. Bỏ chọn «Tôi cũng tham gia» để chỉ đăng ký cho người khác.");
+            }
+
+            if (own.Any(x => x.GroupId is not null && x.Status == RegistrationStatus.PendingPayment))
+            {
+                throw new DomainException(PendingGroupGuard.Message);
             }
 
             ownUnpaid.AddRange(own.Where(x => x.Status == RegistrationStatus.PendingPayment));
@@ -270,21 +295,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
                 $"Người {who} (CCCD {RegistrationGroupMapper.MaskIdNumber(x.IdNumberNormalized!)}) đã có đăng ký trên giải. Mỗi người chỉ đăng ký 1 cự ly.");
         }
 
-        // Đơn chờ TT cũ của chính chủ → nhả hold + hủy (giống đổi cự ly ở đơn lẻ).
-        // Nhả bằng SQL (không trừ trên entity đang track) để không ghi đè các lần giữ chỗ atomic bên dưới.
-        foreach (var unpaid in ownUnpaid)
-        {
-            if (unpaid.HasSlotHold)
-            {
-                await events.ReleaseDistanceSlotAsync(unpaid.DistanceId, cancellationToken);
-                unpaid.ClearSlotHold();
-            }
-
-            unpaid.CancelUnpaid();
-            registrations.Update(unpaid);
-        }
-
         // Giữ đủ N chỗ hoặc không giữ chỗ nào.
+        // Giữ chỗ TRƯỚC khi nhả đơn cũ: lỗi hết chỗ thì đơn cũ còn nguyên (không trừ RegisteredCount mà không lưu hủy).
         var reserved = new List<Guid>();
         foreach (var m in members)
         {
@@ -301,6 +313,20 @@ public sealed class CreateRegistrationGroupCommandHandler(
 
             var full = race.GetDistance(m.DistanceId);
             throw new DomainException($"Cự ly {full.Name} vừa hết chỗ. Vui lòng giảm số người hoặc chọn cự ly khác.");
+        }
+
+        // Đơn chờ TT cũ (đơn lẻ) của chính chủ → nhả hold + hủy (giống đổi cự ly ở đơn lẻ).
+        // Nhả bằng SQL có điều kiện (không trừ trên entity đang track) để không ghi đè các lần giữ chỗ atomic ở trên.
+        foreach (var unpaid in ownUnpaid)
+        {
+            if (unpaid.HasSlotHold && await registrations.TryClaimSlotHoldAsync(unpaid.Id, cancellationToken))
+            {
+                await events.ReleaseDistanceSlotAsync(unpaid.DistanceId, cancellationToken);
+            }
+
+            unpaid.ClearSlotHold();
+            unpaid.CancelUnpaid();
+            registrations.Update(unpaid);
         }
 
         race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
@@ -413,7 +439,7 @@ public sealed class CancelRegistrationGroupCommandHandler(
         }
 
         var members = await registrations.ListByGroupAsync(group.Id, cancellationToken);
-        if (group.Status == RegistrationGroupStatus.Paid
+        if (group.IsPaidAny
             || members.Any(m => m.Status is not (RegistrationStatus.PendingPayment or RegistrationStatus.Cancelled)))
         {
             throw new DomainException("Nhóm đã thanh toán, không thể hủy.");
@@ -423,26 +449,20 @@ public sealed class CancelRegistrationGroupCommandHandler(
             ?? throw new DomainException("Không tìm thấy giải.");
         foreach (var m in members.Where(x => x.Status == RegistrationStatus.PendingPayment))
         {
-            try
+            // Nhả slot nguyên tử: chỉ luồng giành được hold mới trừ RegisteredCount
+            // (hủy trùng lặp / job hết hạn chạy song song không trừ hai lần).
+            if (m.HasSlotHold && await registrations.TryClaimSlotHoldAsync(m.Id, cancellationToken))
             {
-                RegistrationSlotHold.TryReleaseHeldSlot(m, race.GetDistance(m.DistanceId));
-            }
-            catch (DomainException)
-            {
-                if (m.HasSlotHold)
-                {
-                    await events.ReleaseDistanceSlotAsync(m.DistanceId, cancellationToken);
-                    m.ClearSlotHold();
-                }
+                await events.ReleaseDistanceSlotAsync(m.DistanceId, cancellationToken);
             }
 
+            m.ClearSlotHold();
             m.CancelUnpaid();
             registrations.Update(m);
         }
 
         group.Cancel();
         groups.Update(group);
-        events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return RegistrationGroupMapper.ToDto(group, members, race);
     }
