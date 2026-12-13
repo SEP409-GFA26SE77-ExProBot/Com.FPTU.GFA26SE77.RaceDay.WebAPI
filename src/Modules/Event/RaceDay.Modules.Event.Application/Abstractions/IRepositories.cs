@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Packages;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -77,6 +78,9 @@ public interface IEventRegistrationRepository
         Guid eventId,
         Guid distanceId,
         CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<RunnerEmergencyContactDto>> LookupEmergencyContactsAsync(
+        Guid eventId, string bibNumber, Guid? distanceId, CancellationToken cancellationToken);
+
     Task<EventRegistration?> GetByEventAndBibAsync(
         Guid eventId,
         string bibNumber,

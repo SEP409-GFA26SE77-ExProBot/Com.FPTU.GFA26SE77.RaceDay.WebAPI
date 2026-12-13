@@ -634,6 +634,31 @@ public static class EventModule
             Results.Ok(await mediator.Send(body.ToCommand(registrationId), ct)))
             .WithSummary("Legacy: sửa & nộp lại đơn Rejected cũ (policy mới: reject → hủy + hoàn; ưu tiên đăng ký mới)");
 
+        userApi.MapGet("/staff/events/{eventId:guid}/emergency-contact", async Task<IResult> (
+            Guid eventId, string bibNumber, Guid? distanceId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            if (string.IsNullOrWhiteSpace(bibNumber) || bibNumber.Trim().Length > 30)
+                return Results.BadRequest(new { error = "BIB phải có từ 1 đến 30 ký tự." });
+
+            var result = await mediator.Send(new LookupEmergencyContactQuery(eventId, bibNumber, distanceId), ct);
+            return result.Status switch
+            {
+                ContactLookupStatus.Found => Results.Ok(result.Contact),
+                ContactLookupStatus.NotFound => Results.NotFound(new { error = "Không tìm thấy VĐV." }),
+                ContactLookupStatus.Ambiguous => Results.Conflict(new
+                {
+                    error = distanceId is null ? "BIB bị trùng. Vui lòng chọn cự ly (distanceId)."
+                        : "BIB bị trùng trong cùng cự ly. Vui lòng liên hệ BTC."
+                }),
+                _ => Results.Forbid()
+            };
+        })
+            .WithSummary("Tra cứu liên hệ khẩn cấp của VĐV theo BIB")
+            .WithDescription("Chỉ Race-staff Active của giải. Nếu BIB trùng giữa các cự ly, truyền thêm distanceId.")
+            .Produces<RunnerEmergencyContactDto>()
+            .Produces(400).Produces(401).Produces(403).Produces(404).Produces(409);
+
         userApi.MapGet("/staff/me", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListMyStaffAssignmentsQuery(), ct)))
             .WithSummary("Các giải staff/volunteer đang được assign (Active)");
