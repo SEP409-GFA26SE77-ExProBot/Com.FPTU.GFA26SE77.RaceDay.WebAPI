@@ -115,6 +115,10 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.MerchandiseJson)
                 .HasColumnType("jsonb");
 
+            entity.Property(x => x.ApparelJson)
+                .HasColumnType("jsonb")
+                .HasDefaultValueSql("'{}'::jsonb");
+
             entity.Property(x => x.RulesJson)
                 .HasColumnType("jsonb");
 

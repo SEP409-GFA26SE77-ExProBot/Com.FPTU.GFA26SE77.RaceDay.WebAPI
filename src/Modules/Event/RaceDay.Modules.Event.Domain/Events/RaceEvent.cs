@@ -28,6 +28,8 @@ public sealed class RaceEvent : AggregateRoot
     public string TicketPricingJson { get; private set; } = "{}";
     /// <summary>EventDoc merchandise JSON.</summary>
     public string MerchandiseJson { get; private set; } = "{}";
+    /// <summary>Organizer apparel designs and shirt sizes JSON.</summary>
+    public string ApparelJson { get; private set; } = "{}";
     /// <summary>EventDoc rules JSON.</summary>
     public string RulesJson { get; private set; } = "{}";
     public string? Description { get; private set; }
@@ -188,6 +190,13 @@ public sealed class RaceEvent : AggregateRoot
             RegistrationClosesAtUtc,
             requireRegistrationWindow: normalized != "{}");
         TicketPricingJson = normalized;
+        Touch();
+    }
+
+    public void SetApparelJson(string apparelJson)
+    {
+        EnsureEditable();
+        ApparelJson = string.IsNullOrWhiteSpace(apparelJson) ? "{}" : apparelJson;
         Touch();
     }
 

@@ -57,6 +57,13 @@ public static class EventModule
             Results.Ok(await mediator.Send(new GetRaceEventByIdQuery(eventId), ct)))
             .WithSummary("Chi tiết giải public");
 
+        publicApi.MapGet("/{eventId:guid}/apparel", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetPublicEventApparelQuery(eventId), ct)))
+            .WithSummary("Mẫu áo, size áo và mẫu BIB public của giải")
+            .WithDescription("Trả imageUrl và backImageUrl để Runner xem mẫu áo; chỉ xem được giải đã public.")
+            .Produces<EventApparelDto>();
+
         publicApi.MapGet("/packages/catalog", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetPackageCatalogQuery(), ct)))
             .WithSummary("Bảng giá gói sự kiện (public) — promo codes from DB");
@@ -132,7 +139,7 @@ public static class EventModule
             {
                 return Results.BadRequest(new
                 {
-                    message = "purpose không hợp lệ. Dùng: banner | document (mặc định document)."
+                    message = "purpose không hợp lệ. Dùng: banner | document (mặc định) | shirt | bib."
                 });
             }
 
@@ -146,10 +153,10 @@ public static class EventModule
             return Results.Ok(stored);
         })
         .DisableAntiforgery()
-        .WithSummary("Organizer upload → fileUrl (banner hoặc hồ sơ)")
+        .WithSummary("Organizer upload → fileUrl (banner, hồ sơ, mẫu áo hoặc BIB)")
         .WithDescription(
             "Query purpose=banner → folder event-banners; "
-            + "purpose=document (default) → event-docs. "
+            + "purpose=document (default) → event-docs; purpose=shirt|bib → event-apparel. "
             + "Runner giấy khám: POST /api/v1/event/uploads → health-certs.");
 
         organizerApi.MapPost("/", async (CreateRaceEventCommand command, IMediator mediator, CancellationToken ct) =>
@@ -367,6 +374,21 @@ public static class EventModule
             .WithDescription("Body { message (≤ 2000), evidenceLinks? (≤ 5 URL http/https) }. Mỗi lần đình chỉ chỉ một đơn chờ; "
                 + "bị từ chối thì gửi đơn mới.")
             .Produces<OrganizerSuspensionDto>();
+
+        organizerApi.MapGet("/{eventId:guid}/apparel", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetEventApparelQuery(eventId), ct)))
+            .WithSummary("Mẫu áo, size áo và mẫu thiết kế BIB")
+            .WithDescription("Đọc cấu hình thiết kế apparel; độc lập với cấu hình dải số BIB.")
+            .Produces<EventApparelDto>();
+
+        organizerApi.MapPut("/{eventId:guid}/apparel", async (
+            Guid eventId, ReplaceEventApparelRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib), ct)))
+            .WithSummary("Thay thế cấu hình mẫu áo, size áo và mẫu BIB")
+            .WithDescription("Body gồm shirt (name, description, imageUrl, backImageUrl, availableSizes) và bib (name, description, imageUrl). Ảnh tải lên qua POST /organizer/uploads?purpose=shirt|bib.")
+            .Accepts<ReplaceEventApparelRequest>("application/json")
+            .Produces<EventApparelDto>();
 
         organizerApi.MapPut("/{eventId:guid}/bib-configs", async (
             Guid eventId, ReplaceDistanceBibConfigsRequest body, IMediator mediator, CancellationToken ct) =>
@@ -1099,6 +1121,7 @@ public static class EventModule
         {
             "" or "document" or "doc" or "docs" => "event-docs",
             "banner" or "image" or "cover" => "event-banners",
+            "shirt" or "bib" => "event-apparel",
             _ => null
         };
 
@@ -1204,6 +1227,10 @@ public static class EventModule
 
     private sealed record ReplaceDistanceBibConfigsRequest(
         IReadOnlyList<DistanceBibConfigInput> Distances);
+
+    private sealed record ReplaceEventApparelRequest(
+        EventShirtDesignDto? Shirt,
+        EventBibDesignDto? Bib);
 
     private sealed record CreateRegistrationRequest(
         Guid DistanceId,
