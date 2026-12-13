@@ -53,6 +53,13 @@ public static class EventModule
             Results.Ok(await mediator.Send(new ListPublicEventsQuery(), ct)))
             .WithSummary("Danh sách giải public (đã duyệt / mở ĐK)");
 
+        // Không bắt đăng nhập: có token hợp lệ thì bỏ giải do chính user tổ chức (lọc ở DB).
+        publicApi.MapGet("/discover", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListDiscoverableEventsQuery(), ct)))
+            .WithSummary("Danh sách giải public để khám phá, trừ giải do chính người gọi tổ chức")
+            .WithDescription("Giống GET /api/v1/event nhưng loại giải có organizerUserId = user_id trong token. Khách chưa đăng nhập nhận đủ danh sách public.")
+            .Produces<IReadOnlyList<RaceEventListItemDto>>();
+
         publicApi.MapGet("/{eventId:guid}", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetRaceEventByIdQuery(eventId), ct)))
             .WithSummary("Chi tiết giải public");
