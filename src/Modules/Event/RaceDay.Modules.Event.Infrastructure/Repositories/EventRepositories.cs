@@ -39,6 +39,19 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
             .OrderBy(x => x.EventDate)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<RaceEvent>> ListDiscoverableAsync(
+        Guid? excludeOrganizerUserId,
+        CancellationToken cancellationToken = default)
+        => await db.RaceEvents
+            .Include(x => x.Distances)
+            .Where(x => x.Status == RaceEventStatus.Approved
+                        || x.Status == RaceEventStatus.RegistrationOpen
+                        || x.Status == RaceEventStatus.Closed
+                        || x.Status == RaceEventStatus.Completed)
+            .Where(x => excludeOrganizerUserId == null || x.OrganizerUserId != excludeOrganizerUserId)
+            .OrderBy(x => x.EventDate)
+            .ToListAsync(cancellationToken);
+
     public async Task<(IReadOnlyList<RaceEvent> Items, int Total)> ListForManagerAsync(
         RaceEventStatus? status,
         string? search,

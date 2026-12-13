@@ -13,6 +13,8 @@ public interface IRaceEventRepository
     Task<RaceEvent?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListByStatusAsync(RaceEventStatus status, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListPublicAsync(CancellationToken cancellationToken = default);
+    /// <summary>Giải public trừ giải do <paramref name="excludeOrganizerUserId"/> tổ chức (null = không loại giải nào).</summary>
+    Task<IReadOnlyList<RaceEvent>> ListDiscoverableAsync(Guid? excludeOrganizerUserId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
     /// <summary>Manager list: every status except Draft (or one status), newest event date first. Search = name, location, organizer name/email.</summary>
     Task<(IReadOnlyList<RaceEvent> Items, int Total)> ListForManagerAsync(
