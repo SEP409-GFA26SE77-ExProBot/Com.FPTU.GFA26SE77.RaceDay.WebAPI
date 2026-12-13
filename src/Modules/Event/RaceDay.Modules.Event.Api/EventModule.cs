@@ -959,6 +959,10 @@ public static class EventModule
             Results.Ok(await mediator.Send(new GetRaceEventByIdQuery(eventId), ct)))
             .WithSummary("Chi tiết giải kể cả chưa public (Manager)");
 
+        managerApi.MapGet("/{eventId:guid}/staff", async (Guid eventId, string? role, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListManagerEventStaffQuery(eventId, role), ct)))
+            .WithSummary("Danh sách nhân sự của giải (Manager xem khi xét duyệt)");
+
         managerApi.MapPost("/{eventId:guid}/approve", async (
             Guid eventId, ApproveEventRequest? body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ApproveRaceEventCommand(eventId, body?.OpenRegistration ?? false), ct)))

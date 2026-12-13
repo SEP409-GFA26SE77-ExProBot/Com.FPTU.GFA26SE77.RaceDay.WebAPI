@@ -3,6 +3,7 @@ using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.Events.Update;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -211,5 +212,66 @@ public sealed class DistancePricingWindowValidationTests
         var ex = await Assert.ThrowsAsync<DomainException>(() =>
             handler.Handle(new SubmitRaceEventCommand(race.Id), CancellationToken.None));
         Assert.Contains("thời điểm mở và đóng đăng ký", ex.Message);
+    }
+
+    private static RaceEvent CreateReadyDraftEvent()
+    {
+        var race = CreateDraftEvent(withWindow: true);
+        var dist = EventDistance.Create(race.Id, "10K", 10, 100, 500_000m);
+        dist.SetBibConfig("10", 1, 100);
+        race.ReplaceDistances([dist]);
+        race.ReplaceDocuments([
+            EventDocument.Create(race.Id, "official-letter", "Official letter", "a.pdf", "/a.pdf", true),
+            EventDocument.Create(race.Id, "security", "Security", "b.pdf", "/b.pdf", true)
+        ]);
+        return race;
+    }
+
+    [Fact]
+    public async Task SubmitRaceEventCommand_Requires_Both_RaceStaff_And_Photographer()
+    {
+        var race = CreateReadyDraftEvent();
+        var repo = Substitute.For<IRaceEventRepository>();
+        var current = Substitute.For<ICurrentUserAccessor>();
+        var staffRepo = Substitute.For<IEventStaffMemberRepository>();
+        current.UserId.Returns(OrganizerId);
+        repo.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
+
+        var raceStaffOnly = EventStaffMember.AddDirect(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn", null, null, null);
+        var revokedPhotographer = EventStaffMember.AddDirect(race.Id, EventStaffRole.Photographer, "Photo Revoked", "p0@test.vn", null, null, null);
+        revokedPhotographer.Revoke();
+        staffRepo.ListByEventAsync(race.Id, null, Arg.Any<CancellationToken>())
+            .Returns([raceStaffOnly, revokedPhotographer]);
+
+        var handler = new SubmitRaceEventCommandHandler(
+            repo, current, Substitute.For<IEventUnitOfWork>(), Substitute.For<IEventBus>(), staffRepo);
+
+        var ex = await Assert.ThrowsAsync<DomainException>(() =>
+            handler.Handle(new SubmitRaceEventCommand(race.Id), CancellationToken.None));
+        Assert.Contains("Photographer", ex.Message);
+    }
+
+    [Fact]
+    public async Task SubmitRaceEventCommand_Succeeds_When_RaceStaff_And_Photographer_Exist()
+    {
+        var race = CreateReadyDraftEvent();
+        var repo = Substitute.For<IRaceEventRepository>();
+        var current = Substitute.For<ICurrentUserAccessor>();
+        var staffRepo = Substitute.For<IEventStaffMemberRepository>();
+        var uow = Substitute.For<IEventUnitOfWork>();
+        current.UserId.Returns(OrganizerId);
+        repo.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
+
+        var raceStaff = EventStaffMember.AddDirect(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn", null, null, null);
+        var photographer = EventStaffMember.Invite(race.Id, EventStaffRole.Photographer, "p@test.vn", "Photo A", null, null, null);
+        staffRepo.ListByEventAsync(race.Id, null, Arg.Any<CancellationToken>())
+            .Returns([raceStaff, photographer]);
+
+        var handler = new SubmitRaceEventCommandHandler(
+            repo, current, uow, Substitute.For<IEventBus>(), staffRepo);
+
+        var result = await handler.Handle(new SubmitRaceEventCommand(race.Id), CancellationToken.None);
+        Assert.Equal("pending", result.Status);
+        await uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 }
