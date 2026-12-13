@@ -20,6 +20,10 @@ public interface IPaymentRepository
     Task<PaymentOrder?> GetByOrderCodeForUpdateAsync(long orderCode, CancellationToken cancellationToken = default);
     Task<PaymentOrder?> GetPendingByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default);
     Task<PaymentOrder?> GetPendingByReferenceAsync(PaymentPurpose purpose, Guid referenceId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn gốc (không phải đơn con) đã Paid gần nhất theo tham chiếu.</summary>
+    Task<PaymentOrder?> GetPaidByReferenceAsync(PaymentPurpose purpose, Guid referenceId, CancellationToken cancellationToken = default);
+    /// <summary>Khoá advisory theo tham chiếu tới hết transaction hiện tại (cần transaction đang mở).</summary>
+    Task AcquireReferenceLockAsync(Guid referenceId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PaymentOrder>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
     /// <summary>Đơn con (1 / VĐV) của thanh toán nhóm.</summary>
     Task<IReadOnlyList<PaymentOrder>> ListChildrenAsync(Guid parentPaymentId, CancellationToken cancellationToken = default);
@@ -408,77 +412,159 @@ public sealed class CreateGroupCheckoutCommandHandler(
         }
 
         var ttl = CheckoutPendingGuard.ResolveTtlMinutes(configuration);
-        var existing = await payments.GetPendingByReferenceAsync(
-            PaymentPurpose.RegistrationGroup, request.GroupId, cancellationToken);
-        if (existing is not null)
+
+        // Tuần tự hoá theo GroupId: khoá advisory trong transaction để 2 request checkout
+        // đồng thời (bấm 2 lần, 2 tab) không cùng tạo đơn cha + link PayOS.
+        var outcome = await unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            var outcome = await CheckoutPendingGuard.EvaluateAsync(existing, payOs, ttl, cancellationToken);
-            if (outcome == CheckoutPendingGuard.PendingOutcome.AlreadyPaid)
+            await payments.AcquireReferenceLockAsync(request.GroupId, ct);
+
+            // Đơn cha đã Paid nhưng module Event có thể chưa nhận PaymentCompleted
+            // (publish chạy sau commit) → tuyệt đối không tạo link mới.
+            var paid = await payments.GetPaidByReferenceAsync(
+                PaymentPurpose.RegistrationGroup, request.GroupId, ct);
+            if (paid is not null)
             {
+                return GroupCheckoutOutcome.Paid(paid, confirmFirst: false);
+            }
+
+            var existing = await payments.GetPendingByReferenceAsync(
+                PaymentPurpose.RegistrationGroup, request.GroupId, ct);
+            if (existing is not null)
+            {
+                var pending = await EvaluateGroupPendingAsync(existing, ttl, ct);
+                if (pending == CheckoutPendingGuard.PendingOutcome.AlreadyPaid)
+                {
+                    return GroupCheckoutOutcome.Paid(existing, confirmFirst: true);
+                }
+
+                if (pending == CheckoutPendingGuard.PendingOutcome.Reuse)
+                {
+                    var createRaw = existing.Transactions
+                        .OrderByDescending(t => t.CreatedAtUtc)
+                        .FirstOrDefault(t => t.TransactionType == "create_link")
+                        ?.RawResponseJson;
+                    return GroupCheckoutOutcome.Done(
+                        PaymentDtoMapper.ToDto(existing, PaymentDtoMapper.TryParseVietQrFromRaw(createRaw)));
+                }
+
+                // Recreate / ContinueCreate: bỏ đơn cũ + đơn con, tạo bộ mới.
+                if (existing.Status == PaymentStatus.Pending)
+                {
+                    existing.MarkExpired();
+                }
+
+                payments.Update(existing);
+                foreach (var oldChild in await payments.ListChildrenAsync(existing.Id, ct))
+                {
+                    oldChild.MarkExpiredOrCancelledWithParent(PaymentStatus.Expired);
+                    payments.Update(oldChild);
+                }
+
+                await unitOfWork.SaveChangesAsync(ct);
+            }
+
+            var total = info.Items.Sum(i => i.Amount);
+            var amountVnd = (int)Math.Round(total, MidpointRounding.AwayFromZero);
+            if (amountVnd < 1000)
+            {
+                throw new DomainException("Số tiền PayOS tối thiểu 1000 VND.");
+            }
+
+            var orderCode = GenerateOrderCode();
+            var parent = PaymentOrder.CreateForGroup(request.GroupId, info.OwnerUserId, total, info.Currency, orderCode);
+            await payments.AddAsync(parent, ct);
+            for (var i = 0; i < info.Items.Count; i++)
+            {
+                var item = info.Items[i];
+                // Mã đơn con suy ra từ đơn cha (không gửi PayOS) — duy nhất nhờ hậu tố thứ tự.
+                var child = PaymentOrder.CreateGroupItem(parent, item.RegistrationId, item.Amount, orderCode * 100 + i + 1);
+                await payments.AddAsync(child, ct);
+            }
+
+            // Live PayOS: description tối đa 9 ký tự với TK không liên kết.
+            var desc = $"NHOM{info.Items.Count}";
+            var created = await payOs.CreatePaymentLinkAsync(
+                new PayOsCreateRequest(parent.OrderCode, amountVnd, desc, request.ReturnUrl, request.CancelUrl, parent.Id),
+                ct);
+
+            parent.AttachCheckout(created.CheckoutUrl, created.PaymentLinkId);
+            var createTx = PaymentTransaction.Create(
+                parent.Id,
+                $"create-{parent.OrderCode}",
+                created.PaymentLinkId,
+                "create_link",
+                PaymentTransactionStatus.Created,
+                parent.Amount,
+                created.RawResponseJson);
+            parent.AddTransaction(createTx);
+            payments.AddTransaction(createTx);
+            return GroupCheckoutOutcome.Done(PaymentDtoMapper.ToDto(parent, created));
+        }, cancellationToken);
+
+        if (outcome.PaidPayment is { } paidPayment)
+        {
+            if (outcome.ConfirmFirst)
+            {
+                // PayOS báo PAID cho đơn còn Pending → ghi nhận (ngoài khoá, transaction riêng).
                 await mediator.Send(
-                    new ConfirmPaymentPaidCommand(existing.Id, existing.OrderCode, existing.TransactionReference, null),
+                    new ConfirmPaymentPaidCommand(paidPayment.Id, paidPayment.OrderCode, paidPayment.TransactionReference, null),
                     cancellationToken);
-                throw new DomainException("Nhóm đã được thanh toán. Vui lòng tải lại trang.");
             }
 
-            if (outcome == CheckoutPendingGuard.PendingOutcome.Reuse)
-            {
-                var createRaw = existing.Transactions
-                    .OrderByDescending(t => t.CreatedAtUtc)
-                    .FirstOrDefault(t => t.TransactionType == "create_link")
-                    ?.RawResponseJson;
-                return PaymentDtoMapper.ToDto(existing, PaymentDtoMapper.TryParseVietQrFromRaw(createRaw));
-            }
+            throw new DomainException("Nhóm đã được thanh toán, hệ thống đang xác nhận vé. Vui lòng tải lại trang sau ít giây.");
+        }
 
-            // Recreate / ContinueCreate: bỏ đơn cũ + đơn con, tạo bộ mới.
+        return outcome.Dto!;
+    }
+
+    /// <summary>
+    /// Như <see cref="CheckoutPendingGuard.EvaluateAsync"/> nhưng KHÔNG tạo link mới khi PayOS vẫn báo
+    /// link cũ chưa kết thúc (PENDING / PROCESSING / không gọi được): QR cũ vẫn trả được tiền, tạo link
+    /// thứ hai sẽ mở đường cho thanh toán trùng. Chỉ tạo lại khi PayOS báo EXPIRED / CANCELLED.
+    /// </summary>
+    private async Task<CheckoutPendingGuard.PendingOutcome> EvaluateGroupPendingAsync(
+        PaymentOrder existing,
+        int ttl,
+        CancellationToken ct)
+    {
+        if (payOs.IsMock || string.IsNullOrWhiteSpace(existing.CheckoutUrl))
+        {
+            return await CheckoutPendingGuard.EvaluateAsync(existing, payOs, ttl, ct);
+        }
+
+        PayOsPaymentLinkInfo? link;
+        try
+        {
+            link = await payOs.GetPaymentLinkAsync(existing.OrderCode, ct);
+        }
+        catch (DomainException)
+        {
+            throw;
+        }
+        catch
+        {
+            return CheckoutPendingGuard.PendingOutcome.Reuse;
+        }
+
+        if (link is not null && CheckoutPendingGuard.IsPaidPayOsStatus(link.Status))
+        {
+            return CheckoutPendingGuard.PendingOutcome.AlreadyPaid;
+        }
+
+        if (link is not null && CheckoutPendingGuard.IsTerminalPayOsStatus(link.Status))
+        {
             existing.MarkExpired();
-            payments.Update(existing);
-            foreach (var oldChild in await payments.ListChildrenAsync(existing.Id, cancellationToken))
-            {
-                oldChild.MarkExpiredOrCancelledWithParent(PaymentStatus.Expired);
-                payments.Update(oldChild);
-            }
-
-            await unitOfWork.SaveChangesAsync(cancellationToken);
+            return CheckoutPendingGuard.PendingOutcome.Recreate;
         }
 
-        var total = info.Items.Sum(i => i.Amount);
-        var amountVnd = (int)Math.Round(total, MidpointRounding.AwayFromZero);
-        if (amountVnd < 1000)
-        {
-            throw new DomainException("Số tiền PayOS tối thiểu 1000 VND.");
-        }
+        return CheckoutPendingGuard.PendingOutcome.Reuse;
+    }
 
-        var orderCode = GenerateOrderCode();
-        var parent = PaymentOrder.CreateForGroup(request.GroupId, info.OwnerUserId, total, info.Currency, orderCode);
-        await payments.AddAsync(parent, cancellationToken);
-        for (var i = 0; i < info.Items.Count; i++)
-        {
-            var item = info.Items[i];
-            // Mã đơn con suy ra từ đơn cha (không gửi PayOS) — duy nhất nhờ hậu tố thứ tự.
-            var child = PaymentOrder.CreateGroupItem(parent, item.RegistrationId, item.Amount, orderCode * 100 + i + 1);
-            await payments.AddAsync(child, cancellationToken);
-        }
-
-        // Live PayOS: description tối đa 9 ký tự với TK không liên kết.
-        var desc = $"NHOM{info.Items.Count}";
-        var created = await payOs.CreatePaymentLinkAsync(
-            new PayOsCreateRequest(parent.OrderCode, amountVnd, desc, request.ReturnUrl, request.CancelUrl, parent.Id),
-            cancellationToken);
-
-        parent.AttachCheckout(created.CheckoutUrl, created.PaymentLinkId);
-        var createTx = PaymentTransaction.Create(
-            parent.Id,
-            $"create-{parent.OrderCode}",
-            created.PaymentLinkId,
-            "create_link",
-            PaymentTransactionStatus.Created,
-            parent.Amount,
-            created.RawResponseJson);
-        parent.AddTransaction(createTx);
-        payments.AddTransaction(createTx);
-        await unitOfWork.SaveChangesAsync(cancellationToken);
-        return PaymentDtoMapper.ToDto(parent, created);
+    private sealed record GroupCheckoutOutcome(PaymentDto? Dto, PaymentOrder? PaidPayment, bool ConfirmFirst)
+    {
+        public static GroupCheckoutOutcome Done(PaymentDto dto) => new(dto, null, false);
+        public static GroupCheckoutOutcome Paid(PaymentOrder payment, bool confirmFirst) => new(null, payment, confirmFirst);
     }
 
     private static long GenerateOrderCode()
@@ -730,6 +816,7 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
             {
                 payment.MarkExpired();
                 payments.Update(payment);
+                await GroupPaymentCascade.SyncChildrenAsync(payments, payment, cancellationToken);
                 await unitOfWork.SaveChangesAsync(cancellationToken);
             }
 
@@ -764,6 +851,7 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
         {
             payment.MarkExpired();
             payments.Update(payment);
+            await GroupPaymentCascade.SyncChildrenAsync(payments, payment, cancellationToken);
             await unitOfWork.SaveChangesAsync(cancellationToken);
         }
 

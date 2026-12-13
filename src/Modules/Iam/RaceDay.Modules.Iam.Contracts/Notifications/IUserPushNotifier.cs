@@ -22,4 +22,8 @@ public interface IUserContactQuery
     Task<IReadOnlyDictionary<Guid, string>> GetEmailsByUserIdsAsync(
         IReadOnlyCollection<Guid> userIds,
         CancellationToken cancellationToken = default);
+
+    /// <summary>CCCD / hộ chiếu đã lưu trong hồ sơ tài khoản (null nếu chưa nhập).</summary>
+    Task<string?> GetIdNumberAsync(Guid userId, CancellationToken cancellationToken = default)
+        => Task.FromResult<string?>(null);
 }

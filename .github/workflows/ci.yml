@@ -55,6 +55,9 @@ jobs:
             dotnet test "$proj" --no-restore -c Release --verbosity minimal
           done
 
+      - name: Run Payment integration tests (Postgres via Testcontainers)
+        run: dotnet test tests/RaceDay.Modules.Payment.IntegrationTests/RaceDay.Modules.Payment.IntegrationTests.csproj --no-restore -c Release --verbosity minimal
+
   docker-build-check:
     runs-on: ubuntu-latest
 

@@ -108,7 +108,7 @@ public sealed class RegistrationGroupCheckoutInfoQuery(EventDbContext db, IRegis
 
         var status = group.Status switch
         {
-            RegistrationGroupStatus.Paid => "paid",
+            RegistrationGroupStatus.Paid or RegistrationGroupStatus.PartiallyRefunded => "paid",
             RegistrationGroupStatus.Cancelled => "cancelled",
             _ => items.Count > 0 && items.All(i => i.RegistrationStatus == "cancelled") ? "cancelled" : "pending_payment"
         };

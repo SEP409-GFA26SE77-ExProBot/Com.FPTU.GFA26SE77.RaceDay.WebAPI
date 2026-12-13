@@ -144,6 +144,7 @@ public static class PaymentModule
             var payment = await payments.GetByIdAsync(paymentId, ct)
                 ?? throw new InvalidOperationException("Payment not found");
             payment.MarkCancelled();
+            await GroupPaymentCascade.SyncChildrenAsync(payments, payment, ct);
             await uow.SaveChangesAsync(ct);
             return Results.Ok(PaymentDtoMapper.ToDto(payment));
         })

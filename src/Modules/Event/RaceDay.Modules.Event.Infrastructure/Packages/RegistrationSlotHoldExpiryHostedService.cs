@@ -60,19 +60,32 @@ public sealed class RegistrationSlotHoldExpiryHostedService(
             return;
         }
 
-        var distanceIds = expired.Select(r => r.DistanceId).Distinct().ToList();
-        var distances = await db.Distances
-            .Where(d => distanceIds.Contains(d.Id))
-            .ToDictionaryAsync(d => d.Id, ct);
+        // Nhóm: hết hạn 1 người = hết hạn cả nhóm (cùng hạn giữ chỗ). Gom đủ thành viên còn chờ TT
+        // (kể cả khi lô 100 dòng cắt ngang nhóm) và chuyển nhóm sang Cancelled.
+        var groupIds = expired.Where(r => r.GroupId != null).Select(r => r.GroupId!.Value).Distinct().ToList();
+        if (groupIds.Count > 0)
+        {
+            var known = expired.Select(r => r.Id).ToHashSet();
+            var groupMates = await db.Registrations
+                .Where(r => r.GroupId != null && groupIds.Contains(r.GroupId.Value)
+                            && r.Status == RegistrationStatus.PendingPayment)
+                .ToListAsync(ct);
+            expired.AddRange(groupMates.Where(r => !known.Contains(r.Id)));
+        }
 
         var released = 0;
         foreach (var reg in expired)
         {
-            if (distances.TryGetValue(reg.DistanceId, out var distance))
-            {
-                distance.DecrementRegistered();
-            }
-            else
+            // Nhả slot nguyên tử (UPDATE có điều kiện + trừ RegisteredCount bằng SQL): không trừ hai lần khi
+            // chủ nhóm hủy nhóm cùng lúc, và không ghi đè RegisteredCount bằng giá trị cũ trong bộ nhớ.
+            var claimed = await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE event.event_registrations
+                SET "SlotHeldUntilUtc" = NULL
+                WHERE "Id" = {reg.Id} AND "Status" = 'PendingPayment' AND "SlotHeldUntilUtc" IS NOT NULL
+                """,
+                ct);
+            if (claimed > 0)
             {
                 await db.Database.ExecuteSqlInterpolatedAsync(
                     $"""
@@ -82,9 +95,33 @@ public sealed class RegistrationSlotHoldExpiryHostedService(
                     """,
                     ct);
             }
+            else
+            {
+                // Không giành được: đơn đã được thanh toán / hủy ở luồng khác → không ghi đè trạng thái.
+                var current = await db.Registrations.AsNoTracking()
+                    .Where(r => r.Id == reg.Id)
+                    .Select(r => r.Status)
+                    .FirstOrDefaultAsync(ct);
+                if (current != RegistrationStatus.PendingPayment)
+                {
+                    db.Entry(reg).State = EntityState.Detached;
+                    continue;
+                }
+            }
 
             reg.CancelUnpaid();
             released++;
+        }
+
+        if (groupIds.Count > 0)
+        {
+            var groups = await db.RegistrationGroups
+                .Where(g => groupIds.Contains(g.Id) && g.Status == RegistrationGroupStatus.PendingPayment)
+                .ToListAsync(ct);
+            foreach (var group in groups)
+            {
+                group.Cancel();
+            }
         }
 
         await db.SaveChangesAsync(ct);

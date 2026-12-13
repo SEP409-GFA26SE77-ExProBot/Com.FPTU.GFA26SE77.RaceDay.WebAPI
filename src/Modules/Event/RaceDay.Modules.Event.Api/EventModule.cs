@@ -829,7 +829,7 @@ public static class EventModule
             "Body { members: [{ distanceId, isSelf, fullName, email, phone, dateOfBirth, gender, idNumber, heightCm, weightKg, "
             + "bloodType, emergencyName, emergencyPhone, shirtType, shirtSize, shirtColor, medicalCodes, healthCertFileName, healthCertUrl }], "
             + "liabilityAccepted }. 2–10 người; người được đăng ký hộ không cần tài khoản, bắt buộc CCCD; mỗi CCCD 1 cự ly / giải. "
-            + "Thiếu chỗ ở 1 cự ly → không tạo đơn nào. Tiếp: POST /api/v1/payments/checkout/group.")
+            + "Thiếu chỗ ở 1 cự ly → không tạo đơn nào. Tiếp: POST /api/v1/payment/checkout/group.")
         .Produces<RegistrationGroupDto>(StatusCodes.Status201Created);
 
         userApi.MapGet("/registration-groups/{groupId:guid}", async (Guid groupId, IMediator mediator, CancellationToken ct) =>

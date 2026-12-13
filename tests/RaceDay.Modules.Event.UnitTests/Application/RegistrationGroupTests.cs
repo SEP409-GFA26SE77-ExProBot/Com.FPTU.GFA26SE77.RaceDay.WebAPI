@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Configuration;
+﻿using Microsoft.Extensions.Configuration;
 using NSubstitute;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Registrations;
@@ -13,9 +13,9 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 public class RegistrationGroupTests
 {
     private static readonly Guid OrganizerId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-    private static readonly Guid OwnerId = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
+    internal static readonly Guid OwnerId = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
 
-    private static RaceEvent OpenRace(int capacity = 500)
+    internal static RaceEvent OpenRace(int capacity = 500)
     {
         var race = RaceEvent.CreateDraft(
             OrganizerId, "Fansipan Sky Race", "Sa Pa", new DateOnly(2027, 12, 14),
@@ -36,7 +36,7 @@ public class RegistrationGroupTests
         return race;
     }
 
-    private static GroupMemberInput Member(Guid distanceId, string idNumber, bool isSelf = false, string name = "Khách") => new(
+    internal static GroupMemberInput Member(Guid distanceId, string idNumber, bool isSelf = false, string name = "Khách") => new(
         distanceId, isSelf, name, "k@example.com", "0901111222", new DateOnly(1995, 1, 1), "Nam", idNumber,
         170, 60, "O+", "Ba", "0912345678", null, "M", null, ["none"], null, null);
 

@@ -101,6 +101,14 @@ public interface IEventRegistrationRepository
         CancellationToken cancellationToken = default);
     Task AddAsync(EventRegistration registration, CancellationToken cancellationToken = default);
     void Update(EventRegistration registration);
+
+    /// <summary>
+    /// Giành quyền nhả chỗ đang giữ của đơn chờ TT (UPDATE có điều kiện, nguyên tử).
+    /// true = lần gọi này là lần duy nhất được nhả slot → caller gọi <c>ReleaseDistanceSlotAsync</c>.
+    /// Hai luồng hủy cùng lúc (hủy nhóm + job hết hạn) không trừ RegisteredCount hai lần.
+    /// </summary>
+    Task<bool> TryClaimSlotHoldAsync(Guid registrationId, CancellationToken cancellationToken = default)
+        => Task.FromResult(true);
 }
 
 public interface IRegistrationGroupRepository

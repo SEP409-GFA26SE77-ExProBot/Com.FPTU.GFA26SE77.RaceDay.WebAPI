@@ -199,7 +199,8 @@ public sealed class CreateRegistrationCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
-    IConfiguration configuration) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
+    IConfiguration configuration,
+    IUserContactQuery? userContacts = null) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(CreateRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -217,7 +218,7 @@ public sealed class CreateRegistrationCommandHandler(
         var mine = await registrations.ListByUserAsync(userId, cancellationToken);
         // Rejected cũ (chưa kịp cancel) vẫn chặn tạo đơn mới — ưu tiên hết Rejected → Cancelled qua auto-refund.
         var rejectedPaid = mine.FirstOrDefault(x =>
-            x.EventId == request.EventId && x.Status == RegistrationStatus.Rejected);
+            x.EventId == request.EventId && !x.IsProxy && x.Status == RegistrationStatus.Rejected);
         if (rejectedPaid is not null)
         {
             throw new DomainException(
@@ -226,6 +227,11 @@ public sealed class CreateRegistrationCommandHandler(
 
         var now = DateTime.UtcNow;
         var active = await registrations.ListActiveByUserEventAsync(request.EventId, userId, cancellationToken);
+        if (active.Any(x => x.GroupId is not null && x.Status == RegistrationStatus.PendingPayment))
+        {
+            throw new DomainException(PendingGroupGuard.Message);
+        }
+
         var sameDistance = active.FirstOrDefault(x => x.DistanceId == request.DistanceId);
         if (sameDistance is not null)
         {
@@ -247,6 +253,9 @@ public sealed class CreateRegistrationCommandHandler(
                 throw new DomainException("Bạn đã đăng ký cự ly này.");
             }
         }
+
+        // Đăng ký cho chính mình: CCCD phải là CCCD trong hồ sơ tài khoản (nếu đã lưu).
+        await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
 
         // 1 người 1 cự ly / giải theo CCCD: chặn khi CCCD đã có đơn (đăng ký hộ trong nhóm hoặc tài khoản khác).
         var normalizedId = RunnerIdNumber.Normalize(request.IdNumber);
@@ -684,7 +693,8 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
     IEmailSender emailSender,
     ILogger<ResubmitRejectedRegistrationCommandHandler> logger,
     IUserPushNotifier? pushNotifier = null,
-    IUserNotificationRepository? inbox = null)
+    IUserNotificationRepository? inbox = null,
+    IUserContactQuery? userContacts = null)
     : IRequestHandler<ResubmitRejectedRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(
@@ -704,6 +714,11 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             ?? throw new DomainException("Không tìm thấy giải.");
 
         race.EnsureAcceptsRegistration();
+
+        if (!reg.IsProxy && reg.UserId == userId)
+        {
+            await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
+        }
 
         var medicalJson = JsonSerializer.Serialize(request.MedicalCodes ?? Array.Empty<string>());
         reg.UpdateProfileAndResubmit(

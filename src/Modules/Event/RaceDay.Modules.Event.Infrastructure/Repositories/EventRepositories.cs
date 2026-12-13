@@ -275,13 +275,16 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         Guid distanceId,
         Guid userId,
         CancellationToken cancellationToken = default)
-        => db.Registrations.FirstOrDefaultAsync(
-            x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId,
-            cancellationToken);
+        // Chỉ đơn chính chủ (đơn đăng ký hộ dùng chung UserId của chủ nhóm); ưu tiên đơn còn hiệu lực.
+        => db.Registrations
+            .Where(x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId && !x.IsProxy)
+            .OrderBy(x => x.Status == RegistrationStatus.Cancelled || x.Status == RegistrationStatus.Rejected)
+            .ThenByDescending(x => x.CreatedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public Task<bool> ExistsForUserDistanceAsync(Guid eventId, Guid distanceId, Guid userId, CancellationToken cancellationToken = default)
         => db.Registrations.AnyAsync(
-            x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId
+            x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId && !x.IsProxy
                  && x.Status != RegistrationStatus.Cancelled && x.Status != RegistrationStatus.Rejected,
             cancellationToken);
 
@@ -309,9 +312,11 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
 
         var ids = normalizedIdNumbers.Distinct().ToArray();
         return await db.Registrations
+            // Dòng chèn bằng SQL (seed) có thể chưa có IdNumberNormalized → chuẩn hoá IdNumber ngay trong truy vấn.
             .Where(x => x.EventId == eventId
-                        && x.IdNumberNormalized != null
-                        && ids.Contains(x.IdNumberNormalized)
+                        && (x.IdNumberNormalized != null || x.IdNumber != null)
+                        && ids.Contains(x.IdNumberNormalized
+                                        ?? x.IdNumber!.Replace(" ", "").Replace(".", "").Replace("-", "").ToUpper())
                         && x.Status != RegistrationStatus.Cancelled
                         && x.Status != RegistrationStatus.Rejected)
             .ToListAsync(cancellationToken);
@@ -445,6 +450,7 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         => await db.Registrations.FirstOrDefaultAsync(
             x => x.EventId == eventId
                  && x.UserId == userId
+                 && !x.IsProxy
                  && (x.Status == RegistrationStatus.Confirmed || x.Status == RegistrationStatus.Finished),
             cancellationToken);
 
@@ -456,11 +462,25 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         Guid userId,
         CancellationToken cancellationToken = default)
         => db.Registrations.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.UserId == userId
+            .Where(x => x.EventId == eventId && x.UserId == userId && !x.IsProxy
                 && x.Status == RegistrationStatus.Finished && x.RaceStatus == RaceStatus.Finished && x.FinishedAtUtc != null)
             .OrderByDescending(x => x.FinishedAtUtc)
             .ThenByDescending(x => x.Id)
             .FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<bool> TryClaimSlotHoldAsync(Guid registrationId, CancellationToken cancellationToken = default)
+    {
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE event.event_registrations
+            SET "SlotHeldUntilUtc" = NULL
+            WHERE "Id" = {registrationId}
+              AND "Status" = 'PendingPayment'
+              AND "SlotHeldUntilUtc" IS NOT NULL
+            """,
+            cancellationToken);
+        return rows > 0;
+    }
 
     public void Update(EventRegistration registration) => db.Registrations.Update(registration);
 }
