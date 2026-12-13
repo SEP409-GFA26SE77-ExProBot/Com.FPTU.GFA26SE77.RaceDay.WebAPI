@@ -430,14 +430,13 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
     public async Task<IReadOnlyList<RunnerEmergencyContactDto>> LookupEmergencyContactsAsync(
         Guid eventId, string bibNumber, Guid? distanceId, CancellationToken cancellationToken)
     {
-        var matches = from reg in db.Registrations
+        var matches = from reg in db.Registrations.AsNoTracking()
                       join distance in db.Distances on reg.DistanceId equals distance.Id
                       where reg.EventId == eventId && distance.EventId == eventId
                           && reg.BibNumber == bibNumber
                           && (distanceId == null || reg.DistanceId == distanceId)
                           && (reg.Status == RegistrationStatus.Confirmed || reg.Status == RegistrationStatus.Finished)
-                      select new RunnerEmergencyContactDto(reg.BibNumber!, reg.FullName, distance.Name,
-                          reg.EmergencyName, reg.EmergencyPhone, null, reg.LiabilityAccepted);
+                      select RunnerEmergencyContactDto.FromRegistration(reg, distance.Name, distance.DistanceKm);
 
         // Two rows suffice to detect an ambiguous BIB.
         return await matches.Take(2).ToListAsync(cancellationToken);
