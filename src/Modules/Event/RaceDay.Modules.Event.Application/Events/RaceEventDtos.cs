@@ -251,6 +251,7 @@ public static class RaceEventDtoMapper
             e.Description,
             e.RejectionReason,
             e.StartTime,
+            
             e.EndDate?.ToString("yyyy-MM-dd"),
             ParseJson(e.TicketPricingJson),
             Merchandise: null,
