@@ -250,7 +250,8 @@ public static class RaceEventDtoMapper
             PermitDocument: null,
             e.Description,
             e.RejectionReason,
-            e.EarliestStartTime,
+            e.StartTime,
+            
             e.EndDate?.ToString("yyyy-MM-dd"),
             ParseJson(e.TicketPricingJson),
             Merchandise: null,
