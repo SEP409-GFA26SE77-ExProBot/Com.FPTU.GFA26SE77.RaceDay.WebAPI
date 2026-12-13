@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Domain.Staff;
 using System.Text.Json;
 using FluentValidation;
 using MediatR;
@@ -427,30 +428,49 @@ public sealed class GetMyRegistrationByIdQueryHandler(
     }
 }
 
-public sealed record ListEventRegistrationsQuery(Guid EventId) : IRequest<IReadOnlyList<RegistrationDto>>;
+public sealed record ListEventRegistrationsQuery(Guid EventId) : IRequest<IReadOnlyList<object>>;
 
 public sealed class ListEventRegistrationsQueryHandler(
     IRaceEventRepository events,
     IEventRegistrationRepository registrations,
-    ICurrentUserAccessor currentUser) : IRequestHandler<ListEventRegistrationsQuery, IReadOnlyList<RegistrationDto>>
+    IEventStaffMemberRepository staff,
+    ICurrentUserAccessor currentUser) : IRequestHandler<ListEventRegistrationsQuery, IReadOnlyList<object>>
 {
-    public async Task<IReadOnlyList<RegistrationDto>> Handle(ListEventRegistrationsQuery request, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<object>> Handle(ListEventRegistrationsQuery request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giải.");
 
-        if (!currentUser.IsAdmin && race.OrganizerUserId != userId)
+        var staffView = !currentUser.IsAdmin && race.OrganizerUserId != userId;
+        if (staffView)
         {
-            throw new DomainException("Bạn không phải chủ giải này.");
+            var assignments = await staff.ListActiveByUserIdAsync(userId, cancellationToken);
+            if (!assignments.Any(x => x.EventId == request.EventId && x.UserId == userId
+                && x.Status == EventStaffStatus.Active && x.Role == EventStaffRole.RaceStaff))
+                throw new DomainException("Bạn không có quyền xem danh sách đăng ký của giải này.");
         }
 
         var items = await registrations.ListByEventAsync(request.EventId, cancellationToken);
-        return items.Select(r =>
+        return items.Select<EventRegistration, object>(r =>
         {
             EventDistance? d = null;
             try { d = race.GetDistance(r.DistanceId); } catch { /* ignore */ }
-            return RegistrationDtoMapper.ToDto(r, race, d);
+            if (!staffView) return RegistrationDtoMapper.ToDto(r, race, d);
+
+            // Explicit allowlist. Identity documents, ticket credentials and private files stay with the organizer.
+            return new
+            {
+                r.Id, r.DistanceId, r.FullName, r.BibNumber,
+                DistanceLabel = d is null ? null : $"{d.Type} · {d.Name}",
+                Status = RegistrationDtoMapper.ToApiStatus(r.Status),
+                RaceStatus = RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
+                r.CheckedInAtUtc, r.KitCollectedAtUtc, r.StartedAtUtc, r.FinishedAtUtc,
+                r.Phone, r.DateOfBirth, r.Gender, r.HeightCm, r.WeightKg, r.BloodType,
+                MedicalCodes = string.IsNullOrWhiteSpace(r.MedicalCodesJson)
+                    ? null : JsonSerializer.Deserialize<string[]>(r.MedicalCodesJson),
+                r.ShirtType, r.ShirtSize, r.ShirtColor
+            };
         }).ToList();
     }
 }
