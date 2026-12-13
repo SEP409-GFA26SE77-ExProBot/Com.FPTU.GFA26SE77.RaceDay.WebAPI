@@ -17,11 +17,9 @@ public sealed partial class OrganizerMainForm
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        grid.Controls.Add(Mk("URL đăng nhập"), 0, 0);
-        grid.Controls.Add(_baseUrl, 1, 0);
-        grid.SetColumnSpan(_baseUrl, 3);
-        grid.Controls.Add(_probeApi, 4, 0);
-        grid.Controls.Add(_raceDay, 5, 0);
+        grid.Controls.Add(_probeApi, 0, 0);
+        grid.Controls.Add(_raceDay, 1, 0);
+        grid.SetColumnSpan(_raceDay, 5);
         grid.Controls.Add(Mk("Tài khoản"), 0, 1);
         grid.Controls.Add(_username, 1, 1);
         grid.Controls.Add(Mk("Mật khẩu"), 2, 1);

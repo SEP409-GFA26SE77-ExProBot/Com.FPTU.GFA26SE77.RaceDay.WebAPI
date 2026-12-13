@@ -7,14 +7,16 @@ namespace RaceDay.RfidGateway.WinForms;
 
 public sealed partial class OrganizerMainForm : Form
 {
-    private readonly OrganizerApiClient _api = new();
+    private readonly OrganizerApiClient _api;
+    private readonly string _preferencesPath;
+    private readonly string _profileDirectory;
+    private readonly HttpMessageHandler? _gatewayHandler;
     private readonly GatewayRunGate _gate = new();
     private readonly SelectionGeneration _selection = new();
     private readonly CheckpointScanSwitch _scan = new();
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 1200 };
     private readonly System.Windows.Forms.Timer _timelineTimer = new() { Interval = 3000 };
 
-    private readonly TextBox _baseUrl = new() { Text = "http://localhost:5080", Anchor = AnchorStyles.Left | AnchorStyles.Right };
     private readonly TextBox _username = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right };
     private readonly TextBox _password = new() { UseSystemPasswordChar = true, Anchor = AnchorStyles.Left | AnchorStyles.Right };
     private readonly TextBox _host = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right };
@@ -133,8 +135,8 @@ public sealed partial class OrganizerMainForm : Form
         MaximumSize = new Size(980, 0),
         Text = "Timing trên máy: chưa có lượt."
     };
-    private readonly OfflineTimingRecorder _timingCapture = new(new OfflineTimingStore(OfflineBibPaths.Root()));
-    private readonly OfflineAssignmentStore _assignments = new(OfflineBibPaths.Root());
+    private readonly OfflineTimingRecorder _timingCapture;
+    private readonly OfflineAssignmentStore _assignments;
     private readonly LocalAssignmentGate _localAssign = new();
     private readonly System.Windows.Forms.Timer _timingTimer = new() { Interval = 1000 };
     private readonly Button _downloadBibs = new() { Text = "Tải danh sách BIB", AutoSize = true };
@@ -146,8 +148,8 @@ public sealed partial class OrganizerMainForm : Form
         MaximumSize = new Size(980, 0),
         Text = "Danh sách BIB trên máy: bấm «Mở danh sách BIB đã lưu» để xem bản đã tải. Không cần mạng."
     };
-    private readonly OfflineBibStore _offlineBibs = new(OfflineBibPaths.Root());
-    private readonly OfflineOperatorLock _operatorLock = new(OfflineBibPaths.Root());
+    private readonly OfflineBibStore _offlineBibs;
+    private readonly OfflineOperatorLock _operatorLock;
 
     private string? _token;
     private Guid _authenticatedOrganizerId;
@@ -191,7 +193,30 @@ public sealed partial class OrganizerMainForm : Form
     private bool _discoveryClosed;
 
     public OrganizerMainForm()
+        : this(
+            new OrganizerApiClient(),
+            OrganizerUiPreferences.DefaultPath,
+            OrganizerUiPreferences.ProfileDirectory,
+            OfflineBibPaths.Root(),
+            gatewayHandler: null)
     {
+    }
+
+    internal OrganizerMainForm(
+        OrganizerApiClient api,
+        string preferencesPath,
+        string profileDirectory,
+        string offlineRoot,
+        HttpMessageHandler? gatewayHandler)
+    {
+        _api = api;
+        _preferencesPath = preferencesPath;
+        _profileDirectory = profileDirectory;
+        _gatewayHandler = gatewayHandler;
+        _timingCapture = new OfflineTimingRecorder(new OfflineTimingStore(offlineRoot));
+        _assignments = new OfflineAssignmentStore(offlineRoot);
+        _offlineBibs = new OfflineBibStore(offlineRoot);
+        _operatorLock = new OfflineOperatorLock(offlineRoot);
         Text = "RaceDay RFID — Organizer";
         ClientSize = new Size(1100, 760);
         MinimumSize = new Size(980, 680);

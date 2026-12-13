@@ -1,14 +1,13 @@
 using System.Globalization;
+using RaceDay.RfidGateway.Organizer;
 using RaceDay.RfidGateway.Setup;
 
 namespace RaceDay.RfidGateway.WinForms;
 
-internal sealed record ConfigEditInput(string BaseUrl, string Host, string PortText, bool UrlChangeAccepted);
+internal sealed record ConfigEditInput(string Host, string PortText);
 
 internal sealed class ConfigEditDialog : Form
 {
-    private readonly GatewayConfigEditSession _session;
-    private readonly TextBox _url = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top };
     private readonly TextBox _host = new() { Anchor = AnchorStyles.Left | AnchorStyles.Top };
     private readonly TextBox _port = new() { Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right };
     private readonly Label _error = new()
@@ -19,7 +18,6 @@ internal sealed class ConfigEditDialog : Form
 
     private ConfigEditDialog(GatewayConfigEditSession session)
     {
-        _session = session;
         Text = "Chỉnh sửa cấu hình";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
@@ -28,42 +26,45 @@ internal sealed class ConfigEditDialog : Form
         ShowInTaskbar = false;
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(720, 420);
+        ClientSize = new Size(720, 360);
 
         var pathLabel = LabelAt("Đường dẫn", 16, 12, 688);
         var pathBox = ReadOnlyBox(session.Path, 16, 36, 688);
-        var urlLabel = LabelAt("URL WebAPI của Gateway", 16, 76, 688);
-        _url.Text = session.BaseUrl;
-        _url.Bounds = new Rectangle(16, 100, 688, 28);
-        var readerLabel = LabelAt("ReaderId (chỉ đọc)", 16, 140, 688);
+        var backend = LabelAt("RaceDay: " + OrganizerBackend.BaseUrl, 16, 76, 688);
+        var readerLabel = LabelAt("ReaderId (chỉ đọc)", 16, 104, 688);
         var readerBox = ReadOnlyBox(
             string.IsNullOrWhiteSpace(session.ReaderId) ? "(chưa có)" : session.ReaderId,
             16,
-            164,
+            128,
             688);
         readerBox.TabStop = false;
-        var key = LabelAt(GatewayConfigEditor.DescribeServiceKey(session.ServiceKeyConfigured), 16, 204, 688);
-        var hostLabel = LabelAt("IP/host đầu đọc", 16, 236, 430);
-        var portLabel = LabelAt("Cổng TCP", 460, 236, 244);
+        var pairedHere = OrganizerBackend.SameEnvironment(session.BaseUrl) && session.ServiceKeyConfigured;
+        var keyText = pairedHere
+            ? GatewayConfigEditor.DescribeServiceKey(true)
+            : session.ServiceKeyConfigured
+                ? "ServiceKey: khóa môi trường cũ, không gửi sang RaceDay"
+                : GatewayConfigEditor.DescribeServiceKey(false);
+        var key = LabelAt(keyText, 16, 168, 688);
+        var hostLabel = LabelAt("IP/host đầu đọc", 16, 200, 430);
+        var portLabel = LabelAt("Cổng TCP", 460, 200, 244);
         _host.Text = session.Host;
-        _host.Bounds = new Rectangle(16, 260, 430, 28);
+        _host.Bounds = new Rectangle(16, 224, 430, 28);
         _port.Text = session.PortText;
-        _port.Bounds = new Rectangle(460, 260, 244, 28);
-        _error.Bounds = new Rectangle(16, 300, 688, 64);
+        _port.Bounds = new Rectangle(460, 224, 244, 28);
+        _error.Bounds = new Rectangle(16, 264, 688, 40);
 
-        var save = new Button { Text = "Lưu", Bounds = new Rectangle(516, 372, 88, 32) };
+        var save = new Button { Text = "Lưu", Bounds = new Rectangle(516, 312, 88, 32) };
         var cancel = new Button
         {
             Text = "Hủy",
             DialogResult = DialogResult.Cancel,
-            Bounds = new Rectangle(612, 372, 92, 32)
+            Bounds = new Rectangle(612, 312, 92, 32)
         };
         save.Click += (_, _) => SaveClicked();
 
         Controls.Add(pathLabel);
         Controls.Add(pathBox);
-        Controls.Add(urlLabel);
-        Controls.Add(_url);
+        Controls.Add(backend);
         Controls.Add(readerLabel);
         Controls.Add(readerBox);
         Controls.Add(key);
@@ -88,37 +89,13 @@ internal sealed class ConfigEditDialog : Form
 
     private void SaveClicked()
     {
-        var check = GatewayConfigEditor.Check(_url.Text, _host.Text, _port.Text);
-        if (!check.Ok)
+        if (!GatewayConfigRules.IsValidHost(_host.Text) || !GatewayConfigRules.TryParsePort(_port.Text, out var port))
         {
-            _error.Text = check.Message;
+            _error.Text = "IP/host hoặc cổng TCP không hợp lệ.";
             return;
         }
 
-        var accepted = false;
-        if (GatewayConfigEditor.UrlChanged(_session.BaseUrl, check.BaseUrl))
-        {
-            var answer = MessageBox.Show(
-                this,
-                GatewayConfigEditor.UrlChangeWarning(_session.BaseUrl, check.BaseUrl),
-                "Đổi URL WebAPI của Gateway",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            if (answer != DialogResult.Yes)
-            {
-                _error.Text = "Chưa lưu. File cấu hình được giữ nguyên.";
-                return;
-            }
-
-            accepted = true;
-        }
-
-        Input = new ConfigEditInput(
-            check.BaseUrl,
-            check.Host,
-            check.Port.ToString(CultureInfo.InvariantCulture),
-            accepted);
+        Input = new ConfigEditInput(_host.Text.Trim(), port.ToString(CultureInfo.InvariantCulture));
         DialogResult = DialogResult.OK;
         Close();
     }
