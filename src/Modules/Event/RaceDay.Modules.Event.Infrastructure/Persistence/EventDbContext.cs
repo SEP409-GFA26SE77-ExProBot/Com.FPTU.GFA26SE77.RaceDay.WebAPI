@@ -353,6 +353,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.ShirtType).HasMaxLength(80);
             entity.Property(x => x.ShirtSize).HasMaxLength(20);
             entity.Property(x => x.ShirtColor).HasMaxLength(80);
+            entity.Property(x => x.BibName).HasMaxLength(EventRegistration.BibNameMaxLength);
 
             entity.Property(x => x.MedicalCodesJson)
                 .HasColumnType("jsonb");

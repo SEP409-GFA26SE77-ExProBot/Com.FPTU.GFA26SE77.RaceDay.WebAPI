@@ -34,6 +34,8 @@ public sealed class EventRegistration : AggregateRoot
     public string? ShirtType { get; private set; }
     public string? ShirtSize { get; private set; }
     public string? ShirtColor { get; private set; }
+    /// <summary>Tên VĐV muốn in trên BIB (khác số BIB); null = dùng họ tên.</summary>
+    public string? BibName { get; private set; }
     public string MedicalCodesJson { get; private set; } = "[]";
     public string? HealthCertFileName { get; private set; }
     public string? HealthCertUrl { get; private set; }
@@ -111,7 +113,8 @@ public sealed class EventRegistration : AggregateRoot
         string? healthCertUrl,
         bool liabilityAccepted,
         Guid? groupId = null,
-        bool isProxy = false)
+        bool isProxy = false,
+        string? bibName = null)
     {
         if (eventId == Guid.Empty || distanceId == Guid.Empty || userId == Guid.Empty)
         {
@@ -152,6 +155,7 @@ public sealed class EventRegistration : AggregateRoot
             ShirtType = shirtType?.Trim(),
             ShirtSize = shirtSize?.Trim(),
             ShirtColor = shirtColor?.Trim(),
+            BibName = NormalizeBibName(bibName),
             MedicalCodesJson = string.IsNullOrWhiteSpace(medicalCodesJson) ? "[]" : medicalCodesJson,
             HealthCertFileName = healthCertFileName?.Trim(),
             HealthCertUrl = healthCertUrl?.Trim(),
@@ -164,6 +168,19 @@ public sealed class EventRegistration : AggregateRoot
         reg.Raise(new RegistrationCreatedDomainEvent(reg.Id, reg.EventId, reg.UserId));
         reg.Record(RegistrationTimelineSteps.Registered, now, userId);
         return reg;
+    }
+
+    public const int BibNameMaxLength = 40;
+
+    private static string? NormalizeBibName(string? bibName)
+    {
+        if (string.IsNullOrWhiteSpace(bibName)) return null;
+        var trimmed = string.Join(' ', bibName.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (trimmed.Length > BibNameMaxLength)
+        {
+            throw new DomainException($"Tên trên BIB tối đa {BibNameMaxLength} ký tự.");
+        }
+        return trimmed;
     }
 
     public void LockQuotedPrice(decimal amount, string? phaseKey, string? phaseName)
@@ -353,7 +370,8 @@ public sealed class EventRegistration : AggregateRoot
         string medicalCodesJson,
         string? healthCertFileName,
         string? healthCertUrl,
-        bool liabilityAccepted)
+        bool liabilityAccepted,
+        string? bibName = null)
     {
         if (Status != RegistrationStatus.Rejected)
         {
@@ -385,6 +403,7 @@ public sealed class EventRegistration : AggregateRoot
         ShirtType = shirtType?.Trim();
         ShirtSize = shirtSize?.Trim();
         ShirtColor = shirtColor?.Trim();
+        BibName = NormalizeBibName(bibName);
         MedicalCodesJson = string.IsNullOrWhiteSpace(medicalCodesJson) ? "[]" : medicalCodesJson;
         HealthCertFileName = healthCertFileName?.Trim();
         HealthCertUrl = healthCertUrl?.Trim();

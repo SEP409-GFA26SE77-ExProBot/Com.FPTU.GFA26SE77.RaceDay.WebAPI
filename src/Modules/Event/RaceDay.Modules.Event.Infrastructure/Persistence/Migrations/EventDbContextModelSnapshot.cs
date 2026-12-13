@@ -956,6 +956,10 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("BibName")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("BibNumber")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
