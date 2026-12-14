@@ -111,7 +111,7 @@ public static class RaceStatusAccess
         var member = assignments.FirstOrDefault(x => x.EventId == race.Id && x.UserId == userId
             && x.Status == EventStaffStatus.Active
             && x.Role == EventStaffRole.RaceStaff);
-        if (member is not null) return member.FullName;
+        if (member is not null) return await staff.GetDisplayNameAsync(member.Id, cancellationToken) ?? "Nhân sự";
         throw new DomainException("Bạn không có quyền cập nhật trạng thái thi đấu của giải này.");
     }
 }

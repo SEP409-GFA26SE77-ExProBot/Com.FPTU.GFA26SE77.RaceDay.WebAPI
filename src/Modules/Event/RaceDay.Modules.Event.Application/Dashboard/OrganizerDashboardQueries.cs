@@ -13,7 +13,9 @@ public sealed record OrganizerEventWorkDto(Guid EventId, string Name, string Sta
 }
 public sealed record OrganizerDashboardDto(int TotalEvents, IReadOnlyList<DashboardCount> EventsByStatus,
     int PendingRegistrations, int PendingComplaints, IReadOnlyList<OrganizerEventWorkDto> UpcomingEvents,
-    IReadOnlyList<OrganizerEventWorkDto> EventsWithPendingTasks, DateTime GeneratedAtUtc);
+    IReadOnlyList<OrganizerEventWorkDto> EventsWithPendingTasks, DateTime GeneratedAtUtc,
+    /// <summary>Số hồ sơ nhân sự của Organizer chưa bị xoá (thẻ «Nhân sự» trên dashboard tổng).</summary>
+    int StaffCount = 0);
 public sealed record CheckInSummaryDto(int Eligible, int CheckedIn);
 public sealed record DistanceDashboardDto(Guid DistanceId, string Name, int Capacity, int ReservedSlots,
     int ConfirmedRegistrations);

@@ -31,9 +31,11 @@ public sealed class RaceStatusChangeRepository(EventDbContext db) : IRaceStatusC
         var actorIds = rows.Select(x => x.change.ChangedByUserId).Where(x => x != Guid.Empty).Distinct().ToList();
         var staffNames = actorIds.Count == 0
             ? new Dictionary<Guid, string>()
-            : (await db.StaffMembers.AsNoTracking()
-                    .Where(x => x.EventId == eventId && x.UserId != null && actorIds.Contains(x.UserId.Value))
-                    .Select(x => new { UserId = x.UserId!.Value, x.FullName })
+            : (await (
+                        from member in db.StaffMembers.AsNoTracking()
+                        join profile in db.OrganizerStaffProfiles.AsNoTracking() on member.OrganizerStaffId equals profile.Id
+                        where member.EventId == eventId && member.UserId != null && actorIds.Contains(member.UserId.Value)
+                        select new { UserId = member.UserId!.Value, profile.FullName })
                     .ToListAsync(cancellationToken))
                 .GroupBy(x => x.UserId)
                 .ToDictionary(x => x.Key, x => x.First().FullName);

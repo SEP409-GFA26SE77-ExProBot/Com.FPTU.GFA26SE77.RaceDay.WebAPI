@@ -591,20 +591,6 @@ public sealed class EventStaffMemberRepository(EventDbContext db) : IEventStaffM
         return await q.OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
     }
 
-    public Task<bool> ExistsActiveEmailRoleAsync(
-        Guid eventId,
-        EventStaffRole role,
-        string email,
-        Guid? excludeMemberId = null,
-        CancellationToken cancellationToken = default)
-        => db.StaffMembers.AnyAsync(
-            x => x.EventId == eventId
-                 && x.Role == role
-                 && x.Email == email
-                 && x.Status != EventStaffStatus.Revoked
-                 && (excludeMemberId == null || x.Id != excludeMemberId),
-            cancellationToken);
-
     public Task<bool> ExistsActiveStaffUserAsync(
         Guid eventId,
         Guid userId,
@@ -615,32 +601,232 @@ public sealed class EventStaffMemberRepository(EventDbContext db) : IEventStaffM
                  && x.Status == EventStaffStatus.Active,
             cancellationToken);
 
+    public Task<EventStaffMember?> GetOpenAssignmentAsync(
+        Guid eventId,
+        Guid organizerStaffId,
+        CancellationToken cancellationToken = default)
+        => db.StaffMembers.FirstOrDefaultAsync(
+            x => x.EventId == eventId
+                 && x.OrganizerStaffId == organizerStaffId
+                 && x.Status != EventStaffStatus.Revoked,
+            cancellationToken);
+
+    public async Task<IReadOnlyList<StaffAssignmentWithEvent>> ListByProfileWithEventsAsync(
+        Guid organizerStaffId,
+        CancellationToken cancellationToken = default)
+    {
+        // Không AsNoTracking ở nguồn nào: EF áp AsNoTracking cho cả truy vấn, phân công sẽ không được theo dõi để Revoke.
+        var rows = await (
+                from member in db.StaffMembers
+                join race in db.RaceEvents on member.EventId equals race.Id
+                where member.OrganizerStaffId == organizerStaffId
+                orderby race.EventDate descending, member.CreatedAtUtc descending
+                select new { member, race.Name, race.Status, race.EventDate, race.EndDate, race.StartTime })
+            .ToListAsync(cancellationToken);
+        return rows
+            .Select(x => new StaffAssignmentWithEvent(x.member, x.Name, x.Status, x.EventDate, x.EndDate, x.StartTime))
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<StaffAssignmentWithEvent>> ListOpenByProfilesWithEventsAsync(
+        IReadOnlyCollection<Guid> organizerStaffIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (organizerStaffIds.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = organizerStaffIds.Distinct().ToList();
+        var rows = await (
+                from member in db.StaffMembers.AsNoTracking()
+                join race in db.RaceEvents.AsNoTracking() on member.EventId equals race.Id
+                where ids.Contains(member.OrganizerStaffId) && member.Status != EventStaffStatus.Revoked
+                select new { member, race.Name, race.Status, race.EventDate, race.EndDate, race.StartTime })
+            .ToListAsync(cancellationToken);
+        return rows
+            .Select(x => new StaffAssignmentWithEvent(x.member, x.Name, x.Status, x.EventDate, x.EndDate, x.StartTime))
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<StaffScheduleConflict>> ListScheduleConflictsAsync(
+        Guid organizerStaffId,
+        Guid excludeEventId,
+        DateOnly start,
+        DateOnly end,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await (
+                from member in db.StaffMembers.AsNoTracking()
+                join race in db.RaceEvents.AsNoTracking() on member.EventId equals race.Id
+                where member.OrganizerStaffId == organizerStaffId
+                      && member.EventId != excludeEventId
+                      && member.Status != EventStaffStatus.Revoked
+                      && race.Status != RaceEventStatus.Cancelled
+                      && race.EventDate <= end
+                      && (race.EndDate ?? race.EventDate) >= start
+                orderby race.EventDate
+                select new StaffScheduleConflict(member.OrganizerStaffId, race.Id, race.Name, race.EventDate, race.EndDate))
+            .ToListAsync(cancellationToken);
+        return rows;
+    }
+
+    public async Task<IReadOnlyList<(EventStaffMember Member, StaffScheduleConflict Conflict)>> ListEventScheduleConflictsAsync(
+        Guid eventId,
+        DateOnly start,
+        DateOnly end,
+        CancellationToken cancellationToken = default)
+    {
+        // Phân công trả về phải được theo dõi (Revoke cùng lần lưu): không AsNoTracking ở nguồn nào.
+        var rows = await (
+                from member in db.StaffMembers
+                where member.EventId == eventId && member.Status != EventStaffStatus.Revoked
+                join other in db.StaffMembers on member.OrganizerStaffId equals other.OrganizerStaffId
+                join race in db.RaceEvents on other.EventId equals race.Id
+                where other.EventId != eventId
+                      && other.Status != EventStaffStatus.Revoked
+                      && race.Status != RaceEventStatus.Cancelled
+                      && race.EventDate <= end
+                      && (race.EndDate ?? race.EventDate) >= start
+                orderby race.EventDate
+                select new
+                {
+                    member,
+                    Conflict = new StaffScheduleConflict(member.OrganizerStaffId, race.Id, race.Name, race.EventDate, race.EndDate)
+                })
+            .ToListAsync(cancellationToken);
+
+        // Một phân công trùng nhiều giải: giữ giải sớm nhất để báo.
+        return rows
+            .GroupBy(x => x.member.Id)
+            .Select(g => (g.First().member, g.First().Conflict))
+            .ToList();
+    }
+
+    public Task<string?> GetDisplayNameAsync(Guid memberId, CancellationToken cancellationToken = default)
+        => (from member in db.StaffMembers.AsNoTracking()
+                join profile in db.OrganizerStaffProfiles.AsNoTracking() on member.OrganizerStaffId equals profile.Id
+                where member.Id == memberId
+                select profile.FullName)
+            .FirstOrDefaultAsync(cancellationToken);
+
     public async Task AddAsync(EventStaffMember member, CancellationToken cancellationToken = default)
         => await db.StaffMembers.AddAsync(member, cancellationToken);
 
     public void Update(EventStaffMember member) => db.StaffMembers.Update(member);
 
-    public async Task<IReadOnlyList<EventStaffMember>> ListInvitedByEmailOrUserAsync(
-        string email,
+    public async Task<IReadOnlyList<EventStaffMember>> ListInvitedByUserAsync(
         Guid userId,
         CancellationToken cancellationToken = default)
-    {
-        var normalized = email.Trim().ToLowerInvariant();
-        return await db.StaffMembers
-            .Where(x =>
-                x.Status == EventStaffStatus.Invited
-                && (x.UserId == userId || x.Email == normalized))
+        => await db.StaffMembers
+            .Where(x => x.Status == EventStaffStatus.Invited && x.UserId == userId)
             .ToListAsync(cancellationToken);
-    }
 
     public async Task<IReadOnlyList<EventStaffMember>> ListActiveByUserIdAsync(
         Guid userId,
         CancellationToken cancellationToken = default)
-        => await db.StaffMembers
-            .AsNoTracking()
-            .Where(x => x.UserId == userId && x.Status == EventStaffStatus.Active)
-            .OrderByDescending(x => x.UpdatedAtUtc)
+        => await (
+                from member in db.StaffMembers.AsNoTracking()
+                join profile in db.OrganizerStaffProfiles.AsNoTracking() on member.OrganizerStaffId equals profile.Id
+                where member.UserId == userId
+                      && member.Status == EventStaffStatus.Active
+                      && profile.Status != OrganizerStaffStatus.Removed
+                orderby member.UpdatedAtUtc descending
+                select member)
             .ToListAsync(cancellationToken);
+}
+
+public sealed class OrganizerStaffRepository(EventDbContext db) : IOrganizerStaffRepository
+{
+    public Task<OrganizerStaff?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+        => db.OrganizerStaffProfiles.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyList<OrganizerStaff>> ListByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        var list = ids.Distinct().ToList();
+        return await db.OrganizerStaffProfiles.AsNoTracking()
+            .Where(x => list.Contains(x.Id))
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<OrganizerStaff?> GetHolderByEmailAsync(string email, CancellationToken cancellationToken = default)
+    {
+        var normalized = OrganizerStaff.NormalizeEmail(email);
+        return db.OrganizerStaffProfiles.FirstOrDefaultAsync(
+            x => x.Email == normalized && x.Status != OrganizerStaffStatus.Removed,
+            cancellationToken);
+    }
+
+    public Task<OrganizerStaff?> GetHolderByUserIdAsync(Guid userId, CancellationToken cancellationToken = default)
+        => db.OrganizerStaffProfiles.FirstOrDefaultAsync(
+            x => x.UserId == userId && x.Status != OrganizerStaffStatus.Removed,
+            cancellationToken);
+
+    public async Task<IReadOnlyList<OrganizerStaff>> ListRemovedByEmailAsync(
+        string email,
+        CancellationToken cancellationToken = default)
+    {
+        var normalized = OrganizerStaff.NormalizeEmail(email);
+        return await db.OrganizerStaffProfiles
+            .Where(x => x.Email == normalized && x.Status == OrganizerStaffStatus.Removed)
+            .OrderByDescending(x => x.RemovedAtUtc)
+            .ThenByDescending(x => x.UpdatedAtUtc)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<OrganizerStaff>> ListByOrganizerAsync(
+        Guid organizerUserId,
+        EventStaffRole? role,
+        OrganizerStaffStatus? status,
+        string? search,
+        CancellationToken cancellationToken = default)
+    {
+        var q = db.OrganizerStaffProfiles.AsNoTracking().Where(x => x.OrganizerUserId == organizerUserId);
+        if (role is not null)
+        {
+            q = q.Where(x => x.Role == role);
+        }
+
+        q = status is null
+            ? q.Where(x => x.Status != OrganizerStaffStatus.Removed)
+            : q.Where(x => x.Status == status);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var pattern = $"%{EscapeLike(search.Trim())}%";
+            q = q.Where(x => EF.Functions.ILike(x.FullName, pattern, "\\")
+                             || EF.Functions.ILike(x.Email, pattern, "\\"));
+        }
+
+        return await q.OrderBy(x => x.FullName).ThenBy(x => x.Email).ToListAsync(cancellationToken);
+    }
+
+    public Task<int> CountActiveByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default)
+        => db.OrganizerStaffProfiles.CountAsync(
+            x => x.OrganizerUserId == organizerUserId && x.Status != OrganizerStaffStatus.Removed,
+            cancellationToken);
+
+    public async Task<IReadOnlyList<OrganizerStaff>> ListInvitedByUserAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+        => await db.OrganizerStaffProfiles
+            .Where(x => x.UserId == userId && x.Status == OrganizerStaffStatus.Invited)
+            .ToListAsync(cancellationToken);
+
+    public async Task AddAsync(OrganizerStaff profile, CancellationToken cancellationToken = default)
+        => await db.OrganizerStaffProfiles.AddAsync(profile, cancellationToken);
+
+    public void Update(OrganizerStaff profile) => db.OrganizerStaffProfiles.Update(profile);
+
+    private static string EscapeLike(string value)
+        => value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 }
 
 public sealed class EventSupplyItemRepository(EventDbContext db) : IEventSupplyItemRepository

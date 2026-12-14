@@ -385,6 +385,13 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<int?>("BibRangeStart")
                         .HasColumnType("integer");
 
+                    b.Property<string>("CancellationReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime?>("CancelledAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -1391,22 +1398,11 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("Email")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
-                    b.Property<string>("FullName")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("Phone")
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
+                    b.Property<Guid>("OrganizerStaffId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Role")
                         .IsRequired()
@@ -1442,11 +1438,78 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("EventId");
 
-                    b.HasIndex("EventId", "Role", "Email")
+                    b.HasIndex("OrganizerStaffId");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("EventId", "OrganizerStaffId")
                         .IsUnique()
                         .HasFilter("\"Status\" <> 'Revoked'");
 
                     b.ToTable("event_staff_members", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Staff.OrganizerStaff", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ActivatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("FullName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("OrganizerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Phone")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime?>("RemovedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Email")
+                        .IsUnique()
+                        .HasFilter("\"Status\" <> 'Removed'");
+
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasFilter("\"UserId\" IS NOT NULL AND \"Status\" <> 'Removed'");
+
+                    b.HasIndex("OrganizerUserId", "Status");
+
+                    b.ToTable("organizer_staff", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Supplies.EventSupplyItem", b =>
@@ -1784,6 +1847,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasOne("RaceDay.Modules.Event.Domain.Events.RaceEvent", null)
                         .WithMany()
                         .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Staff.EventStaffMember", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Staff.OrganizerStaff", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizerStaffId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

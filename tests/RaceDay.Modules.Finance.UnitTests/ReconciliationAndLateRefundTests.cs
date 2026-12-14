@@ -66,6 +66,36 @@ public sealed class ReconciliationAndLateRefundTests
     }
 
     [Fact]
+    public async Task EventCancelledRefundHandler_Creates_Full_Refund_Per_Paid_Ticket_For_Manager()
+    {
+        var refunds = new InMemoryRefundRepo();
+        var eventId = Guid.NewGuid();
+        var paidReg = Guid.NewGuid();
+        var freeReg = Guid.NewGuid();
+        var paymentId = Guid.NewGuid();
+        var payments = new FakePaymentFinancePort(
+        [
+            new PaymentReconcileInfo(paymentId, paidReg, Guid.NewGuid(), 1, 500_000m, "VND", "Paid", "PayOS", "gw-1", DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow, true, false)
+        ]);
+        var handler = new EventCancelledRefundHandler(
+            refunds, payments, new StubFinanceUow(), NullLogger<EventCancelledRefundHandler>.Instance);
+        var evt = new RaceEventCancelledIntegrationEvent(
+            eventId, "Giải test", Guid.NewGuid(), "Không được cấp phép", [paidReg, freeReg]);
+
+        await handler.Handle(new IntegrationEventOccurred(evt), default);
+        await handler.Handle(new IntegrationEventOccurred(evt), default);
+
+        var created = Assert.Single(refunds.Items);
+        Assert.Equal(paymentId, created.PaymentId);
+        Assert.Equal(eventId, created.EventId);
+        Assert.Equal(500_000m, created.RefundAmount);
+        Assert.Equal(100m, created.RefundPercent);
+        Assert.Equal(RefundRequestStatus.Requested, created.Status);
+        Assert.False(created.HasBankAccount);
+        Assert.StartsWith(EventCancelledRefundHandler.ReasonPrefix, created.Reason);
+    }
+
+    [Fact]
     public async Task OrganizerReconciliation_Detects_UnhandledLatePayment_And_LedgerDrift()
     {
         var organizerId = Guid.NewGuid();

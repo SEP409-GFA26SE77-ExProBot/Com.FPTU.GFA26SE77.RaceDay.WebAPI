@@ -110,7 +110,13 @@ public sealed class ListMyRefundsQueryHandler(
         var category = "system_error";
         const string sysPrefix = CreateRefundCommandHandler.SystemErrorReasonPrefix;
         const string latePrefix = LatePaymentRefundHandler.LatePaymentReasonPrefix;
-        if (text.StartsWith(latePrefix, StringComparison.OrdinalIgnoreCase))
+        const string cancelPrefix = EventCancelledRefundHandler.ReasonPrefix;
+        if (text.StartsWith(cancelPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            category = "event_cancelled";
+            text = text[cancelPrefix.Length..].TrimStart();
+        }
+        else if (text.StartsWith(latePrefix, StringComparison.OrdinalIgnoreCase))
         {
             category = "late_payment";
             text = text[latePrefix.Length..].TrimStart();

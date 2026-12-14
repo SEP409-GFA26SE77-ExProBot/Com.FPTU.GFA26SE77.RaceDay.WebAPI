@@ -12,7 +12,9 @@
 --   • Giải thưởng Grand Marathon: mọi cự ly Nam/Nữ Top 1–3 (event_prizes)
 --   • Trúng giải 5KM + 3KM (event_prize_awards): tất cả "chờ chuyển tiền", chưa có STK
 --   • 10KM Confirmed+BIB cho User chưa đăng ký cự ly nào của giải (giả lập; mỗi VĐV chỉ 1 cự ly/giải)
---   • Staff Grand Marathon (Invited, StationsJson; để trống 1–2 CP/cự ly)
+--   • Nhân sự thuộc Organizer cuong.le (event.organizer_staff, 1 email = 1 nhân sự)
+--     + phân công vào Grand Marathon (event_staff_members: Invited, StationsJson; để trống 1–2 CP/cự ly)
+--     Cần DB đã có migration 20261215090000_AddOrganizerStaff.
 -- Không gồm: seed_trail_draft (users c0ffeeee-a001 chưa có trong IAM)
 -- Schema: cần DB đã migrate (API lên ít nhất 1 lần). Script có ADD COLUMN IF NOT EXISTS.
 -- =============================================================================
@@ -644,38 +646,64 @@ SET "RegisteredCount" = (
 )
 WHERE "EventId" = 'b8fdd6c9-c6a6-44d9-9958-a98c8094fba8';
 
--- Staff Grand Marathon (Invited + LinkUser). Để trống CP đầu 3KM + CP đầu 5KM (demo gap).
+-- Nhân sự của Organizer cuong.le: 1 email = 1 nhân sự, role cố định, chưa đăng nhập lần nào (Invited).
+-- staff.5km.finish: hồ sơ chưa có tài khoản (UserId NULL) — kiểu dữ liệu cũ "thêm trực tiếp".
+INSERT INTO event.organizer_staff (
+  "Id","OrganizerUserId","UserId","Email","Role","Status","FullName","Phone",
+  "ActivatedAtUtc","RemovedAtUtc","CreatedAtUtc","UpdatedAtUtc"
+) VALUES
+('51000001-0001-4000-8000-000000000001','dddddddd-dddd-dddd-dddd-dddddddddddd','a1444444-0001-4000-8000-000000000001','coord1@raceday.vn','RaceStaff','Invited','Nguyễn Điều Phối Một','0911000001',
+ NULL, NULL, NOW(), NOW()),
+('51000001-0001-4000-8000-000000000002','dddddddd-dddd-dddd-dddd-dddddddddddd','a1444444-0002-4000-8000-000000000002','coord2@raceday.vn','RaceStaff','Invited','Trần Điều Phối Hai','0911000002',
+ NULL, NULL, NOW(), NOW()),
+('51000001-0001-4000-8000-000000000003','dddddddd-dddd-dddd-dddd-dddddddddddd','a1666666-0001-4000-8000-000000000001','vol1@raceday.vn','RaceStaff','Invited','Ngô Tình Nguyện Một','0913000001',
+ NULL, NULL, NOW(), NOW()),
+('51000001-0001-4000-8000-000000000004','dddddddd-dddd-dddd-dddd-dddddddddddd','a1666666-0002-4000-8000-000000000002','vol2@raceday.vn','RaceStaff','Invited','Đỗ Tình Nguyện Hai','0913000002',
+ NULL, NULL, NOW(), NOW()),
+('51000001-0001-4000-8000-000000000005','dddddddd-dddd-dddd-dddd-dddddddddddd',NULL,'staff.5km.finish@raceday.vn','RaceStaff','Invited','NV 5KM đích','0913000099',
+ NULL, NULL, NOW(), NOW()),
+('51000001-0001-4000-8000-000000000006','dddddddd-dddd-dddd-dddd-dddddddddddd','a1555555-0001-4000-8000-000000000001','photo1@raceday.vn','Photographer','Invited','Hoàng Ảnh Một','0912000001',
+ NULL, NULL, NOW(), NOW()),
+('51000001-0001-4000-8000-000000000007','dddddddd-dddd-dddd-dddd-dddddddddddd','a1555555-0002-4000-8000-000000000002','photo2@raceday.vn','Photographer','Invited','Vũ Ảnh Hai','0912000002',
+ NULL, NULL, NOW(), NOW())
+ON CONFLICT ("Id") DO NOTHING;
+
+-- Phân công nhân sự vào Grand Marathon (Invited + LinkUser). Để trống CP đầu 3KM + CP đầu 5KM (demo gap).
 INSERT INTO event.event_staff_members (
-  "Id","EventId","Role","Status","FullName","Email","Phone","UserId",
-  "StationId","StationLabel","StationsJson","CreatedAtUtc","UpdatedAtUtc"
+  "Id","EventId","Role","Status","UserId",
+  "StationId","StationLabel","StationsJson","OrganizerStaffId","CreatedAtUtc","UpdatedAtUtc"
 ) VALUES
 -- 3KM: bỏ trống Xuất phát; gán CP 2.8 / 5.5 / đích
-('50000001-0001-4000-8000-000000000001','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','NV 3KM CP 2.8km','coord1@raceday.vn','0911000001','a1444444-0001-4000-8000-000000000001',
- 'cp-2.8','3KM Fun Run — CP 2.8km · 2.8km',
+('50000001-0001-4000-8000-000000000001','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','a1444444-0001-4000-8000-000000000001',
+ 'cp-2.8', '3KM Fun Run — CP 2.8km · 2.8km',
  '[{"stationId":"cp-2.8","stationLabel":"3KM Fun Run — CP 2.8km · 2.8km"}]'::jsonb,
- NOW(), NOW()),
-('50000001-0001-4000-8000-000000000002','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','NV 3KM CP 5.5km','coord2@raceday.vn','0911000002','a1444444-0002-4000-8000-000000000002',
- 'cp-5.5','3KM Fun Run — CP 5.5km · 5.5km',
+ '51000001-0001-4000-8000-000000000001', NOW(), NOW()),
+('50000001-0001-4000-8000-000000000002','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','a1444444-0002-4000-8000-000000000002',
+ 'cp-5.5', '3KM Fun Run — CP 5.5km · 5.5km',
  '[{"stationId":"cp-5.5","stationLabel":"3KM Fun Run — CP 5.5km · 5.5km"}]'::jsonb,
- NOW(), NOW()),
-('50000001-0001-4000-8000-000000000003','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','NV 3KM đích','vol1@raceday.vn','0913000001','a1666666-0001-4000-8000-000000000001',
- 'cp-9.223','3KM Fun Run — Vạch đích · 9.223km',
+ '51000001-0001-4000-8000-000000000002', NOW(), NOW()),
+('50000001-0001-4000-8000-000000000003','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','a1666666-0001-4000-8000-000000000001',
+ 'cp-9.223', '3KM Fun Run — Vạch đích · 9.223km',
  '[{"stationId":"cp-9.223","stationLabel":"3KM Fun Run — Vạch đích · 9.223km"}]'::jsonb,
- NOW(), NOW()),
+ '51000001-0001-4000-8000-000000000003', NOW(), NOW()),
 -- 5KM: bỏ trống Xuất phát + Tiếp tế 1.125km; gán vài CP giữa + đích
-('50000001-0001-4000-8000-000000000004','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','NV 5KM CP 2.419km','vol2@raceday.vn','0913000002','a1666666-0002-4000-8000-000000000002',
- 'cp-2.419','5KM Community Run — CP 2.419km · 2.419km',
+('50000001-0001-4000-8000-000000000004','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','a1666666-0002-4000-8000-000000000002',
+ 'cp-2.419', '5KM Community Run — CP 2.419km · 2.419km',
  '[{"stationId":"cp-2.419","stationLabel":"5KM Community Run — CP 2.419km · 2.419km"}]'::jsonb,
- NOW(), NOW()),
-('50000001-0001-4000-8000-000000000005','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited','NV 5KM đích','staff.5km.finish@raceday.vn','0913000099',NULL,
- 'cp-11.199','5KM Community Run — Vạch đích · 11.199km',
+ '51000001-0001-4000-8000-000000000004', NOW(), NOW()),
+('50000001-0001-4000-8000-000000000005','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','RaceStaff','Invited',NULL,
+ 'cp-11.199', '5KM Community Run — Vạch đích · 11.199km',
  '[{"stationId":"cp-11.199","stationLabel":"5KM Community Run — Vạch đích · 11.199km"}]'::jsonb,
- NOW(), NOW()),
--- Photographer (email riêng theo Role — unique EventId+Role+Email)
-('50000001-0001-4000-8000-000000000006','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','Photographer','Invited','Photo Grand 1','photo1@raceday.vn','0912000001','a1555555-0001-4000-8000-000000000001',
- NULL, NULL, '[]'::jsonb, NOW(), NOW()),
-('50000001-0001-4000-8000-000000000007','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','Photographer','Invited','Photo Grand 2','photo2@raceday.vn','0912000002','a1555555-0002-4000-8000-000000000002',
- NULL, NULL, '[]'::jsonb, NOW(), NOW())
+ '51000001-0001-4000-8000-000000000005', NOW(), NOW()),
+-- Photographer: chưa gán vị trí (mỗi photographer tối đa 1 vị trí / giải)
+('50000001-0001-4000-8000-000000000006','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','Photographer','Invited','a1555555-0001-4000-8000-000000000001',
+ NULL, NULL,
+ '[]'::jsonb,
+ '51000001-0001-4000-8000-000000000006', NOW(), NOW()),
+('50000001-0001-4000-8000-000000000007','b8fdd6c9-c6a6-44d9-9958-a98c8094fba8','Photographer','Invited','a1555555-0002-4000-8000-000000000002',
+ NULL, NULL,
+ '[]'::jsonb,
+ '51000001-0001-4000-8000-000000000007', NOW(), NOW())
 ON CONFLICT ("Id") DO NOTHING;
 
 COMMIT;
@@ -693,7 +721,8 @@ UNION ALL SELECT 'regs_finished', COUNT(*)::text FROM event.event_registrations 
 UNION ALL SELECT 'dist_published', COUNT(*)::text FROM event.event_distances WHERE "ResultsPublished"=true
 UNION ALL SELECT 'prizes', COUNT(*)::text FROM event.event_prizes
 UNION ALL SELECT 'prize_awards_notified', COUNT(*)::text FROM event.event_prize_awards WHERE "Status"='Notified'
-UNION ALL SELECT 'staff', COUNT(*)::text FROM event.event_staff_members
+UNION ALL SELECT 'organizer_staff', COUNT(*)::text FROM event.organizer_staff
+UNION ALL SELECT 'staff_assignments', COUNT(*)::text FROM event.event_staff_members
 UNION ALL SELECT 'payments_paid', COUNT(*)::text FROM payment.payments WHERE "Status"='Paid'
 UNION ALL SELECT 'map_courses', COUNT(*)::text FROM map.race_courses
 UNION ALL SELECT 'eligible_10km', COUNT(*)::text FROM event.event_registrations

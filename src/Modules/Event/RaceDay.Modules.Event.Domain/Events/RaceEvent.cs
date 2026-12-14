@@ -58,6 +58,10 @@ public sealed class RaceEvent : AggregateRoot
     public DateTime UpdatedAtUtc { get; private set; }
     public DateTime? SubmittedAtUtc { get; private set; }
     public DateTime? ReviewedAtUtc { get; private set; }
+    /// <summary>Thời điểm BTC huỷ giải (Status = Cancelled).</summary>
+    public DateTime? CancelledAtUtc { get; private set; }
+    /// <summary>Lý do BTC huỷ giải, gửi kèm email cho VĐV.</summary>
+    public string? CancellationReason { get; private set; }
 
     public IReadOnlyCollection<EventDistance> Distances => _distances.AsReadOnly();
     public IReadOnlyCollection<EventDocument> Documents => _documents.AsReadOnly();
@@ -345,6 +349,47 @@ public sealed class RaceEvent : AggregateRoot
         }
 
         Status = restoreTo;
+        Touch();
+    }
+
+    public const int CancellationReasonMinLength = 10;
+    public const int CancellationReasonMaxLength = 1000;
+
+    /// <summary>
+    /// BTC huỷ giải, có hiệu lực ngay (không cần admin duyệt). Chỉ khi giải đã duyệt / đang mở / đã đóng đăng ký
+    /// và chưa tới giờ mở check-in (<paramref name="checkInOpensAtUtc"/>). Đăng ký + hoàn tiền do luồng gọi xử lý.
+    /// </summary>
+    public void CancelByOrganizer(string reason, DateTime utcNow, DateTime? checkInOpensAtUtc)
+    {
+        var trimmed = reason?.Trim() ?? string.Empty;
+        if (trimmed.Length < CancellationReasonMinLength)
+        {
+            throw new DomainException($"Lý do huỷ giải cần ít nhất {CancellationReasonMinLength} ký tự.");
+        }
+
+        if (trimmed.Length > CancellationReasonMaxLength)
+        {
+            throw new DomainException($"Lý do huỷ giải tối đa {CancellationReasonMaxLength} ký tự.");
+        }
+
+        if (Status == RaceEventStatus.Cancelled)
+        {
+            throw new DomainException("Giải đã bị huỷ.");
+        }
+
+        if (Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed))
+        {
+            throw new DomainException("Chỉ huỷ được giải đã duyệt, đang mở hoặc đã đóng đăng ký.");
+        }
+
+        if (checkInOpensAtUtc.HasValue && utcNow >= checkInOpensAtUtc.Value)
+        {
+            throw new DomainException("Đã mở check-in nên không thể huỷ giải.");
+        }
+
+        Status = RaceEventStatus.Cancelled;
+        CancelledAtUtc = utcNow;
+        CancellationReason = trimmed;
         Touch();
     }
 

@@ -1,7 +1,9 @@
 using FluentValidation;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Staff;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Validation;
 using RaceDay.Shared.Domain.Exceptions;
@@ -67,7 +69,10 @@ public sealed class UpdateDraftRaceEventCommandValidator : AbstractValidator<Upd
 public sealed class UpdateDraftRaceEventCommandHandler(
     IRaceEventRepository events,
     ICurrentUserAccessor currentUser,
-    IEventUnitOfWork unitOfWork) : IRequestHandler<UpdateDraftRaceEventCommand, RaceEventDto>
+    IEventUnitOfWork unitOfWork,
+    IEventStaffMemberRepository staff,
+    IOrganizerStaffRepository staffProfiles,
+    StaffNotifier staffNotifier) : IRequestHandler<UpdateDraftRaceEventCommand, RaceEventDto>
 {
     public async Task<RaceEventDto> Handle(UpdateDraftRaceEventCommand request, CancellationToken cancellationToken)
     {
@@ -126,6 +131,9 @@ public sealed class UpdateDraftRaceEventCommandHandler(
             race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
                 ?? throw new DomainException("Không tìm thấy giải.");
         }
+
+        var oldEventDate = race.EventDate;
+        var oldEndDate = race.EndDate;
 
         if (hasScalarPatch)
         {
@@ -203,8 +211,81 @@ public sealed class UpdateDraftRaceEventCommandHandler(
                 "BIB không còn cấu hình theo cả giải. Hãy dùng trang Cấu hình BIB (theo từng cự ly).");
         }
 
+        // Đổi ngày giải nháp: tự gỡ nhân sự bị trùng lịch với giải khác, lưu cùng lần với ngày mới.
+        var removedStaff = await RevokeScheduleConflictsAsync(race, oldEventDate, oldEndDate, cancellationToken);
+
         // Entity đã tracked — không gọi Update() (sẽ đánh dấu children mới thành Modified).
         await unitOfWork.SaveChangesAsync(cancellationToken);
-        return RaceEventDtoMapper.ToDetail(race);
+
+        foreach (var removed in removedStaff)
+        {
+            await staffNotifier.SendRemovedFromEventAsync(
+                removed.Profile,
+                race.Name,
+                race.EventDate,
+                race.EndDate,
+                $"Giải đổi ngày nên trùng lịch với giải {removed.Conflict.EventName} "
+                + $"({StaffNotifier.FormatDates(removed.Conflict.EventDate, removed.Conflict.EndDate)}) mà bạn đã được phân công.",
+                cancellationToken);
+        }
+
+        var dto = RaceEventDtoMapper.ToDetail(race);
+        return removedStaff.Count == 0
+            ? dto
+            : dto with
+            {
+                RemovedStaff = removedStaff
+                    .Select(x => new RemovedStaffDto(
+                        x.Member.Id,
+                        x.Profile.Id,
+                        x.Profile.FullName,
+                        EventStaffMapper.ToRoleApi(x.Member.Role),
+                        x.Conflict.EventId,
+                        x.Conflict.EventName,
+                        x.Conflict.EventDate,
+                        x.Conflict.EndDate))
+                    .ToList()
+            };
+    }
+
+    private async Task<IReadOnlyList<(EventStaffMember Member, OrganizerStaff Profile, StaffScheduleConflict Conflict)>>
+        RevokeScheduleConflictsAsync(
+            RaceEvent race,
+            DateOnly oldEventDate,
+            DateOnly? oldEndDate,
+            CancellationToken cancellationToken)
+    {
+        var datesChanged = race.EventDate != oldEventDate
+                           || StaffSchedule.LastDay(race.EventDate, race.EndDate) != StaffSchedule.LastDay(oldEventDate, oldEndDate);
+        if (!datesChanged)
+        {
+            return [];
+        }
+
+        var conflicts = await staff.ListEventScheduleConflictsAsync(
+            race.Id,
+            race.EventDate,
+            StaffSchedule.LastDay(race.EventDate, race.EndDate),
+            cancellationToken);
+        if (conflicts.Count == 0)
+        {
+            return [];
+        }
+
+        var profileById = (await staffProfiles.ListByIdsAsync(
+                conflicts.Select(x => x.Member.OrganizerStaffId).ToArray(),
+                cancellationToken))
+            .ToDictionary(x => x.Id);
+        var result = new List<(EventStaffMember, OrganizerStaff, StaffScheduleConflict)>();
+        foreach (var (member, conflict) in conflicts)
+        {
+            member.Revoke();
+            if (profileById.TryGetValue(member.OrganizerStaffId, out var profile))
+            {
+                result.Add((member, profile, conflict));
+            }
+        }
+
+        return result;
     }
 }
