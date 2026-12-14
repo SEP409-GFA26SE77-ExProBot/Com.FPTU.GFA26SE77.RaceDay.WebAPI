@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using RaceDay.Modules.Iam.Domain.Notifications;
 using RaceDay.Modules.Iam.Domain.Profiles;
 using RaceDay.Modules.Iam.Domain.Roles;
 using RaceDay.Modules.Iam.Domain.Users;
@@ -12,6 +13,7 @@ public sealed class IamDbContext(DbContextOptions<IamDbContext> options) : DbCon
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<Profile> Profiles => Set<Profile>();
     public DbSet<EmailOtp> EmailOtps => Set<EmailOtp>();
+    public DbSet<UserDeviceToken> UserDeviceTokens => Set<UserDeviceToken>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -107,6 +109,27 @@ public sealed class IamDbContext(DbContextOptions<IamDbContext> options) : DbCon
             entity.Property(x => x.CreatedOnUtc).HasColumnName("created_on_utc");
             entity.HasIndex(x => new { x.Email, x.Purpose, x.CreatedOnUtc });
             entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<UserDeviceToken>(entity =>
+        {
+            entity.ToTable("user_device_tokens");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.UserId).HasColumnName("user_id").IsRequired();
+            entity.Property(x => x.Token).HasColumnName("token").HasMaxLength(512).IsRequired();
+            entity.Property(x => x.Platform).HasColumnName("platform").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.DeviceLabel).HasColumnName("device_label").HasMaxLength(120);
+            entity.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc");
+            entity.Property(x => x.LastSeenAtUtc).HasColumnName("last_seen_at_utc");
+            entity.HasIndex(x => x.Token).IsUnique();
+            entity.HasIndex(x => x.UserId);
+            entity.Ignore(x => x.DomainEvents);
+
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

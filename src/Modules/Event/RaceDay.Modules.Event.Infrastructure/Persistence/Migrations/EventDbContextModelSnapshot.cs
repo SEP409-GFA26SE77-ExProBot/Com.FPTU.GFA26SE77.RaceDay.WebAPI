@@ -365,6 +365,12 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ApparelJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'{}'::jsonb");
+
                     b.Property<string>("BannerImage")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
@@ -476,6 +482,112 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasIndex("Status");
 
                     b.ToTable("race_events", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Notifications.NotificationDispatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("channel");
+
+                    b.Property<string>("DispatchKey")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)")
+                        .HasColumnName("dispatch_key");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<string>("NotificationType")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("notification_type");
+
+                    b.Property<DateTime>("SentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DispatchKey")
+                        .IsUnique();
+
+                    b.HasIndex("EventId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("notification_dispatches", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Notifications.UserNotification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("body");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("category");
+
+                    b.Property<string>("ClickUrl")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("click_url");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<bool>("IsRead")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_read");
+
+                    b.Property<DateTime?>("ReadAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at_utc");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("title");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "CreatedAtUtc");
+
+                    b.HasIndex("UserId", "IsRead");
+
+                    b.ToTable("user_notifications", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Packages.EventPackagePurchase", b =>
@@ -844,6 +956,10 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("BibName")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("BibNumber")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
@@ -895,6 +1011,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<Guid?>("GroupId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("HealthCertFileName")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
@@ -909,6 +1028,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<string>("IdNumber")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<string>("IdNumberNormalized")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<bool>("IsProxy")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTime?>("KitCollectedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -1014,11 +1142,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("EventId");
 
+                    b.HasIndex("GroupId");
+
+                    b.HasIndex("EventId", "IdNumberNormalized");
+
                     b.HasIndex("Status", "SlotHeldUntilUtc");
 
                     b.HasIndex("EventId", "DistanceId", "UserId")
                         .IsUnique()
-                        .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled')");
+                        .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled') AND \"IsProxy\" = false");
 
                     b.ToTable("event_registrations", "event");
                 });
@@ -1101,6 +1233,48 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("event_registration_checkpoint_passages", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.RegistrationGroup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("MemberCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<decimal>("TotalAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerUserId", "EventId");
+
+                    b.ToTable("registration_groups", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.RegistrationTimelineEntry", b =>
@@ -1577,6 +1751,14 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasForeignKey("RegistrationId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Registrations.RegistrationGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.RaceStatusChange", b =>

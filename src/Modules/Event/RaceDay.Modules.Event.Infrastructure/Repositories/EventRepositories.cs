@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Modules.Event.Domain.Supplies;
@@ -35,6 +36,19 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
                         || x.Status == RaceEventStatus.RegistrationOpen
                         || x.Status == RaceEventStatus.Closed
                         || x.Status == RaceEventStatus.Completed)
+            .OrderBy(x => x.EventDate)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<RaceEvent>> ListDiscoverableAsync(
+        Guid? excludeOrganizerUserId,
+        CancellationToken cancellationToken = default)
+        => await db.RaceEvents
+            .Include(x => x.Distances)
+            .Where(x => x.Status == RaceEventStatus.Approved
+                        || x.Status == RaceEventStatus.RegistrationOpen
+                        || x.Status == RaceEventStatus.Closed
+                        || x.Status == RaceEventStatus.Completed)
+            .Where(x => excludeOrganizerUserId == null || x.OrganizerUserId != excludeOrganizerUserId)
             .OrderBy(x => x.EventDate)
             .ToListAsync(cancellationToken);
 
@@ -90,122 +104,138 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
         }
     }
 
-    public async Task PersistDistanceReplaceAsync(
-        Guid eventId,
-        IReadOnlyList<EventDistance> distances,
-        string? ticketPricingJson,
-        CancellationToken cancellationToken = default)
+
+public async Task PersistDistanceReplaceAsync(
+    Guid eventId,
+    IReadOnlyList<EventDistance> distances,
+    string? ticketPricingJson,
+    CancellationToken cancellationToken = default)
+{
+    // Clear tracker — tránh concurrency owned Start/Finish từ Include trước đó.
+    db.ChangeTracker.Clear();
+
+    var ownsTransaction = db.Database.CurrentTransaction is null;
+    await using var transaction = ownsTransaction
+        ? await db.Database.BeginTransactionAsync(cancellationToken)
+        : null;
+
+    var eventExists = await db.RaceEvents
+        .AnyAsync(e => e.Id == eventId, cancellationToken);
+
+    if (!eventExists)
+        throw new DomainException("Không tìm thấy giải.");
+
+    var existing = await db.Distances
+        .Where(d => d.EventId == eventId)
+        .ToListAsync(cancellationToken);
+
+    var existingById = existing.ToDictionary(d => d.Id);
+    var incomingIds = distances.Select(d => d.Id).ToHashSet();
+
+    var removeIds = existing
+        .Where(d => !incomingIds.Contains(d.Id))
+        .Select(d => d.Id)
+        .ToList();
+
+    if (removeIds.Count > 0)
     {
-        // Clear tracker — tránh concurrency owned Start/Finish từ Include trước đó.
-        db.ChangeTracker.Clear();
-
-        var existing = await db.Distances
-            .Where(d => d.EventId == eventId)
+        var blocked = await db.Registrations
+            .Where(r => removeIds.Contains(r.DistanceId))
+            .Select(r => r.DistanceId)
+            .Distinct()
             .ToListAsync(cancellationToken);
-        var existingById = existing.ToDictionary(d => d.Id);
-        var incomingIds = distances.Select(d => d.Id).ToHashSet();
 
-        var removeIds = existing
-            .Where(d => !incomingIds.Contains(d.Id))
-            .Select(d => d.Id)
-            .ToList();
-
-        if (removeIds.Count > 0)
+        if (blocked.Count > 0)
         {
-            var blocked = await db.Registrations
-                .Where(r => removeIds.Contains(r.DistanceId))
-                .Select(r => r.DistanceId)
-                .Distinct()
-                .ToListAsync(cancellationToken);
-            if (blocked.Count > 0)
-            {
-                throw new DomainException(
-                    "Không thể xóa cự ly đã có vận động viên đăng ký. Hãy giữ cự ly hoặc chuyển ĐK trước.");
-            }
+            throw new DomainException(
+                "Không thể xóa cự ly đã có vận động viên đăng ký. Hãy giữ cự ly hoặc chuyển ĐK trước.");
+        }
 
-            await db.Checkpoints
-                .Where(c => removeIds.Contains(c.DistanceId))
-                .ExecuteDeleteAsync(cancellationToken);
+        await db.Checkpoints
+            .Where(c => removeIds.Contains(c.DistanceId))
+            .ExecuteDeleteAsync(cancellationToken);
 
-            await db.Distances
-                .Where(d => removeIds.Contains(d.Id))
-                .ExecuteDeleteAsync(cancellationToken);
+        await db.Distances
+            .Where(d => removeIds.Contains(d.Id))
+            .ExecuteDeleteAsync(cancellationToken);
 
-            // Map courses + staff station gắn distanceId cũ (cùng Postgres, không FK).
+        // Map courses + staff station gắn distanceId cũ (cùng Postgres, không FK).
+        foreach (var distId in removeIds)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""DELETE FROM map.race_courses WHERE "DistanceId" = {distId}""",
+                cancellationToken);
+        }
+
+        var staffRows = await db.StaffMembers
+            .Where(x => x.EventId == eventId)
+            .ToListAsync(cancellationToken);
+
+        foreach (var member in staffRows)
+        {
+            var changed = false;
+
             foreach (var distId in removeIds)
             {
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"""DELETE FROM map.race_courses WHERE "DistanceId" = {distId}""",
-                    cancellationToken);
+                changed |= member.RemoveStationsForDistance(distId);
             }
 
-            if (removeIds.Count > 0)
+            if (changed)
             {
-                var staffRows = await db.StaffMembers
-                    .Where(x => x.EventId == eventId)
-                    .ToListAsync(cancellationToken);
-                foreach (var member in staffRows)
-                {
-                    var changed = false;
-                    foreach (var distId in removeIds)
-                    {
-                        changed |= member.RemoveStationsForDistance(distId);
-                    }
-
-                    if (changed)
-                    {
-                        db.StaffMembers.Update(member);
-                    }
-                }
+                db.StaffMembers.Update(member);
             }
         }
+    }
 
-        foreach (var incoming in distances)
+    foreach (var incoming in distances)
+    {
+        if (existingById.TryGetValue(incoming.Id, out var current))
         {
-            if (existingById.TryGetValue(incoming.Id, out var current))
-            {
-                current.UpdateDetails(
-                    incoming.Name,
-                    incoming.DistanceKm,
-                    incoming.Capacity,
-                    incoming.Price,
-                    incoming.StartAt,
-                    incoming.EndAt,
-                    incoming.Type,
-                    incoming.Color);
-            }
-            else
-            {
-                db.Distances.Add(incoming);
-            }
-        }
-
-        if (ticketPricingJson is not null)
-        {
-            var updated = await db.RaceEvents
-                .Where(e => e.Id == eventId)
-                .ExecuteUpdateAsync(
-                    s => s
-                        .SetProperty(e => e.TicketPricingJson, ticketPricingJson)
-                        .SetProperty(e => e.UpdatedAtUtc, DateTime.UtcNow),
-                    cancellationToken);
-
-            if (updated == 0)
-            {
-                throw new DomainException("Không tìm thấy giải khi cập nhật giá vé.");
-            }
+            current.UpdateDetails(
+                incoming.Name,
+                incoming.DistanceKm,
+                incoming.Capacity,
+                incoming.Price,
+                incoming.StartAt,
+                incoming.EndAt,
+                incoming.Type,
+                incoming.Color);
         }
         else
         {
-            await db.RaceEvents
-                .Where(e => e.Id == eventId)
-                .ExecuteUpdateAsync(
-                    s => s.SetProperty(e => e.UpdatedAtUtc, DateTime.UtcNow),
-                    cancellationToken);
+            db.Distances.Add(incoming);
         }
-
-        await db.SaveChangesAsync(cancellationToken);
     }
+
+    // Chỉ cập nhật thông tin giá vé và UpdatedAtUtc.
+    // Tuyệt đối không thay đổi RaceEvent.StartTime tại đây.
+    var updated = await db.RaceEvents
+        .Where(e => e.Id == eventId)
+        .ExecuteUpdateAsync(
+            s =>
+            {
+                s.SetProperty(e => e.UpdatedAtUtc, DateTime.UtcNow);
+
+                if (ticketPricingJson is not null)
+                {
+                    s.SetProperty(e => e.TicketPricingJson, ticketPricingJson);
+                }
+            },
+            cancellationToken);
+
+    if (updated == 0)
+    {
+        throw new DomainException("Không tìm thấy giải.");
+    }
+
+    await db.SaveChangesAsync(cancellationToken);
+
+    if (transaction is not null)
+    {
+        await transaction.CommitAsync(cancellationToken);
+    }
+}
+
 
     public async Task PersistDocumentsReplaceAsync(
         Guid eventId,
@@ -275,13 +305,16 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         Guid distanceId,
         Guid userId,
         CancellationToken cancellationToken = default)
-        => db.Registrations.FirstOrDefaultAsync(
-            x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId,
-            cancellationToken);
+        // Chỉ đơn chính chủ (đơn đăng ký hộ dùng chung UserId của chủ nhóm); ưu tiên đơn còn hiệu lực.
+        => db.Registrations
+            .Where(x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId && !x.IsProxy)
+            .OrderBy(x => x.Status == RegistrationStatus.Cancelled || x.Status == RegistrationStatus.Rejected)
+            .ThenByDescending(x => x.CreatedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public Task<bool> ExistsForUserDistanceAsync(Guid eventId, Guid distanceId, Guid userId, CancellationToken cancellationToken = default)
         => db.Registrations.AnyAsync(
-            x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId
+            x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId && !x.IsProxy
                  && x.Status != RegistrationStatus.Cancelled && x.Status != RegistrationStatus.Rejected,
             cancellationToken);
 
@@ -292,8 +325,37 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         => await db.Registrations
             .Where(x => x.EventId == eventId
                         && x.UserId == userId
+                        && !x.IsProxy
                         && x.Status != RegistrationStatus.Cancelled
                         && x.Status != RegistrationStatus.Rejected)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndIdNumbersAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> normalizedIdNumbers,
+        CancellationToken cancellationToken = default)
+    {
+        if (normalizedIdNumbers.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = normalizedIdNumbers.Distinct().ToArray();
+        return await db.Registrations
+            // Dòng chèn bằng SQL (seed) có thể chưa có IdNumberNormalized → chuẩn hoá IdNumber ngay trong truy vấn.
+            .Where(x => x.EventId == eventId
+                        && (x.IdNumberNormalized != null || x.IdNumber != null)
+                        && ids.Contains(x.IdNumberNormalized
+                                        ?? x.IdNumber!.Replace(" ", "").Replace(".", "").Replace("-", "").ToUpper())
+                        && x.Status != RegistrationStatus.Cancelled
+                        && x.Status != RegistrationStatus.Rejected)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default)
+        => await db.Registrations
+            .Where(x => x.GroupId == groupId)
+            .OrderBy(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
     public async Task<string> NextBibNumberAsync(
@@ -378,6 +440,21 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         return int.TryParse(raw[prefix.Length..], out sequence);
     }
 
+    public async Task<IReadOnlyList<RunnerEmergencyContactDto>> LookupEmergencyContactsAsync(
+        Guid eventId, string bibNumber, Guid? distanceId, CancellationToken cancellationToken)
+    {
+        var matches = from reg in db.Registrations.AsNoTracking()
+                      join distance in db.Distances on reg.DistanceId equals distance.Id
+                      where reg.EventId == eventId && distance.EventId == eventId
+                          && reg.BibNumber == bibNumber
+                          && (distanceId == null || reg.DistanceId == distanceId)
+                          && (reg.Status == RegistrationStatus.Confirmed || reg.Status == RegistrationStatus.Finished)
+                      select RunnerEmergencyContactDto.FromRegistration(reg, distance.Name, distance.DistanceKm);
+
+        // Two rows suffice to detect an ambiguous BIB.
+        return await matches.Take(2).ToListAsync(cancellationToken);
+    }
+
     public async Task<EventRegistration?> GetByEventAndBibAsync(
         Guid eventId,
         string bibNumber,
@@ -418,6 +495,7 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         => await db.Registrations.FirstOrDefaultAsync(
             x => x.EventId == eventId
                  && x.UserId == userId
+                 && !x.IsProxy
                  && (x.Status == RegistrationStatus.Confirmed || x.Status == RegistrationStatus.Finished),
             cancellationToken);
 
@@ -429,13 +507,38 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         Guid userId,
         CancellationToken cancellationToken = default)
         => db.Registrations.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.UserId == userId
+            .Where(x => x.EventId == eventId && x.UserId == userId && !x.IsProxy
                 && x.Status == RegistrationStatus.Finished && x.RaceStatus == RaceStatus.Finished && x.FinishedAtUtc != null)
             .OrderByDescending(x => x.FinishedAtUtc)
             .ThenByDescending(x => x.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public async Task<bool> TryClaimSlotHoldAsync(Guid registrationId, CancellationToken cancellationToken = default)
+    {
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE event.event_registrations
+            SET "SlotHeldUntilUtc" = NULL
+            WHERE "Id" = {registrationId}
+              AND "Status" = 'PendingPayment'
+              AND "SlotHeldUntilUtc" IS NOT NULL
+            """,
+            cancellationToken);
+        return rows > 0;
+    }
+
     public void Update(EventRegistration registration) => db.Registrations.Update(registration);
+}
+
+public sealed class RegistrationGroupRepository(EventDbContext db) : IRegistrationGroupRepository
+{
+    public Task<RegistrationGroup?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+        => db.RegistrationGroups.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+
+    public async Task AddAsync(RegistrationGroup group, CancellationToken cancellationToken = default)
+        => await db.RegistrationGroups.AddAsync(group, cancellationToken);
+
+    public void Update(RegistrationGroup group) => db.RegistrationGroups.Update(group);
 }
 
 public sealed class RegistrationCheckpointPassageRepository(EventDbContext db) : IRegistrationCheckpointPassageRepository

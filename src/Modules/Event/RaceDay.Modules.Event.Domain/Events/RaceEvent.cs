@@ -28,6 +28,8 @@ public sealed class RaceEvent : AggregateRoot
     public string TicketPricingJson { get; private set; } = "{}";
     /// <summary>EventDoc merchandise JSON.</summary>
     public string MerchandiseJson { get; private set; } = "{}";
+    /// <summary>Organizer apparel designs and shirt sizes JSON.</summary>
+    public string ApparelJson { get; private set; } = "{}";
     /// <summary>EventDoc rules JSON.</summary>
     public string RulesJson { get; private set; } = "{}";
     public string? Description { get; private set; }
@@ -188,6 +190,13 @@ public sealed class RaceEvent : AggregateRoot
             RegistrationClosesAtUtc,
             requireRegistrationWindow: normalized != "{}");
         TicketPricingJson = normalized;
+        Touch();
+    }
+
+    public void SetApparelJson(string apparelJson)
+    {
+        EnsureEditable();
+        ApparelJson = string.IsNullOrWhiteSpace(apparelJson) ? "{}" : apparelJson;
         Touch();
     }
 
@@ -517,11 +526,28 @@ public sealed class RaceEvent : AggregateRoot
             }
         }
 
-        TicketPricingValidator.Validate(
-            TicketPricingJson,
-            normOpen,
-            normClose,
-            requireRegistrationWindow: false);
+        // BTC chọn lại ngày mở đăng ký → xóa ngày áp dụng của các loại vé để nhập lại theo lịch mới
+        // (tránh kẹt: ngày vé cũ nằm ngoài lịch mới khiến không lưu được lịch, cũng không chọn được ngày vé).
+        var openDateChanged = RegistrationOpensAtUtc.HasValue
+            && normOpen.HasValue
+            && DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(RegistrationOpensAtUtc.Value))
+               != DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(normOpen.Value));
+        var clearedPricing = openDateChanged
+            ? TicketPricingValidator.ClearPricingDates(TicketPricingJson)
+            : null;
+
+        if (clearedPricing is not null)
+        {
+            TicketPricingJson = clearedPricing;
+        }
+        else
+        {
+            TicketPricingValidator.Validate(
+                TicketPricingJson,
+                normOpen,
+                normClose,
+                requireRegistrationWindow: false);
+        }
 
         RegistrationOpensAtUtc = normOpen;
         RegistrationClosesAtUtc = normClose;

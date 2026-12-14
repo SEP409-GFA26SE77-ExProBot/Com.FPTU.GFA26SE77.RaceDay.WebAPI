@@ -44,7 +44,9 @@ public sealed record CheckInResultDto(
     bool OutsideWindow = false,
     string? OutsideWindowReason = null,
     /// <summary>Set once staff press «Xác nhận đã nhận kit» (POST /check-in/{registrationId}/kit).</summary>
-    DateTime? KitCollectedAtUtc = null);
+    DateTime? KitCollectedAtUtc = null,
+    Guid? GroupId = null,
+    bool IsProxy = false);
 
 public sealed record CheckInRegistrationCommand(
     Guid EventId,
@@ -165,10 +167,12 @@ public sealed class CheckInRegistrationCommandHandler(
             reg.KitProxyIdNumber is { Length: >= 4 } last ? last[^4..] : null,
             OutsideWindow: !window.Contains(reg.CheckedInAtUtc!.Value),
             reg.KitOutsideWindowReason,
-            reg.KitCollectedAtUtc);
+            reg.KitCollectedAtUtc,
+            reg.GroupId,
+            reg.IsProxy);
     }
 
-    private static async Task<EventRegistration> ResolveRegistrationAsync(
+    internal static async Task<EventRegistration> ResolveRegistrationAsync(
         IEventRegistrationRepository registrations,
         Guid eventId,
         string? bib,
@@ -300,9 +304,11 @@ public sealed record CheckInListItemDto(
     string RaceStatus = "not_started",
     DateTime? KitCollectedAtUtc = null,
     /// <summary>Runner pressed «Chưa nhận kit».</summary>
-    DateTime? KitNotReceivedReportedAtUtc = null);
+    DateTime? KitNotReceivedReportedAtUtc = null,
+    Guid? GroupId = null,
+    bool IsProxy = false);
 
-public sealed record ListEventCheckInsQuery(Guid EventId)
+public sealed record ListEventCheckInsQuery(Guid EventId, Guid? GroupId = null)
     : IRequest<IReadOnlyList<CheckInListItemDto>>;
 
 public sealed class ListEventCheckInsQueryHandler(
@@ -334,7 +340,9 @@ public sealed class ListEventCheckInsQueryHandler(
 
         var items = await registrations.ListByEventAsync(request.EventId, cancellationToken);
         return items
-            .Where(r => r.Status == RegistrationStatus.Confirmed)
+            .Where(r => request.GroupId is { } groupId
+                ? r.GroupId == groupId
+                : r.Status == RegistrationStatus.Confirmed)
             .Select(r =>
             {
                 string? distanceLabel = null;
@@ -361,7 +369,9 @@ public sealed class ListEventCheckInsQueryHandler(
                     distanceKm,
                     RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
                     r.KitCollectedAtUtc,
-                    r.KitNotReceivedReportedAtUtc);
+                    r.KitNotReceivedReportedAtUtc,
+                    r.GroupId,
+                    r.IsProxy);
             })
             .OrderByDescending(x => x.CheckedInAtUtc.HasValue)
             .ThenByDescending(x => x.CheckedInAtUtc)

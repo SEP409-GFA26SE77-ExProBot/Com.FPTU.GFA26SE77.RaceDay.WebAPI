@@ -111,6 +111,18 @@ public sealed class EventDistance : Entity
     public TimeOnly? StartAt { get; private set; }
     /// <summary>Giờ kết thúc / cutoff cự ly (ngày giải).</summary>
     public TimeOnly? EndAt { get; private set; }
+
+    /// <summary>Cutoff cự ly phải sau giờ xuất phát ít nhất 30 phút.</summary>
+    public static readonly TimeSpan MinCutoffAfterStart = TimeSpan.FromMinutes(30);
+
+    public const string CutoffTooEarlyMessage =
+        "Giờ kết thúc / cutoff cự ly phải sau giờ xuất phát ít nhất 30 phút.";
+
+    /// <summary>True khi thiếu một trong hai giờ, hoặc cutoff ≥ giờ xuất phát + 30 phút (cùng ngày giải).</summary>
+    public static bool IsCutoffValid(TimeOnly? startAt, TimeOnly? endAt) =>
+        !startAt.HasValue || !endAt.HasValue ||
+        endAt.Value.ToTimeSpan() - startAt.Value.ToTimeSpan() >= MinCutoffAfterStart;
+
     /// <summary>JSON arrays: osrmWaypoints, leafletPolyline, geoJson — FE map payload.</summary>
     public string RouteGeometryJson { get; private set; } = "{}";
 
@@ -276,6 +288,11 @@ public sealed class EventDistance : Entity
             throw new DomainException("Sức chứa cự ly không hợp lệ.");
         }
 
+        if (!IsCutoffValid(startAt, endAt))
+        {
+            throw new DomainException(CutoffTooEarlyMessage);
+        }
+
         var resolvedType = string.IsNullOrWhiteSpace(type) ? "OTHER" : type.Trim();
 
         var distance = new EventDistance
@@ -353,6 +370,12 @@ public sealed class EventDistance : Entity
         if (startAt.HasValue && endAt.HasValue && endAt.Value < startAt.Value)
         {
             throw new DomainException("Giờ kết thúc cự ly phải ≥ giờ xuất phát.");
+        }
+
+        // Chỉ kiểm tra khi giờ thay đổi để không chặn backfill dữ liệu cũ (UpdateDetails giữ nguyên giờ).
+        if ((startAt != StartAt || endAt != EndAt) && !IsCutoffValid(startAt, endAt))
+        {
+            throw new DomainException(CutoffTooEarlyMessage);
         }
 
         if (!string.IsNullOrWhiteSpace(type))

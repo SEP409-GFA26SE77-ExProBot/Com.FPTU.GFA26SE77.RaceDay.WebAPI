@@ -1,6 +1,7 @@
 using FluentValidation;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -108,7 +109,8 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
     IEventPrizeAwardRepository prizeAwards,
     IEventUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
-    IEventBus eventBus)
+    IEventBus eventBus,
+    RaceNotificationService? notificationService = null)
     : IRequestHandler<SetDistanceResultsPublishedCommand, DistanceResultsPublishStatusDto>
 {
     public async Task<DistanceResultsPublishStatusDto> Handle(
@@ -121,6 +123,7 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
         var now = DateTime.UtcNow;
         var existingAwards = await prizeAwards.ListByDistanceAsync(distance.Id, cancellationToken);
         IReadOnlyList<Domain.Prizes.EventPrizeAward> createdAwards = [];
+        IReadOnlyList<EventRegistration>? loadedRegistrations = null;
 
         if (request.Published)
         {
@@ -129,8 +132,8 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
             if (existingAwards.Count == 0)
             {
                 var eventPrizes = await prizes.ListByEventAsync(race.Id, cancellationToken);
-                var eventRegistrations = await registrations.ListByEventAsync(race.Id, cancellationToken);
-                createdAwards = PrizeAwarding.Compute(distance.Id, eventPrizes, eventRegistrations, now);
+                loadedRegistrations = await registrations.ListByEventAsync(race.Id, cancellationToken);
+                createdAwards = PrizeAwarding.Compute(distance.Id, eventPrizes, loadedRegistrations, now);
                 await prizeAwards.AddRangeAsync(createdAwards, cancellationToken);
             }
         }
@@ -148,6 +151,12 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
 
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        if (request.Published && notificationService is not null)
+        {
+            loadedRegistrations ??= await registrations.ListByEventAsync(race.Id, cancellationToken);
+            await notificationService.NotifyResultsPublishedAsync(
+                race, distance, loadedRegistrations, now, cancellationToken);
+        }
         if (createdAwards.Count > 0)
         {
             await EventAudit.PublishAsync(eventBus, EventAudit.PrizeAwardsCreated, currentUser.UserId!.Value,

@@ -123,6 +123,7 @@ internal static class RegistrationEmailTemplates
 
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
               {Row("Số BIB", reg.BibNumber ?? "-")}
+              {(string.IsNullOrWhiteSpace(reg.BibName) ? "" : Row("Tên trên BIB", reg.BibName))}
               {Row("Mã vé", ticketCode)}
               {Row("VĐV", reg.FullName)}
               {Row("Giải", race.Name)}

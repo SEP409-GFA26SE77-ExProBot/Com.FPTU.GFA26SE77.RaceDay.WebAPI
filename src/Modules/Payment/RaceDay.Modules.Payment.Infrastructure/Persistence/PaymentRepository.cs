@@ -33,7 +33,7 @@ public sealed class PaymentRepository(PaymentDbContext db) : IPaymentRepository
     public Task<PaymentOrder?> GetPendingByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default)
         => db.PaymentOrders
             .Include(x => x.Transactions)
-            .Where(x => x.RegistrationId == registrationId && x.Status == PaymentStatus.Pending)
+            .Where(x => x.RegistrationId == registrationId && x.ParentPaymentId == null && x.Status == PaymentStatus.Pending)
             .OrderByDescending(x => x.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -44,11 +44,39 @@ public sealed class PaymentRepository(PaymentDbContext db) : IPaymentRepository
             .OrderByDescending(x => x.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<PaymentOrder?> GetPaidByReferenceAsync(PaymentPurpose purpose, Guid referenceId, CancellationToken cancellationToken = default)
+        => db.PaymentOrders
+            .Include(x => x.Transactions)
+            .Where(x => x.Purpose == purpose && x.ReferenceId == referenceId
+                && x.ParentPaymentId == null && x.Status == PaymentStatus.Paid)
+            .OrderByDescending(x => x.PaidAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public async Task AcquireReferenceLockAsync(Guid referenceId, CancellationToken cancellationToken = default)
+    {
+        if (db.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException("AcquireReferenceLockAsync cần transaction đang mở.");
+        }
+
+        var key = $"payment-ref:{referenceId:N}";
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))",
+            cancellationToken);
+    }
+
     public async Task<IReadOnlyList<PaymentOrder>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default)
         => await db.PaymentOrders
             .Include(x => x.Transactions)
-            .Where(x => x.UserId == userId)
+            .Where(x => x.UserId == userId && x.ParentPaymentId == null)
             .OrderByDescending(x => x.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<PaymentOrder>> ListChildrenAsync(Guid parentPaymentId, CancellationToken cancellationToken = default)
+        => await db.PaymentOrders
+            .Include(x => x.Transactions)
+            .Where(x => x.ParentPaymentId == parentPaymentId)
+            .OrderBy(x => x.OrderCode)
             .ToListAsync(cancellationToken);
 
     public async Task AddAsync(PaymentOrder payment, CancellationToken cancellationToken = default)

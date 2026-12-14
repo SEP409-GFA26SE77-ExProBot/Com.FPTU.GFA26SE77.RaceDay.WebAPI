@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -89,7 +90,7 @@ public sealed class RaceStartMonitor(
                 if (gunUtc > nowUtc || nowUtc - gunUtc > LookBack) continue;
                 try
                 {
-                    await ProcessDistanceAsync(scope.ServiceProvider, db, race, distance, gunUtc, nowUtc, ct);
+                    await ProcessDistanceAsync(scope.ServiceProvider, db, race, distance, gunUtc, start, nowUtc, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -102,7 +103,7 @@ public sealed class RaceStartMonitor(
 
     private async Task ProcessDistanceAsync(
         IServiceProvider services, EventDbContext db, RaceEvent race, EventDistance distance,
-        DateTime gunUtc, DateTime nowUtc, CancellationToken ct)
+        DateTime gunUtc, TimeOnly startTime, DateTime nowUtc, CancellationToken ct)
     {
         var runners = await db.Registrations
             .Where(x => x.EventId == race.Id
@@ -168,5 +169,10 @@ public sealed class RaceStartMonitor(
             dns.Select(x => RaceDayNotifier.RaceStatus(x.Reg, race.Name, distance.Name, RaceStatus.DNS,
                 x.Change.Reason, x.Change.ChangedAtUtc)).ToList(),
             ct);
+
+        if (started.Count > 0 && services.GetService<RaceNotificationService>() is { } raceNotifier)
+        {
+            await raceNotifier.NotifyRaceStartedAsync(race, distance, started, gunUtc, startTime, nowUtc, ct);
+        }
     }
 }

@@ -54,6 +54,7 @@ public static class OrganizerProfileFactory
         afterValidation?.Invoke(path);
 
         var draft = GatewayPairingWorkflow.CreateUnpairedDraft();
+        GatewayConfigLoader.SetString(draft, "Api", "BaseUrl", OrganizerBackend.BaseUrl);
         GatewayConfigLoader.SetString(draft, "Reader", "ReaderId", "");
         GatewayConfigLoader.SetString(draft, "Api", "ServiceKey", "");
         try

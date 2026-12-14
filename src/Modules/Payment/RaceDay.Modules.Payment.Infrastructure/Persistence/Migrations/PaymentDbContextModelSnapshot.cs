@@ -59,6 +59,9 @@ namespace RaceDay.Modules.Payment.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("PaidAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ParentPaymentId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PaymentGateway")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -104,11 +107,17 @@ namespace RaceDay.Modules.Payment.Infrastructure.Persistence.Migrations
                     b.HasIndex("OrderCode")
                         .IsUnique();
 
+                    b.HasIndex("ParentPaymentId");
+
                     b.HasIndex("ReferenceId");
 
                     b.HasIndex("RegistrationId");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex(new[] { "ReferenceId" }, "UX_payments_group_pending_reference")
+                        .IsUnique()
+                        .HasFilter("\"Purpose\" = 'RegistrationGroup' AND \"Status\" = 'Pending' AND \"ParentPaymentId\" IS NULL");
 
                     b.ToTable("payments", "payment");
                 });

@@ -36,8 +36,8 @@ public sealed class ReplaceDistanceInputValidator : AbstractValidator<ReplaceDis
         RuleFor(x => x.Capacity).InclusiveBetween(1, 500_000);
         RuleFor(x => x.BasePrice).GreaterThanOrEqualTo(0).LessThanOrEqualTo(100_000_000);
         When(x => x.StartAt.HasValue && x.EndAt.HasValue, () =>
-            RuleFor(x => x).Must(x => x.EndAt!.Value >= x.StartAt!.Value)
-                .WithMessage("Giờ kết thúc cự ly phải ≥ giờ xuất phát."));
+            RuleFor(x => x).Must(x => EventDistance.IsCutoffValid(x.StartAt, x.EndAt))
+                .WithMessage(EventDistance.CutoffTooEarlyMessage));
     }
 }
 

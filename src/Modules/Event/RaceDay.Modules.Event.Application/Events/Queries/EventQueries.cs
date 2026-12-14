@@ -17,6 +17,24 @@ public sealed class ListPublicEventsQueryHandler(IRaceEventRepository events)
     }
 }
 
+/// <summary>
+/// Danh sách giải để khám phá (trang chủ, /events): như public nhưng bỏ giải do chính người gọi tổ chức.
+/// UserId lấy từ token; khách chưa đăng nhập thấy đủ danh sách public.
+/// </summary>
+public sealed record ListDiscoverableEventsQuery : IRequest<IReadOnlyList<RaceEventListItemDto>>;
+
+public sealed class ListDiscoverableEventsQueryHandler(
+    IRaceEventRepository events,
+    RaceDay.Shared.Application.Abstractions.ICurrentUserAccessor currentUser)
+    : IRequestHandler<ListDiscoverableEventsQuery, IReadOnlyList<RaceEventListItemDto>>
+{
+    public async Task<IReadOnlyList<RaceEventListItemDto>> Handle(ListDiscoverableEventsQuery request, CancellationToken cancellationToken)
+    {
+        var items = await events.ListDiscoverableAsync(currentUser.UserId, cancellationToken);
+        return items.Select(RaceEventDtoMapper.ToListItem).ToList();
+    }
+}
+
 public sealed record GetRaceEventByIdQuery(Guid EventId) : IRequest<RaceEventDto>;
 
 public sealed class GetRaceEventByIdQueryHandler(

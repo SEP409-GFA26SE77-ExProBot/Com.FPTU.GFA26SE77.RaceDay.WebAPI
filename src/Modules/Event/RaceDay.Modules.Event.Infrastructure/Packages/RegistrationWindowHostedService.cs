@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Infrastructure.Persistence;
 
@@ -45,8 +46,9 @@ public sealed class RegistrationWindowHostedService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EventDbContext>();
+        var notifier = scope.ServiceProvider.GetService<RaceNotificationService>();
 
-        var (opened, closed) = await SweepAsync(db, DateTime.UtcNow, ct);
+        var (opened, closed) = await SweepAsync(db, DateTime.UtcNow, ct, notifier);
         if (opened + closed > 0)
         {
             logger.LogInformation(
@@ -63,7 +65,8 @@ public sealed class RegistrationWindowHostedService(
     public static async Task<(int Opened, int Closed)> SweepAsync(
         EventDbContext db,
         DateTime utcNow,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        RaceNotificationService? notifier = null)
     {
         // Phải Include cự ly: TryAutoOpenRegistration kiểm tra "có cự ly + đủ dải BIB".
         // Thiếu Include thì _distances rỗng và giải không bao giờ tự mở.
@@ -80,23 +83,37 @@ public sealed class RegistrationWindowHostedService(
                         && e.RegistrationClosesAtUtc <= utcNow)
             .ToListAsync(ct);
 
-        var opened = 0;
-        var closed = 0;
+        var openedEvents = new List<RaceEvent>();
+        var closedEvents = new List<RaceEvent>();
         foreach (var race in toOpen)
         {
             if (race.TryAutoOpenRegistration(utcNow))
-                opened++;
+                openedEvents.Add(race);
         }
 
         foreach (var race in toClose)
         {
             if (race.TryAutoCloseRegistration(utcNow))
-                closed++;
+                closedEvents.Add(race);
         }
 
-        if (opened + closed > 0)
+        if (openedEvents.Count + closedEvents.Count > 0)
+        {
             await db.SaveChangesAsync(ct);
+            if (notifier is not null)
+            {
+                foreach (var race in openedEvents)
+                {
+                    await notifier.NotifyRegistrationWindowOpenedAsync(race, utcNow, ct);
+                }
 
-        return (opened, closed);
+                foreach (var race in closedEvents)
+                {
+                    await notifier.NotifyRegistrationWindowClosedAsync(race, utcNow, ct);
+                }
+            }
+        }
+
+        return (openedEvents.Count, closedEvents.Count);
     }
 }

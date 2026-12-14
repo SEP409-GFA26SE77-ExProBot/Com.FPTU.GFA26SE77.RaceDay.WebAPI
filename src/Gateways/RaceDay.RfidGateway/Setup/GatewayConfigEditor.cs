@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using RaceDay.RfidGateway.Organizer;
 
 namespace RaceDay.RfidGateway.Setup;
 
@@ -116,13 +117,43 @@ public static class GatewayConfigEditor
         return TryApply(session, baseUrl, host, portText, urlChangeAccepted, trySave);
     }
 
+    /// <summary>
+    /// Lưu IP/cổng cho ứng dụng Organizer. URL trong file trở thành backend chính thức.
+    /// Khóa của môi trường khác bị xóa trong cùng lần ghi, nên không gắn với domain mới.
+    /// </summary>
+    public static GatewayConfigEditResult TryApplyOrganizerHardware(
+        GatewayConfigEditSession session,
+        string? host,
+        string? portText,
+        bool cancelled,
+        Func<string, JsonObject, Exception?>? trySave = null)
+    {
+        if (cancelled)
+        {
+            return new GatewayConfigEditResult(
+                GatewayConfigEditStatus.Cancelled,
+                "Đã hủy. File cấu hình được giữ nguyên.",
+                null);
+        }
+
+        return TryApply(
+            session,
+            OrganizerBackend.BaseUrl,
+            host,
+            portText,
+            urlChangeAccepted: true,
+            trySave,
+            adoptOfficialBackend: true);
+    }
+
     public static GatewayConfigEditResult TryApply(
         GatewayConfigEditSession session,
         string? baseUrl,
         string? host,
         string? portText,
         bool urlChangeAccepted,
-        Func<string, JsonObject, Exception?>? trySave = null)
+        Func<string, JsonObject, Exception?>? trySave = null,
+        bool adoptOfficialBackend = false)
     {
         var check = Check(baseUrl, host, portText);
         if (!check.Ok)
@@ -178,9 +209,14 @@ public static class GatewayConfigEditor
         }
 
         var document = Parse(session.OriginalBytes, session.Path);
+        var dropForeignKey = adoptOfficialBackend && !OrganizerBackend.SameEnvironment(session.BaseUrl);
         GatewayConfigLoader.SetString(document, "Api", "BaseUrl", check.BaseUrl);
         GatewayConfigLoader.SetString(document, "Reader", "Host", check.Host);
         GatewayConfigLoader.SetInt(document, "Reader", "Port", check.Port);
+        if (dropForeignKey)
+        {
+            GatewayConfigLoader.SetString(document, "Api", "ServiceKey", "");
+        }
 
         var save = trySave ?? GatewayConfigStore.TrySave;
         Exception? failure;
@@ -203,10 +239,12 @@ public static class GatewayConfigEditor
                 null);
         }
 
-        return new GatewayConfigEditResult(
-            GatewayConfigEditStatus.Saved,
-            $"Đã lưu {session.Path}. Lần chạy Gateway tiếp theo sẽ dùng URL: {check.BaseUrl}. Ô URL đăng nhập giữ nguyên.",
-            check.BaseUrl);
+        var savedMessage = dropForeignKey
+            ? $"Đã lưu {session.Path}. Ứng dụng dùng {check.BaseUrl}. Khóa của môi trường cũ không được gửi. Hãy ghép lại đầu đọc."
+            : adoptOfficialBackend
+                ? $"Đã lưu {session.Path}. Ứng dụng dùng {check.BaseUrl}."
+                : $"Đã lưu {session.Path}. Lần chạy Gateway tiếp theo sẽ dùng URL: {check.BaseUrl}. Ô URL đăng nhập giữ nguyên.";
+        return new GatewayConfigEditResult(GatewayConfigEditStatus.Saved, savedMessage, check.BaseUrl);
     }
 
     public static GatewayConfigFieldCheck Check(string? baseUrl, string? host, string? portText)

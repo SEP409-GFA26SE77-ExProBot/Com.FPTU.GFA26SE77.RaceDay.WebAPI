@@ -19,7 +19,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Application\RaceDay.Shared.Application.csproj" />
     <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Domain\RaceDay.Shared.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Infrastructure\RaceDay.Shared.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Web\RaceDay.Shared.Web.csproj" />
   </ItemGroup>
 

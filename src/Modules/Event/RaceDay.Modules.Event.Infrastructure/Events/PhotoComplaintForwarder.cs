@@ -20,6 +20,7 @@ public sealed class PhotoComplaintForwarder(EventDbContext db) : IPhotoComplaint
         var registration = await db.Registrations.AsNoTracking()
             .Where(x => x.EventId == request.EventId
                 && x.UserId == request.ReporterUserId
+                && !x.IsProxy
                 && x.Status != RegistrationStatus.Cancelled
                 && x.Status != RegistrationStatus.Rejected)
             .OrderByDescending(x => x.Status == RegistrationStatus.Confirmed || x.Status == RegistrationStatus.Finished)
