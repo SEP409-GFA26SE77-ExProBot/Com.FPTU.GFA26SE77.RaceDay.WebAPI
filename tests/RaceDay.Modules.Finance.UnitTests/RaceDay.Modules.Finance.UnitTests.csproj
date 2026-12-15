@@ -6,6 +6,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.12" />
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
@@ -15,6 +16,7 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Modules/Finance/RaceDay.Modules.Finance.Infrastructure/RaceDay.Modules.Finance.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Modules\Finance\RaceDay.Modules.Finance.Application\RaceDay.Modules.Finance.Application.csproj" />
     <ProjectReference Include="..\..\src\Modules\Finance\RaceDay.Modules.Finance.Domain\RaceDay.Modules.Finance.Domain.csproj" />
     <ProjectReference Include="..\..\src\Modules\Event\RaceDay.Modules.Event.Contracts\RaceDay.Modules.Event.Contracts.csproj" />

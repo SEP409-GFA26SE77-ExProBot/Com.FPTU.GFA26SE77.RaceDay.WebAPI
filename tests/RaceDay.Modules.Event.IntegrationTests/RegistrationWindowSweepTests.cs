@@ -85,9 +85,9 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
             EventDocument.Create(race.Id, "plan", "Kế hoạch", "plan.pdf", "/files/plan.pdf", required: true),
             EventDocument.Create(race.Id, "rules", "Điều lệ", "rules.pdf", "/files/rules.pdf", required: true)
         ]);
+        race.SetRegistrationWindow(opensAt, closesAt);
         race.SubmitForApproval();
         race.Approve();
-        race.SetRegistrationWindow(opensAt, closesAt);
         return race;
     }
 

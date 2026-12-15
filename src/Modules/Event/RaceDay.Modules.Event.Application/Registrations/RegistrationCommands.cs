@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Domain.Staff;
 using System.Text.Json;
 using FluentValidation;
 using MediatR;
@@ -6,7 +7,9 @@ using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.Prizes;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Contracts.Events;
+using RaceDay.Modules.Iam.Contracts.Notifications;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -67,7 +70,10 @@ public sealed record RegistrationDto(
     bool ResultsPublished = false,
     IReadOnlyList<RegistrationTimelineItemDto>? Timeline = null,
     /// <summary>Giải thưởng / trạng thái trao thưởng — chỉ có ở API của chính VĐV (registrations/mine, registrations/{id}).</summary>
-    RegistrationPrizeDto? Prize = null);
+    RegistrationPrizeDto? Prize = null,
+    Guid? GroupId = null, // nhóm đăng ký (đăng ký nhiều người); null với đơn lẻ
+    bool IsProxy = false, // đơn đăng ký hộ — VĐV không phải chủ tài khoản
+    string? BibName = null); // tên in trên BIB (khác số BIB)
 
 public static class RegistrationDtoMapper
 {
@@ -134,7 +140,10 @@ public static class RegistrationDtoMapper
             r.CanReportKitNotReceived,
             distance?.ResultsPublished ?? false,
             timeline,
-            prize);
+            prize,
+            r.GroupId,
+            r.IsProxy,
+            r.BibName);
     }
 }
 
@@ -158,7 +167,8 @@ public sealed record CreateRegistrationCommand(
     IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName,
     string? HealthCertUrl,
-    bool LiabilityAccepted) : IRequest<RegistrationDto>;
+    bool LiabilityAccepted,
+    string? BibName = null) : IRequest<RegistrationDto>;
 
 public sealed class CreateRegistrationCommandValidator : AbstractValidator<CreateRegistrationCommand>
 {
@@ -180,6 +190,8 @@ public sealed class CreateRegistrationCommandValidator : AbstractValidator<Creat
         RuleFor(x => x.ShirtType).MaximumLength(50);
         RuleFor(x => x.ShirtSize).MaximumLength(20);
         RuleFor(x => x.ShirtColor).MaximumLength(50);
+        RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
+            .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -193,7 +205,8 @@ public sealed class CreateRegistrationCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
-    IConfiguration configuration) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
+    IConfiguration configuration,
+    IUserContactQuery? userContacts = null) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(CreateRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -211,7 +224,7 @@ public sealed class CreateRegistrationCommandHandler(
         var mine = await registrations.ListByUserAsync(userId, cancellationToken);
         // Rejected cũ (chưa kịp cancel) vẫn chặn tạo đơn mới — ưu tiên hết Rejected → Cancelled qua auto-refund.
         var rejectedPaid = mine.FirstOrDefault(x =>
-            x.EventId == request.EventId && x.Status == RegistrationStatus.Rejected);
+            x.EventId == request.EventId && !x.IsProxy && x.Status == RegistrationStatus.Rejected);
         if (rejectedPaid is not null)
         {
             throw new DomainException(
@@ -220,6 +233,11 @@ public sealed class CreateRegistrationCommandHandler(
 
         var now = DateTime.UtcNow;
         var active = await registrations.ListActiveByUserEventAsync(request.EventId, userId, cancellationToken);
+        if (active.Any(x => x.GroupId is not null && x.Status == RegistrationStatus.PendingPayment))
+        {
+            throw new DomainException(PendingGroupGuard.Message);
+        }
+
         var sameDistance = active.FirstOrDefault(x => x.DistanceId == request.DistanceId);
         if (sameDistance is not null)
         {
@@ -239,6 +257,21 @@ public sealed class CreateRegistrationCommandHandler(
             else
             {
                 throw new DomainException("Bạn đã đăng ký cự ly này.");
+            }
+        }
+
+        // Đăng ký cho chính mình: CCCD phải là CCCD trong hồ sơ tài khoản (nếu đã lưu).
+        await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
+
+        // 1 người 1 cự ly / giải theo CCCD: chặn khi CCCD đã có đơn (đăng ký hộ trong nhóm hoặc tài khoản khác).
+        var normalizedId = RunnerIdNumber.Normalize(request.IdNumber);
+        if (normalizedId is not null)
+        {
+            var sameId = await registrations.ListActiveByEventAndIdNumbersAsync(
+                request.EventId, [normalizedId], cancellationToken);
+            if (sameId.Any(x => (x.IsProxy || x.UserId != userId) && RunnerSiblings.IsHoldingIdNumber(x, now)))
+            {
+                throw new DomainException("Số CCCD này đã được đăng ký trên giải (có thể do người khác đăng ký hộ).");
             }
         }
 
@@ -302,7 +335,8 @@ public sealed class CreateRegistrationCommandHandler(
             medicalJson,
             request.HealthCertFileName,
             request.HealthCertUrl,
-            request.LiabilityAccepted);
+            request.LiabilityAccepted,
+            bibName: request.BibName);
 
         // Chốt giá theo phase tại thời điểm tạo ĐK — checkout/PayOS/refund bám snapshot này.
         var quoted = TicketPricingResolver.Resolve(
@@ -400,30 +434,49 @@ public sealed class GetMyRegistrationByIdQueryHandler(
     }
 }
 
-public sealed record ListEventRegistrationsQuery(Guid EventId) : IRequest<IReadOnlyList<RegistrationDto>>;
+public sealed record ListEventRegistrationsQuery(Guid EventId) : IRequest<IReadOnlyList<object>>;
 
 public sealed class ListEventRegistrationsQueryHandler(
     IRaceEventRepository events,
     IEventRegistrationRepository registrations,
-    ICurrentUserAccessor currentUser) : IRequestHandler<ListEventRegistrationsQuery, IReadOnlyList<RegistrationDto>>
+    IEventStaffMemberRepository staff,
+    ICurrentUserAccessor currentUser) : IRequestHandler<ListEventRegistrationsQuery, IReadOnlyList<object>>
 {
-    public async Task<IReadOnlyList<RegistrationDto>> Handle(ListEventRegistrationsQuery request, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<object>> Handle(ListEventRegistrationsQuery request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giải.");
 
-        if (!currentUser.IsAdmin && race.OrganizerUserId != userId)
+        var staffView = !currentUser.IsAdmin && race.OrganizerUserId != userId;
+        if (staffView)
         {
-            throw new DomainException("Bạn không phải chủ giải này.");
+            var assignments = await staff.ListActiveByUserIdAsync(userId, cancellationToken);
+            if (!assignments.Any(x => x.EventId == request.EventId && x.UserId == userId
+                && x.Status == EventStaffStatus.Active && x.Role == EventStaffRole.RaceStaff))
+                throw new DomainException("Bạn không có quyền xem danh sách đăng ký của giải này.");
         }
 
         var items = await registrations.ListByEventAsync(request.EventId, cancellationToken);
-        return items.Select(r =>
+        return items.Select<EventRegistration, object>(r =>
         {
             EventDistance? d = null;
             try { d = race.GetDistance(r.DistanceId); } catch { /* ignore */ }
-            return RegistrationDtoMapper.ToDto(r, race, d);
+            if (!staffView) return RegistrationDtoMapper.ToDto(r, race, d);
+
+            // Explicit allowlist. Identity documents, ticket credentials and private files stay with the organizer.
+            return new
+            {
+                r.Id, r.DistanceId, r.FullName, r.BibNumber,
+                DistanceLabel = d is null ? null : $"{d.Type} · {d.Name}",
+                Status = RegistrationDtoMapper.ToApiStatus(r.Status),
+                RaceStatus = RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
+                r.CheckedInAtUtc, r.KitCollectedAtUtc, r.StartedAtUtc, r.FinishedAtUtc,
+                r.Phone, r.DateOfBirth, r.Gender, r.HeightCm, r.WeightKg, r.BloodType,
+                MedicalCodes = string.IsNullOrWhiteSpace(r.MedicalCodesJson)
+                    ? null : JsonSerializer.Deserialize<string[]>(r.MedicalCodesJson),
+                r.ShirtType, r.ShirtSize, r.ShirtColor
+            };
         }).ToList();
     }
 }
@@ -437,7 +490,9 @@ public sealed class ApproveRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<ApproveRegistrationCommandHandler> logger) : IRequestHandler<ApproveRegistrationCommand, RegistrationDto>
+    ILogger<ApproveRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null) : IRequestHandler<ApproveRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(ApproveRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -511,6 +566,24 @@ public sealed class ApproveRegistrationCommandHandler(
             logger.LogError(ex, "Failed to send ticket email for registration {RegistrationId}", reg.Id);
         }
 
+        var ticketPush = EventNotificationTemplates.TicketConfirmedPush(reg, race, distance);
+        await RaceNotificationService.SaveInboxFromPushAsync(inbox, reg.UserId, race.Id, ticketPush, logger, cancellationToken);
+
+        if (pushNotifier is not null)
+        {
+            try
+            {
+                await pushNotifier.SendToUserAsync(
+                    reg.UserId,
+                    ticketPush,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to send ticket push for registration {RegistrationId}", reg.Id);
+            }
+        }
+
         return RegistrationDtoMapper.ToDto(reg, race, distance);
     }
 }
@@ -530,7 +603,9 @@ public sealed class RejectRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<RejectRegistrationCommandHandler> logger) : IRequestHandler<RejectRegistrationCommand, RegistrationDto>
+    ILogger<RejectRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null) : IRequestHandler<RejectRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(RejectRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -563,6 +638,24 @@ public sealed class RejectRegistrationCommandHandler(
             logger.LogError(ex, "Failed to send rejection email for registration {RegistrationId}", reg.Id);
         }
 
+        var rejectPush = EventNotificationTemplates.RegistrationRejectedPush(race, request.Reason);
+        await RaceNotificationService.SaveInboxFromPushAsync(inbox, reg.UserId, race.Id, rejectPush, logger, cancellationToken);
+
+        if (pushNotifier is not null)
+        {
+            try
+            {
+                await pushNotifier.SendToUserAsync(
+                    reg.UserId,
+                    rejectPush,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to send rejection push for registration {RegistrationId}", reg.Id);
+            }
+        }
+
         EventDistance? distance = null;
         try { distance = race.GetDistance(reg.DistanceId); } catch { /* ignore */ }
         return RegistrationDtoMapper.ToDto(reg, race, distance);
@@ -588,7 +681,8 @@ public sealed record ResubmitRejectedRegistrationCommand(
     IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName,
     string? HealthCertUrl,
-    bool LiabilityAccepted) : IRequest<RegistrationDto>;
+    bool LiabilityAccepted,
+    string? BibName = null) : IRequest<RegistrationDto>;
 
 public sealed class ResubmitRejectedRegistrationCommandValidator
     : AbstractValidator<ResubmitRejectedRegistrationCommand>
@@ -610,6 +704,8 @@ public sealed class ResubmitRejectedRegistrationCommandValidator
         RuleFor(x => x.ShirtType).MaximumLength(50);
         RuleFor(x => x.ShirtSize).MaximumLength(20);
         RuleFor(x => x.ShirtColor).MaximumLength(50);
+        RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
+            .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -624,7 +720,10 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IEmailSender emailSender,
-    ILogger<ResubmitRejectedRegistrationCommandHandler> logger)
+    ILogger<ResubmitRejectedRegistrationCommandHandler> logger,
+    IUserPushNotifier? pushNotifier = null,
+    IUserNotificationRepository? inbox = null,
+    IUserContactQuery? userContacts = null)
     : IRequestHandler<ResubmitRejectedRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(
@@ -645,6 +744,11 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
 
         race.EnsureAcceptsRegistration();
 
+        if (!reg.IsProxy && reg.UserId == userId)
+        {
+            await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
+        }
+
         var medicalJson = JsonSerializer.Serialize(request.MedicalCodes ?? Array.Empty<string>());
         reg.UpdateProfileAndResubmit(
             request.FullName,
@@ -664,7 +768,8 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             medicalJson,
             request.HealthCertFileName,
             request.HealthCertUrl,
-            request.LiabilityAccepted);
+            request.LiabilityAccepted,
+            request.BibName);
 
         registrations.Update(reg);
 
@@ -674,7 +779,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
         if (distance is not null)
         {
             await RegistrationAutoApproval.TryConfirmAsync(
-                reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken);
+                reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -699,6 +804,11 @@ public sealed class CancelUnpaidRegistrationCommandHandler(
         if (reg.UserId != userId && !currentUser.IsAdmin)
         {
             throw new DomainException("Không thể hủy đăng ký của người khác.");
+        }
+
+        if (reg.GroupId is not null)
+        {
+            throw new DomainException("Đăng ký này thuộc đơn nhóm. Hãy hủy cả nhóm ở trang thanh toán nhóm.");
         }
 
         var race = await events.GetByIdWithDetailsAsync(reg.EventId, cancellationToken);

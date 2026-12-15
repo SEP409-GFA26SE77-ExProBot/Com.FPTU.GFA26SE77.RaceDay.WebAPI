@@ -160,14 +160,64 @@ public class OcrResultAndSearchTests
     }
 
     [Fact]
-    public async Task Search_Requires_Login()
+    public async Task Search_Is_Public_Without_Login()
     {
-        var current = Substitute.For<ICurrentUserAccessor>();
-        current.UserId.Returns((Guid?)null);
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.CountSearchByEventAndBibAsync(EventId, "A1", Arg.Any<CancellationToken>()).Returns(0);
+        photos.SearchByEventAndBibAsync(EventId, "A1", 0, 50, Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<PhotoAsset>());
 
-        await Assert.ThrowsAsync<DomainException>(() =>
-            new SearchPhotosQueryHandler(Substitute.For<IPhotoAssetRepository>(), current)
-                .Handle(new SearchPhotosQuery(EventId, "A1"), CancellationToken.None));
+        var result = await new SearchPhotosQueryHandler(photos)
+            .Handle(new SearchPhotosQuery(EventId, " a1 "), CancellationToken.None);
+
+        Assert.Equal(0, result.Total);
+        Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public async Task CreateDispute_Forwards_Copy_To_Organizer()
+    {
+        var photo = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/a.jpg", null, "a.jpg", "image/jpeg", 10);
+        photo.ApplyOcrMatched([("A1", 1, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(photo.Id, Arg.Any<CancellationToken>()).Returns(photo);
+        var current = Substitute.For<ICurrentUserAccessor>();
+        current.UserId.Returns(UserId);
+        var forwarder = Substitute.For<IPhotoComplaintForwarder>();
+
+        await new CreatePhotoDisputeCommandHandler(
+                photos, Substitute.For<IPhotoDisputeRepository>(), Substitute.For<IPhotoUnitOfWork>(), current, forwarder)
+            .Handle(new CreatePhotoDisputeCommand(photo.Id, "Sai người", "removal"), CancellationToken.None);
+
+        await forwarder.Received(1).ForwardAsync(
+            Arg.Is<PhotoComplaintForward>(f =>
+                f.EventId == EventId && f.ReporterUserId == UserId && f.PhotoId == photo.Id
+                && f.Kind == "removal" && f.Reason == "Sai người" && f.PhotoBibs.Contains("A1")),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CreateDispute_Still_Saves_When_Organizer_Copy_Fails()
+    {
+        var photo = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/a.jpg", null, "a.jpg", "image/jpeg", 10);
+        photo.ApplyOcrMatched([("A1", 1, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(photo.Id, Arg.Any<CancellationToken>()).Returns(photo);
+        var current = Substitute.For<ICurrentUserAccessor>();
+        current.UserId.Returns(UserId);
+        var forwarder = Substitute.For<IPhotoComplaintForwarder>();
+        forwarder.ForwardAsync(Arg.Any<PhotoComplaintForward>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("db down")));
+
+        var dto = await new CreatePhotoDisputeCommandHandler(
+                photos, Substitute.For<IPhotoDisputeRepository>(), Substitute.For<IPhotoUnitOfWork>(), current, forwarder)
+            .Handle(new CreatePhotoDisputeCommand(photo.Id, "Sai người"), CancellationToken.None);
+
+        Assert.Equal("open", dto.Status);
     }
 
     [Fact]
@@ -190,5 +240,95 @@ public class OcrResultAndSearchTests
         Assert.Equal(PhotoStatus.RunnerReported, photo.Status);
         Assert.Equal("open", dto.Status);
         await disputes.Received(1).AddAsync(Arg.Any<PhotoDispute>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task PublicShare_Returns_Data_Only_When_Published_And_Searchable()
+    {
+        var published = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/pub.jpg", null, "pub.jpg", "image/jpeg", 10);
+        published.ApplyOcrMatched([("50001", 0.99, null)]);
+        published.Publish();
+
+        var unpublished = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/unpub.jpg", null, "unpub.jpg", "image/jpeg", 10);
+        unpublished.ApplyOcrMatched([("50002", 0.99, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(published.Id, Arg.Any<CancellationToken>()).Returns(published);
+        photos.GetByIdWithTagsAsync(unpublished.Id, Arg.Any<CancellationToken>()).Returns(unpublished);
+
+        var handler = new GetPublicPhotoShareQueryHandler(photos);
+
+        var ok = await handler.Handle(new GetPublicPhotoShareQuery(published.Id), CancellationToken.None);
+        Assert.NotNull(ok);
+        Assert.Equal(published.Url, ok.Url);
+        Assert.Equal(["50001"], ok.Bibs);
+
+        var hidden = await handler.Handle(new GetPublicPhotoShareQuery(unpublished.Id), CancellationToken.None);
+        Assert.Null(hidden);
+    }
+
+    [Fact]
+    public async Task PublicDetailAndDownload_OnlyAllow_PublishedSearchablePhotos()
+    {
+        var published = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/pub.jpg", null, "pub.jpg", "image/jpeg", 10);
+        published.ApplyOcrMatched([("50001", 0.99, null)]);
+        published.Publish();
+
+        var reported = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/rep.jpg", null, "rep.jpg", "image/jpeg", 10);
+        reported.ApplyOcrMatched([("50002", 0.99, null)]);
+        reported.Publish();
+        reported.MarkRunnerReported();
+
+        var unpublished = PhotoAsset.CreatePending(
+            EventId, UserId, "https://cdn/unpub.jpg", null, "unpub.jpg", "image/jpeg", 10);
+        unpublished.ApplyOcrMatched([("50003", 0.99, null)]);
+
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.GetByIdWithTagsAsync(published.Id, Arg.Any<CancellationToken>()).Returns(published);
+        photos.GetByIdWithTagsAsync(reported.Id, Arg.Any<CancellationToken>()).Returns(reported);
+        photos.GetByIdWithTagsAsync(unpublished.Id, Arg.Any<CancellationToken>()).Returns(unpublished);
+
+        var fetcher = Substitute.For<IPhotoContentFetcher>();
+        fetcher.FetchAsync(published.Url, Arg.Any<CancellationToken>())
+            .Returns(new PhotoContentBytes(new byte[] { 1, 2, 3 }, "image/jpeg"));
+
+        var detailHandler = new GetPhotoDetailQueryHandler(photos);
+        var downloadHandler = new DownloadPhotoQueryHandler(photos, fetcher);
+
+        var detail = await detailHandler.Handle(new GetPhotoDetailQuery(published.Id), CancellationToken.None);
+        Assert.Equal(published.Id, detail.Id);
+        Assert.Equal("50001", Assert.Single(detail.Tags).Bib);
+
+        var file = await downloadHandler.Handle(new DownloadPhotoQuery(published.Id), CancellationToken.None);
+        Assert.Equal([1, 2, 3], file.Content);
+        Assert.Equal("raceday-bib-50001.jpg", file.FileName);
+
+        await Assert.ThrowsAsync<DomainException>(() =>
+            detailHandler.Handle(new GetPhotoDetailQuery(reported.Id), CancellationToken.None));
+        await Assert.ThrowsAsync<DomainException>(() =>
+            detailHandler.Handle(new GetPhotoDetailQuery(unpublished.Id), CancellationToken.None));
+        await Assert.ThrowsAsync<DomainException>(() =>
+            downloadHandler.Handle(new DownloadPhotoQuery(reported.Id), CancellationToken.None));
+        await Assert.ThrowsAsync<DomainException>(() =>
+            downloadHandler.Handle(new DownloadPhotoQuery(unpublished.Id), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task PublicEventIds_Returns_Events_With_Published_Photos()
+    {
+        var eventA = Guid.NewGuid();
+        var eventB = Guid.NewGuid();
+        var photos = Substitute.For<IPhotoAssetRepository>();
+        photos.ListSearchableEventIdsAsync(Arg.Any<CancellationToken>())
+            .Returns(new[] { eventA, eventB });
+
+        var result = await new GetPublicPhotoEventIdsQueryHandler(photos)
+            .Handle(new GetPublicPhotoEventIdsQuery(), CancellationToken.None);
+
+        Assert.Equal([eventA, eventB], result);
     }
 }

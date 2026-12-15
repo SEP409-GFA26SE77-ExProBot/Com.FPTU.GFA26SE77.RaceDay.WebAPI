@@ -11,8 +11,8 @@ public interface IPaymentFinancePort
     Task<PaymentFinanceInfo?> GetSettledByRegistrationAsync(
         Guid registrationId,
         CancellationToken cancellationToken = default);
-    /// <summary>Gọi PayOS (mock/payout) rồi đánh dấu payment Refunded.</summary>
-    Task MarkRefundedAsync(Guid paymentId, decimal refundAmount, CancellationToken cancellationToken = default);
+    /// <summary>Ghi nhận chuyển khoản thủ công đã xác nhận; không gọi cổng thanh toán.</summary>
+    Task RecordManualRefundAsync(Guid paymentId, Guid refundId, decimal refundAmount, string receiptUrl, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PaymentReconcileInfo>> ListByRegistrationsAsync(
         IReadOnlyList<Guid> registrationIds,
         CancellationToken cancellationToken = default);

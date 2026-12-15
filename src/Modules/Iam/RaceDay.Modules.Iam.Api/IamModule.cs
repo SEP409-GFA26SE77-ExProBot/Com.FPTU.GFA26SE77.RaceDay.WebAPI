@@ -13,6 +13,7 @@ using RaceDay.Modules.Iam.Application.Auth.Register;
 using RaceDay.Modules.Iam.Application.Auth.ResendOtp;
 using RaceDay.Modules.Iam.Application.Auth.ResetPassword;
 using RaceDay.Modules.Iam.Application.Auth.VerifyEmail;
+using RaceDay.Modules.Iam.Application.Notifications;
 using RaceDay.Modules.Iam.Application.Users;
 using RaceDay.Modules.Iam.Application.Users.CreateUser;
 using RaceDay.Modules.Iam.Application.Users.DeleteUser;
@@ -182,6 +183,34 @@ public static class IamModule
             .RequireAuthorization(AuthPolicies.PublicUser)
             .WithSummary("Upload ảnh đại diện → avatars/ + cập nhật profile");
 
+        publicApi.MapGet("/me/push-tokens", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListMyPushTokensQuery(), ct)))
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .WithSummary("Danh sách thiết bị đã đăng ký nhận FCM Push");
+
+        publicApi.MapPost("/me/push-tokens", async (RegisterPushTokenBody body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new RegisterPushTokenCommand(body.Token, body.Platform ?? "web", body.DeviceLabel), ct)))
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .WithSummary("Đăng ký / cập nhật FCM device token (Web, Android, iOS)");
+
+        publicApi.MapDelete("/me/push-tokens", async (string? token, IMediator mediator, CancellationToken ct) =>
+        {
+            var removed = string.IsNullOrWhiteSpace(token) ? 0 : await mediator.Send(new UnregisterPushTokenCommand(token), ct);
+            return Results.Ok(new { removed });
+        })
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .WithSummary("Hủy đăng ký FCM device token theo query ?token=...");
+
+        publicApi.MapPost("/me/push-tokens/remove", async (UnregisterPushTokenBody body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(new { removed = await mediator.Send(new UnregisterPushTokenCommand(body.Token), ct) }))
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .WithSummary("Hủy đăng ký FCM device token theo body");
+
+        publicApi.MapPost("/me/push-tokens/test", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SendTestPushCommand(), ct)))
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .WithSummary("Gửi thử thông báo FCM tới các thiết bị của tài khoản hiện tại");
+
         var adminApi = app.MapGroup("/api/v1/iam/admin")
             .WithTags(ApiTags.IamAdmin)
             .RequireAuthorization(AuthPolicies.AdminOnly)
@@ -266,6 +295,10 @@ public static class IamModule
 }
 
 public sealed record AdminResetPasswordRequest(string NewPassword);
+
+public sealed record RegisterPushTokenBody(string Token, string? Platform = "web", string? DeviceLabel = null);
+
+public sealed record UnregisterPushTokenBody(string Token);
 
 public sealed record UpdateMyProfileBody(
     string FullName,

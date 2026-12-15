@@ -9,6 +9,7 @@ public static class EventAudit
 {
     public const string BibAssigned = "BibAssigned";
     public const string BibConfigUpdated = "BibConfigUpdated";
+    public const string ApparelConfigUpdated = "ApparelConfigUpdated";
     public const string ResultRecorded = "ResultRecorded";
     public const string ResultCreated = "ResultCreated";
     public const string ResultUpdated = "ResultUpdated";

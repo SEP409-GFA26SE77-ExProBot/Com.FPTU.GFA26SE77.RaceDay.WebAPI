@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Packages;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -12,6 +13,8 @@ public interface IRaceEventRepository
     Task<RaceEvent?> GetByIdWithDetailsAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListByStatusAsync(RaceEventStatus status, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListPublicAsync(CancellationToken cancellationToken = default);
+    /// <summary>Giải public trừ giải do <paramref name="excludeOrganizerUserId"/> tổ chức (null = không loại giải nào).</summary>
+    Task<IReadOnlyList<RaceEvent>> ListDiscoverableAsync(Guid? excludeOrganizerUserId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RaceEvent>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
     /// <summary>Manager list: every status except Draft (or one status), newest event date first. Search = name, location, organizer name/email.</summary>
     Task<(IReadOnlyList<RaceEvent> Items, int Total)> ListForManagerAsync(
@@ -64,12 +67,22 @@ public interface IEventRegistrationRepository
     Task<IReadOnlyList<EventRegistration>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventRegistration>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<bool> ExistsForUserDistanceAsync(Guid eventId, Guid distanceId, Guid userId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn còn hiệu lực (không Rejected/Cancelled) của CHÍNH chủ tài khoản trên giải — bỏ qua đơn đăng ký hộ.</summary>
     Task<IReadOnlyList<EventRegistration>> ListActiveByUserEventAsync(Guid eventId, Guid userId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn còn hiệu lực trên giải có CCCD (đã chuẩn hoá) thuộc danh sách — gồm cả đơn đăng ký hộ.</summary>
+    Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndIdNumbersAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> normalizedIdNumbers,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default);
     /// <summary>Cấp BIB tiếp theo theo dải của cự ly đăng ký (số 4 chữ số).</summary>
     Task<string> NextBibNumberAsync(
         Guid eventId,
         Guid distanceId,
         CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<RunnerEmergencyContactDto>> LookupEmergencyContactsAsync(
+        Guid eventId, string bibNumber, Guid? distanceId, CancellationToken cancellationToken);
+
     Task<EventRegistration?> GetByEventAndBibAsync(
         Guid eventId,
         string bibNumber,
@@ -94,6 +107,21 @@ public interface IEventRegistrationRepository
         CancellationToken cancellationToken = default);
     Task AddAsync(EventRegistration registration, CancellationToken cancellationToken = default);
     void Update(EventRegistration registration);
+
+    /// <summary>
+    /// Giành quyền nhả chỗ đang giữ của đơn chờ TT (UPDATE có điều kiện, nguyên tử).
+    /// true = lần gọi này là lần duy nhất được nhả slot → caller gọi <c>ReleaseDistanceSlotAsync</c>.
+    /// Hai luồng hủy cùng lúc (hủy nhóm + job hết hạn) không trừ RegisteredCount hai lần.
+    /// </summary>
+    Task<bool> TryClaimSlotHoldAsync(Guid registrationId, CancellationToken cancellationToken = default)
+        => Task.FromResult(true);
+}
+
+public interface IRegistrationGroupRepository
+{
+    Task<RegistrationGroup?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task AddAsync(RegistrationGroup group, CancellationToken cancellationToken = default);
+    void Update(RegistrationGroup group);
 }
 
 public interface IRegistrationCheckpointPassageRepository
@@ -114,6 +142,10 @@ public interface IEventPackagePurchaseRepository
 {
     Task<EventPackagePurchase?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventPackagePurchase>> ListByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
+    Task<int> CountByDurationMonthsAsync(int durationMonths, CancellationToken cancellationToken = default);
+    Task<int> CountByParticipantCapAsync(int participantCap, CancellationToken cancellationToken = default);
+    Task<Dictionary<int, int>> CountGroupByDurationMonthsAsync(CancellationToken cancellationToken = default);
+    Task<Dictionary<int, int>> CountGroupByParticipantCapAsync(CancellationToken cancellationToken = default);
     Task AddAsync(EventPackagePurchase purchase, CancellationToken cancellationToken = default);
     void Update(EventPackagePurchase purchase);
 }
@@ -132,23 +164,25 @@ public interface IPromoCodeRepository
 public interface IPackageDurationOptionRepository
 {
     Task<PackageDurationOption?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<PackageDurationOption?> GetActiveByMonthsAsync(int months, CancellationToken cancellationToken = default);
+    Task<PackageDurationOption?> GetActiveByMonthsAsync(int months, DateTime utcNow, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PackageDurationOption>> ListAllAsync(CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<PackageDurationOption>> ListActiveAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PackageDurationOption>> ListActiveAsync(DateTime utcNow, CancellationToken cancellationToken = default);
     Task<bool> ExistsByMonthsAsync(int months, CancellationToken cancellationToken = default);
     Task AddAsync(PackageDurationOption option, CancellationToken cancellationToken = default);
     void Update(PackageDurationOption option);
+    void Remove(PackageDurationOption option);
 }
 
 public interface IPackageCapacityOptionRepository
 {
     Task<PackageCapacityOption?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<PackageCapacityOption?> GetActiveByCapAsync(int maxParticipants, CancellationToken cancellationToken = default);
+    Task<PackageCapacityOption?> GetActiveByCapAsync(int maxParticipants, DateTime utcNow, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PackageCapacityOption>> ListAllAsync(CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<PackageCapacityOption>> ListActiveAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PackageCapacityOption>> ListActiveAsync(DateTime utcNow, CancellationToken cancellationToken = default);
     Task<bool> ExistsByCapAsync(int maxParticipants, CancellationToken cancellationToken = default);
     Task AddAsync(PackageCapacityOption option, CancellationToken cancellationToken = default);
     void Update(PackageCapacityOption option);
+    void Remove(PackageCapacityOption option);
 }
 
 public interface IEventStaffMemberRepository

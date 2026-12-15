@@ -68,4 +68,37 @@ public class PhotoAssetWorkflowTests
         d2.Reject(Guid.NewGuid(), "OK thật");
         Assert.Equal(PhotoDisputeStatus.Rejected, d2.Status);
     }
+
+    [Fact]
+    public void CorrectBibs_Supports_Multiple_And_Matched_Photos()
+    {
+        var photo = PhotoAsset.CreatePending(
+            Guid.NewGuid(), Guid.NewGuid(), "https://x/a.jpg", null, "a.jpg", "image/jpeg", 1);
+        photo.ApplyOcrMatched([("A1", 0.96, null)]);
+        photo.CorrectBibs(["a1", "B2", "A1"]);
+
+        Assert.Equal(PhotoStatus.ManualCorrected, photo.Status);
+        Assert.Equal(2, photo.Tags.Count);
+        Assert.Contains(photo.Tags, t => t.BibNormalized == "A1");
+        Assert.Contains(photo.Tags, t => t.BibNormalized == "B2");
+    }
+
+    [Fact]
+    public void RestoreFromDiscarded_Recovers_Normal_Discard_But_Blocks_Removal()
+    {
+        var normal = PhotoAsset.CreatePending(
+            Guid.NewGuid(), Guid.NewGuid(), "https://x/n.jpg", null, "n.jpg", "image/jpeg", 1);
+        normal.Discard("no_bib");
+        normal.RestoreFromDiscarded();
+        Assert.Equal(PhotoStatus.Pending, normal.Status);
+        Assert.Null(normal.DiscardReason);
+        Assert.False(normal.IsPublished);
+
+        var removed = PhotoAsset.CreatePending(
+            Guid.NewGuid(), Guid.NewGuid(), "https://x/r.jpg", null, "r.jpg", "image/jpeg", 1);
+        removed.ApplyOcrMatched([("100", 0.99, null)]);
+        removed.MarkRunnerReported();
+        removed.RemoveAtRunnerRequest();
+        Assert.Throws<DomainException>(() => removed.RestoreFromDiscarded());
+    }
 }

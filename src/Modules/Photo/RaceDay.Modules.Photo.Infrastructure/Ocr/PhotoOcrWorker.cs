@@ -146,24 +146,19 @@ public sealed class PhotoOcrWorker(
         var unitOfWork = scope.ServiceProvider.GetRequiredService<IPhotoUnitOfWork>();
         var rosterQuery = scope.ServiceProvider.GetRequiredService<IEventBibRosterQuery>();
 
-        var next = await photos.ListQueuedAsync(1, cancellationToken);
-        if (next.Count == 0)
+        var jobId = Guid.NewGuid();
+        var photo = await photos.ClaimNextQueuedAsync(jobId.ToString("N"), cancellationToken);
+        if (photo is null)
         {
             return null;
         }
 
-        var photo = next[0];
         EventBibRosterSnapshot roster;
         if (!rosterCache.TryGetValue(photo.EventId, out roster!))
         {
             roster = await rosterQuery.GetConfirmedBibsAsync(photo.EventId, cancellationToken);
             rosterCache.TryAdd(photo.EventId, roster);
         }
-
-        var jobId = Guid.NewGuid();
-        photo.MarkProcessing(jobId.ToString("N"));
-        photos.Update(photo);
-        await unitOfWork.SaveChangesAsync(cancellationToken);
 
         return new ClaimedPhoto(photo.Id, photo.EventId, photo.Url, jobId, roster);
     }

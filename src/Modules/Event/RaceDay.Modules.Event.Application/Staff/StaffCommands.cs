@@ -72,6 +72,7 @@ public sealed record ResetEventStaffPasswordResult(
 public sealed record SetEventStaffLockRequest(bool Locked);
 
 public sealed record ListEventStaffQuery(Guid EventId, string? Role) : IRequest<IReadOnlyList<EventStaffMemberDto>>;
+public sealed record ListManagerEventStaffQuery(Guid EventId, string? Role = null) : IRequest<IReadOnlyList<EventStaffMemberDto>>;
 public sealed record InviteEventStaffCommand(Guid EventId, InviteEventStaffRequest Body) : IRequest<InviteEventStaffResult>;
 public sealed record AddEventStaffCommand(Guid EventId, AddEventStaffRequest Body) : IRequest<EventStaffMemberDto>;
 public sealed record UpdateEventStaffCommand(Guid EventId, Guid MemberId, UpdateEventStaffRequest Body)
@@ -221,18 +222,41 @@ public sealed class ListEventStaffQueryHandler(
     IRaceEventRepository events,
     IEventStaffMemberRepository staff,
     IMediator mediator,
-    ICurrentUserAccessor currentUser) : IRequestHandler<ListEventStaffQuery, IReadOnlyList<EventStaffMemberDto>>
+    ICurrentUserAccessor currentUser)
+    : IRequestHandler<ListEventStaffQuery, IReadOnlyList<EventStaffMemberDto>>,
+      IRequestHandler<ListManagerEventStaffQuery, IReadOnlyList<EventStaffMemberDto>>
 {
     public async Task<IReadOnlyList<EventStaffMemberDto>> Handle(ListEventStaffQuery request, CancellationToken cancellationToken)
     {
         await EnsureOrganizerAsync(events, currentUser, request.EventId, cancellationToken);
-        EventStaffRole? role = null;
-        if (!string.IsNullOrWhiteSpace(request.Role))
+        return await ListInternalAsync(request.EventId, request.Role, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<EventStaffMemberDto>> Handle(ListManagerEventStaffQuery request, CancellationToken cancellationToken)
+    {
+        if (!currentUser.IsAdmin && !currentUser.IsManager)
         {
-            role = EventStaffMapper.ParseRole(request.Role);
+            await EnsureOrganizerAsync(events, currentUser, request.EventId, cancellationToken);
+        }
+        else if (await events.GetByIdAsync(request.EventId, cancellationToken) is null)
+        {
+            throw new DomainException("Không tìm thấy giải.");
+        }
+        return await ListInternalAsync(request.EventId, request.Role, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<EventStaffMemberDto>> ListInternalAsync(
+        Guid eventId,
+        string? rawRole,
+        CancellationToken cancellationToken)
+    {
+        EventStaffRole? role = null;
+        if (!string.IsNullOrWhiteSpace(rawRole))
+        {
+            role = EventStaffMapper.ParseRole(rawRole);
         }
 
-        var list = await staff.ListByEventAsync(request.EventId, role, cancellationToken);
+        var list = await staff.ListByEventAsync(eventId, role, cancellationToken);
         var userIds = list
             .Where(m => m.UserId is { } uid && uid != Guid.Empty)
             .Select(m => m.UserId!.Value)

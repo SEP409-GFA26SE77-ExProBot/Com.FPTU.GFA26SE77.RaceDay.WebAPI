@@ -12,7 +12,6 @@ using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
 
-public sealed record ChangeRaceStatusRequest(string Status, string Reason);
 public sealed record ChangeRaceStatusCommand(Guid EventId, Guid RegistrationId, string Status, string Reason)
     : IRequest<RaceStatusChangeDto>;
 public sealed record RaceStatusChangeDto(Guid RegistrationId, Guid EventId, string? BibNumber,
@@ -47,14 +46,7 @@ public sealed class ChangeRaceStatusCommandHandler(
         if (userId == Guid.Empty) throw new DomainException("Cần đăng nhập.");
         var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giải.");
-        if (!currentUser.IsAdmin && race.OrganizerUserId != userId)
-        {
-            var assignments = await staff.ListActiveByUserIdAsync(userId, cancellationToken);
-            if (!assignments.Any(x => x.EventId == request.EventId && x.UserId == userId
-                && x.Status == EventStaffStatus.Active
-                && x.Role == EventStaffRole.RaceStaff))
-                throw new DomainException("Bạn không có quyền cập nhật trạng thái thi đấu của giải này.");
-        }
+        await RaceStatusAccess.EnsureCanManageAsync(race, userId, currentUser, staff, cancellationToken);
 
         var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy đăng ký.");
@@ -104,4 +96,22 @@ public sealed class ChangeRaceStatusCommandHandler(
     private static RaceStatusChangeDto ToDto(EventRegistration reg, RaceStatusChange change) => new(
         reg.Id, reg.EventId, reg.BibNumber, RegistrationDtoMapper.ToApiRaceStatus(change.PreviousStatus),
         RegistrationDtoMapper.ToApiRaceStatus(change.Status), change.Reason, change.ChangedAtUtc, change.ChangedByUserId);
+}
+
+/// <summary>Who may record DNS/DNF/DQ: Admin, the event owner, or an Active Race-staff linked to this event.</summary>
+public static class RaceStatusAccess
+{
+    /// <returns>Display name of the actor: the staff name, the organizer name, or null for an admin.</returns>
+    public static async Task<string?> EnsureCanManageAsync(RaceEvent race, Guid userId, ICurrentUserAccessor currentUser,
+        IEventStaffMemberRepository staff, CancellationToken cancellationToken)
+    {
+        if (race.OrganizerUserId == userId) return race.Organizer.Name;
+        if (currentUser.IsAdmin) return null;
+        var assignments = await staff.ListActiveByUserIdAsync(userId, cancellationToken);
+        var member = assignments.FirstOrDefault(x => x.EventId == race.Id && x.UserId == userId
+            && x.Status == EventStaffStatus.Active
+            && x.Role == EventStaffRole.RaceStaff);
+        if (member is not null) return member.FullName;
+        throw new DomainException("Bạn không có quyền cập nhật trạng thái thi đấu của giải này.");
+    }
 }

@@ -1,6 +1,6 @@
 ﻿# RaceDay local all-in-one:
 #   Docker Desktop → compose (Postgres/Redis/Rabbit + API profile)
-#   → ngrok + PayOS webhook (live) → User FE SEP_UserWeb2 (:3000) → Admin FE (:3001)
+#   → ngrok + PayOS webhook (live) → Photo OCR (:8089) → User FE SEP_UserWeb2 (:3000) → Admin FE (:3001)
 #
 # Run:
 #   .\deploy\dev-up.ps1
@@ -10,10 +10,13 @@
 #   -InfraOnly              chỉ infra (không API container)
 #   -SkipBuild              compose up không --build
 #   -SkipPayOsWebhook       bỏ ngrok / confirm-webhook
+#   -SkipPhotoOcr           không khởi động Photo OCR service (:8089)
+#   -PhotoOcrDocker         chạy Photo OCR trong Docker container chung compose (profile ocr)
 #   -SkipFrontend           không mở User/Admin FE
 #   -SkipAdminFrontend      chỉ User FE
 #   -NoBrowser              không mở browser
 #   -FePath / -FeAdminPath  override đường dẫn FE
+#   -PhotoOcrPath           override đường dẫn SEP_Service_Photo\src
 #
 # Ngrok (PayOS live webhook):
 #   1) Cài: https://ngrok.com/download  (hoặc winget install ngrok.ngrok)
@@ -30,9 +33,12 @@ param(
     [switch]$InfraOnly,
     [switch]$SkipBuild,
     [switch]$SkipPayOsWebhook,
+    [switch]$SkipPhotoOcr,
+    [switch]$PhotoOcrDocker,
     [switch]$NoBrowser,
     [string]$FePath = "",
-    [string]$FeAdminPath = ""
+    [string]$FeAdminPath = "",
+    [string]$PhotoOcrPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +54,9 @@ if (-not $FePath) {
 }
 if (-not $FeAdminPath) {
     $FeAdminPath = Join-Path $SepParent "SEP_FronteEnd_Admin\Com.FPTU.GFA26SE77.RaceDay.AdminWeb"
+}
+if (-not $PhotoOcrPath) {
+    $PhotoOcrPath = Join-Path $SepParent "SEP_Service_Photo\src"
 }
 
 function Write-Step([string]$msg) {
@@ -137,6 +146,20 @@ function Start-Compose {
 
     Push-Location $RepoRoot
     try {
+        $useDockerOcr = $PhotoOcrDocker -and (-not $InfraOnly) -and (-not $SkipPhotoOcr)
+        if ($useDockerOcr) {
+            $ocrDockerDir = Split-Path $PhotoOcrPath -Parent
+            $ocrDockerfile = Join-Path $ocrDockerDir "Dockerfile"
+            if (-not (Test-Path $ocrDockerfile)) {
+                throw "Photo OCR Dockerfile not found at $ocrDockerfile"
+            }
+            $env:PHOTO_OCR_BASE_URL = "http://photo-ocr:8089"
+            if (-not $env:PHOTO_OCR_MAX_INFLIGHT) { $env:PHOTO_OCR_MAX_INFLIGHT = "2" }
+        } else {
+            $env:PHOTO_OCR_BASE_URL = "http://host.docker.internal:8089"
+            if (-not $env:PHOTO_OCR_MAX_INFLIGHT) { $env:PHOTO_OCR_MAX_INFLIGHT = "3" }
+        }
+
         if ($InfraOnly) {
             Write-Step "docker compose up -d (infra only)"
             if ($SkipBuild) {
@@ -144,6 +167,11 @@ function Start-Compose {
             } else {
                 docker compose -f $ComposeFile up -d --build
             }
+        } elseif ($useDockerOcr) {
+            Write-Step "docker compose --profile api --profile ocr up -d"
+            $cargs = @("-f", $ComposeFile, "--profile", "api", "--profile", "ocr", "up", "-d")
+            if (-not $SkipBuild) { $cargs += "--build" }
+            docker compose @cargs
         } else {
             Write-Step "docker compose --profile api up -d --build"
             $cargs = @("-f", $ComposeFile, "--profile", "api", "up", "-d")
@@ -292,66 +320,147 @@ function Start-PayOsLiveWebhook {
     Write-Hint "(đã copy clipboard nếu được)"
 }
 
-function Start-NextDev([string]$path, [string]$title, [string]$url, [int]$port) {
+function Get-PowerShellExe {
+    $ps = Get-Command powershell -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($ps) { return $ps.Source }
+    return "powershell.exe"
+}
+
+function Launch-NextDevWindow([string]$path, [string]$title, [string]$url, [int]$port) {
     if (-not (Test-Path (Join-Path $path "package.json"))) {
-        throw "FE not found at: $path"
+        Write-Host "WARN: $title not found at $path — skip" -ForegroundColor Yellow
+        return $false
     }
 
     if (-not (Test-Path (Join-Path $path "node_modules"))) {
         Write-Host "npm install ($title)..." -ForegroundColor Yellow
         Push-Location $path
-        try { npm install } finally { Pop-Location }
+        try { npm.cmd install } finally { Pop-Location }
     }
 
     if (Test-HttpOk $url) {
         Write-Host "$title already running $url" -ForegroundColor Green
-        return
+        return $true
     }
 
-    Write-Host "Starting $title on :$port ..." -ForegroundColor Yellow
-    Start-Process powershell -ArgumentList @(
+    Write-Host "Starting $title on :$port ($path)..." -ForegroundColor Yellow
+    $psExe = Get-PowerShellExe
+    $safeTitle = $title.Replace("'", "''")
+    Start-Process -FilePath $psExe -WorkingDirectory $path -WindowStyle Normal -ArgumentList @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
         "-NoExit",
-        "-Command",
-        "Set-Location `"$path`"; Write-Host '$title' -ForegroundColor Cyan; npm run dev"
+        "-Command", "`$Host.UI.RawUI.WindowTitle = '$safeTitle'; Write-Host '$safeTitle' -ForegroundColor Cyan; npm.cmd run dev"
     ) | Out-Null
-
-    $deadline = (Get-Date).AddSeconds(120)
-    while ((Get-Date) -lt $deadline) {
-        if (Test-HttpOk $url) {
-            Write-Host "$title ready $url" -ForegroundColor Green
-            return
-        }
-        Start-Sleep -Seconds 2
-    }
-    Write-Host "$title chưa ready trong 120s — mở cửa sổ '$title' xem lỗi (port bận?)." -ForegroundColor Yellow
+    return $true
 }
 
-function Start-Frontends {
-    if ($SkipFrontend) { return }
+function Wait-HttpEndpoints([array]$targets, [int]$timeoutSec = 120) {
+    $pending = @($targets | Where-Object { $_ -and -not (Test-HttpOk $_.Url) })
+    if (-not $pending.Count) { return }
 
-    Write-Step "Frontend User (SEP_True_Frontend_User) :3000"
-    Start-NextDev -path $FePath -title "RaceDay User FE :3000" -url "http://localhost:3000" -port 3000
+    $deadline = (Get-Date).AddSeconds($timeoutSec)
+    while ($pending.Count -gt 0 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        $stillPending = @()
+        foreach ($t in $pending) {
+            if (Test-HttpOk $t.Url) {
+                Write-Host "$($t.Name) ready $($t.Url)" -ForegroundColor Green
+            } else {
+                $stillPending += $t
+            }
+        }
+        $pending = $stillPending
+    }
 
-    if (-not $SkipAdminFrontend) {
-        Write-Step "Frontend Admin (SEP_FronteEnd_Admin) :3001"
-        if (-not (Test-Path (Join-Path $FeAdminPath "package.json"))) {
-            Write-Host "WARN: Admin FE not found at $FeAdminPath — skip" -ForegroundColor Yellow
-            Write-Hint "Dùng -FeAdminPath hoặc clone đúng thư mục SEP_FronteEnd_Admin"
-        } else {
-            Start-NextDev -path $FeAdminPath -title "RaceDay Admin FE :3001" -url "http://localhost:3001" -port 3001
+    foreach ($t in $pending) {
+        Write-Host "$($t.Name) chưa ready trong ${timeoutSec}s — kiểm tra cửa sổ '$($t.Name)'." -ForegroundColor Yellow
+    }
+}
+
+function Start-PhotoOcrService {
+    if ($SkipPhotoOcr -or $InfraOnly) {
+        Write-Step "Photo OCR skipped"
+        return $null
+    }
+
+    if ($PhotoOcrDocker) {
+        Write-Step "Photo OCR Service (Docker container) :8089"
+        if (Test-HttpOk "http://127.0.0.1:8089/healthz") {
+            Write-Host "Photo OCR container ready http://127.0.0.1:8089" -ForegroundColor Green
+            return $null
+        }
+        Write-Host "Waiting for Docker container photo-ocr warmup..." -ForegroundColor Yellow
+        return @{ Name = "Photo OCR (Docker) :8089"; Url = "http://127.0.0.1:8089/healthz" }
+    }
+
+    Write-Step "Photo OCR Service (SEP_Service_Photo) :8089"
+    if (Test-HttpOk "http://127.0.0.1:8089/healthz") {
+        Write-Host "Photo OCR already running http://127.0.0.1:8089" -ForegroundColor Green
+        return $null
+    }
+
+    $runScript = Join-Path $PhotoOcrPath "run_demo.ps1"
+    if (-not (Test-Path $runScript)) {
+        Write-Host "WARN: Photo OCR run_demo.ps1 not found at $PhotoOcrPath — skip" -ForegroundColor Yellow
+        Write-Hint "Dùng -PhotoOcrPath hoặc clone SEP_Service_Photo cạnh SEP_WebAPI"
+        return $null
+    }
+
+    $venvPython = Join-Path $PhotoOcrPath ".venv\Scripts\python.exe"
+    if (-not (Test-Path $venvPython)) {
+        Write-Host "WARN: Photo OCR .venv missing at $PhotoOcrPath — chạy .\setup.ps1 trước (skip)" -ForegroundColor Yellow
+        return $null
+    }
+
+    Write-Host "Launching $runScript ..." -ForegroundColor Yellow
+    $psExe = Get-PowerShellExe
+    # Không -Wait để Photo OCR warmup không chặn User/Admin FE khởi động song song.
+    Start-Process -FilePath $psExe -WorkingDirectory $PhotoOcrPath -WindowStyle Minimized -ArgumentList @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", $runScript
+    ) | Out-Null
+
+    return @{ Name = "Photo OCR :8089"; Url = "http://127.0.0.1:8089/healthz" }
+}
+
+function Start-Frontends([hashtable]$photoTarget = $null) {
+    $waitList = @()
+    if ($photoTarget) { $waitList += $photoTarget }
+
+    if (-not $SkipFrontend) {
+        Write-Step "Frontend User (SEP_UserWeb2) :3000"
+        if (Launch-NextDevWindow -path $FePath -title "RaceDay User FE :3000" -url "http://localhost:3000" -port 3000) {
+            $waitList += @{ Name = "RaceDay User FE :3000"; Url = "http://localhost:3000" }
+        }
+
+        if (-not $SkipAdminFrontend) {
+            Write-Step "Frontend Admin (SEP_FronteEnd_Admin) :3001"
+            if (Launch-NextDevWindow -path $FeAdminPath -title "RaceDay Admin FE :3001" -url "http://localhost:3001" -port 3001) {
+                $waitList += @{ Name = "RaceDay Admin FE :3001"; Url = "http://localhost:3001" }
+            } else {
+                Write-Hint "Dùng -FeAdminPath hoặc clone đúng thư mục SEP_FronteEnd_Admin"
+            }
         }
     }
 
-    if (-not $NoBrowser) {
+    if ($waitList.Count -gt 0) {
+        Write-Step "Waiting for Photo OCR & Frontends"
+        Wait-HttpEndpoints -targets $waitList -timeoutSec 150
+    }
+
+    if (-not $SkipFrontend -and -not $NoBrowser) {
         Start-Process "http://localhost:3000"
         if (-not $SkipAdminFrontend) { Start-Process "http://localhost:3001" }
-        Start-Process "http://localhost:5080/swagger"
+        if (-not $InfraOnly) { Start-Process "http://localhost:5080/swagger" }
     }
 }
 
 try {
-    Write-Host "RaceDay dev-up (Docker + API + PayOS/ngrok + User FE + Admin FE)" -ForegroundColor White
+    Write-Host "RaceDay dev-up (Docker + API + PayOS/ngrok + Photo OCR + User FE + Admin FE)" -ForegroundColor White
     Write-Host "Repo:      $RepoRoot"
+    Write-Host "Photo OCR: $PhotoOcrPath"
     Write-Host "User FE:   $FePath"
     Write-Host "Admin FE:  $FeAdminPath"
 
@@ -359,18 +468,22 @@ try {
     Start-Compose
     Wait-Api
     Start-PayOsLiveWebhook
-    Start-Frontends
+    $photoTarget = Start-PhotoOcrService
+    Start-Frontends -photoTarget $photoTarget
 
     Write-Step "Done"
     Write-Host "  API:       http://localhost:5080"
     Write-Host "  Swagger:   http://localhost:5080/swagger"
+    Write-Host "  Photo OCR: http://127.0.0.1:8089 (demo: /demo)"
     Write-Host "  User FE:   http://localhost:3000"
     Write-Host "  Admin FE:  http://localhost:3001"
     Write-Host "  ngrok UI:  http://127.0.0.1:4040"
     Write-Host "  Flagship:  VnExpress Marathon Quy Nhon 2026 (id …aaa1)"
     Write-Host ""
-    Write-Host "  Stop API/infra: docker compose -f deploy/docker-compose.yml --profile api down"
-    Write-Host "  Skip webhook:   .\deploy\dev-up.ps1 -SkipPayOsWebhook"
+    Write-Host "  Stop API/infra:   docker compose -f deploy/docker-compose.yml --profile api --profile ocr down"
+    Write-Host "  OCR in Docker:    .\deploy\dev-up.ps1 -PhotoOcrDocker"
+    Write-Host "  Skip webhook:     .\deploy\dev-up.ps1 -SkipPayOsWebhook"
+    Write-Host "  Skip Photo OCR: .\deploy\dev-up.ps1 -SkipPhotoOcr"
     Write-Host "  Skip Admin FE:  .\deploy\dev-up.ps1 -SkipAdminFrontend"
     Write-Host "  Re-seed SQL (volume mới hoặc chạy tay upsert block trong raceday_init.sql)"
     exit 0

@@ -20,7 +20,13 @@ public interface IPaymentRepository
     Task<PaymentOrder?> GetByOrderCodeForUpdateAsync(long orderCode, CancellationToken cancellationToken = default);
     Task<PaymentOrder?> GetPendingByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default);
     Task<PaymentOrder?> GetPendingByReferenceAsync(PaymentPurpose purpose, Guid referenceId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn gốc (không phải đơn con) đã Paid gần nhất theo tham chiếu.</summary>
+    Task<PaymentOrder?> GetPaidByReferenceAsync(PaymentPurpose purpose, Guid referenceId, CancellationToken cancellationToken = default);
+    /// <summary>Khoá advisory theo tham chiếu tới hết transaction hiện tại (cần transaction đang mở).</summary>
+    Task AcquireReferenceLockAsync(Guid referenceId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PaymentOrder>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
+    /// <summary>Đơn con (1 / VĐV) của thanh toán nhóm.</summary>
+    Task<IReadOnlyList<PaymentOrder>> ListChildrenAsync(Guid parentPaymentId, CancellationToken cancellationToken = default);
     Task AddAsync(PaymentOrder payment, CancellationToken cancellationToken = default);
     void AddTransaction(PaymentTransaction transaction);
     void Update(PaymentOrder payment);
@@ -105,7 +111,10 @@ public sealed record PaymentDto(
     string? AccountNumber = null,
     string? AccountName = null,
     string? Bin = null,
-    string? TransferDescription = null);
+    string? TransferDescription = null,
+    string? CounterAccountBankId = null,
+    string? CounterAccountNumber = null,
+    string? CounterAccountName = null);
 
 public static class PaymentDtoMapper
 {
@@ -124,17 +133,66 @@ public static class PaymentDtoMapper
     {
         PaymentPurpose.Registration => "registration",
         PaymentPurpose.EventPackage => "event_package",
+        PaymentPurpose.RegistrationGroup => "registration_group",
         _ => p.ToString().ToLowerInvariant()
     };
 
-    public static PaymentDto ToDto(PaymentOrder p, PayOsCreateResult? payOs = null) => new(
-        p.Id, ToApiPurpose(p.Purpose), p.RegistrationId, p.ReferenceId,
-        p.UserId, p.Amount, p.ListAmount, p.DiscountAmount, p.PromoCode,
-        p.Currency, ToApi(p.Status),
-        p.PaymentMethod, p.PaymentGateway, p.TransactionReference, p.OrderCode,
-        p.CheckoutUrl, p.PaidAtUtc, p.CreatedAtUtc,
-        payOs?.QrCode, payOs?.AccountNumber, payOs?.AccountName, payOs?.Bin,
-        payOs?.TransferDescription);
+    public static PaymentDto ToDto(PaymentOrder p, PayOsCreateResult? payOs = null)
+    {
+        var (counterBankId, counterNumber, counterName) = TryExtractPayerCounterAccount(p);
+        return new(
+            p.Id, ToApiPurpose(p.Purpose), p.RegistrationId, p.ReferenceId,
+            p.UserId, p.Amount, p.ListAmount, p.DiscountAmount, p.PromoCode,
+            p.Currency, ToApi(p.Status),
+            p.PaymentMethod, p.PaymentGateway, p.TransactionReference, p.OrderCode,
+            p.CheckoutUrl, p.PaidAtUtc, p.CreatedAtUtc,
+            payOs?.QrCode, payOs?.AccountNumber, payOs?.AccountName, payOs?.Bin,
+            payOs?.TransferDescription,
+            counterBankId, counterNumber, counterName);
+    }
+
+    private static (string? BankId, string? Number, string? Name) TryExtractPayerCounterAccount(PaymentOrder p)
+    {
+        var raw = p.Transactions
+            .Where(t => string.Equals(t.TransactionType, "charge", StringComparison.OrdinalIgnoreCase)
+                        && t.Status == PaymentTransactionStatus.Succeeded
+                        && !string.IsNullOrWhiteSpace(t.RawResponseJson))
+            .OrderByDescending(t => t.CreatedAtUtc)
+            .Select(t => t.RawResponseJson)
+            .FirstOrDefault();
+
+        if (string.IsNullOrWhiteSpace(raw)) return (null, null, null);
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var data = root.TryGetProperty("data", out var d) && d.ValueKind == System.Text.Json.JsonValueKind.Object
+                ? d
+                : root;
+            static string? Pick(System.Text.Json.JsonElement a, System.Text.Json.JsonElement b, string key)
+            {
+                if (a.TryGetProperty(key, out var p1) && p1.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var s = p1.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) return s.Trim();
+                }
+                if (b.TryGetProperty(key, out var p2) && p2.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var s = p2.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) return s.Trim();
+                }
+                return null;
+            }
+            return (
+                Pick(data, root, "counterAccountBankId"),
+                Pick(data, root, "counterAccountNumber"),
+                Pick(data, root, "counterAccountName"));
+        }
+        catch
+        {
+            return (null, null, null);
+        }
+    }
 
     /// <summary>Lấy VietQR fields từ raw PayOS create (khi reuse checkoutUrl cũ).</summary>
     public static PayOsCreateResult? TryParseVietQrFromRaw(string? raw)
@@ -197,6 +255,11 @@ public sealed class CreateCheckoutCommandHandler(
         if (info.UserId != userId && !currentUser.IsAdmin)
         {
             throw new DomainException("Không thể thanh toán đăng ký của người khác.");
+        }
+
+        if (info.GroupId is not null)
+        {
+            throw new DomainException("Đơn này thuộc đăng ký nhóm — vui lòng thanh toán chung cho cả nhóm.");
         }
 
         if (!string.Equals(info.RegistrationStatus, "pending_payment", StringComparison.OrdinalIgnoreCase))
@@ -299,6 +362,220 @@ public sealed class CreateCheckoutCommandHandler(
     }
 }
 
+// ── Thanh toán nhóm: 1 link PayOS cho cả nhóm ─────────────────────────────────
+
+public sealed record CreateGroupCheckoutCommand(
+    Guid GroupId,
+    string ReturnUrl,
+    string CancelUrl) : IRequest<PaymentDto>;
+
+public sealed class CreateGroupCheckoutCommandValidator : AbstractValidator<CreateGroupCheckoutCommand>
+{
+    public CreateGroupCheckoutCommandValidator()
+    {
+        RuleFor(x => x.GroupId).NotEmpty();
+        RuleFor(x => x.ReturnUrl).NotEmpty().MaximumLength(500).OptionalHttpUrl();
+        RuleFor(x => x.CancelUrl).NotEmpty().MaximumLength(500).OptionalHttpUrl();
+    }
+}
+
+public sealed class CreateGroupCheckoutCommandHandler(
+    IRegistrationGroupCheckoutInfoQuery groupInfo,
+    IPaymentRepository payments,
+    IPayOsGateway payOs,
+    ICurrentUserAccessor currentUser,
+    IPaymentUnitOfWork unitOfWork,
+    IConfiguration configuration,
+    IMediator mediator) : IRequestHandler<CreateGroupCheckoutCommand, PaymentDto>
+{
+    public async Task<PaymentDto> Handle(CreateGroupCheckoutCommand request, CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        var info = await groupInfo.GetAsync(request.GroupId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy nhóm đăng ký.");
+
+        if (info.OwnerUserId != userId && !currentUser.IsAdmin)
+        {
+            throw new DomainException("Không thể thanh toán nhóm đăng ký của người khác.");
+        }
+
+        if (info.GroupStatus == "paid")
+        {
+            throw new DomainException("Nhóm đã được thanh toán.");
+        }
+
+        if (info.Items.Count == 0
+            || info.GroupStatus == "cancelled"
+            || info.Items.Any(i => !string.Equals(i.RegistrationStatus, "pending_payment", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new DomainException("Nhóm đã hết thời gian giữ chỗ hoặc đã bị hủy. Vui lòng đăng ký lại.");
+        }
+
+        var ttl = CheckoutPendingGuard.ResolveTtlMinutes(configuration);
+
+        // Tuần tự hoá theo GroupId: khoá advisory trong transaction để 2 request checkout
+        // đồng thời (bấm 2 lần, 2 tab) không cùng tạo đơn cha + link PayOS.
+        var outcome = await unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            await payments.AcquireReferenceLockAsync(request.GroupId, ct);
+
+            // Đơn cha đã Paid nhưng module Event có thể chưa nhận PaymentCompleted
+            // (publish chạy sau commit) → tuyệt đối không tạo link mới.
+            var paid = await payments.GetPaidByReferenceAsync(
+                PaymentPurpose.RegistrationGroup, request.GroupId, ct);
+            if (paid is not null)
+            {
+                return GroupCheckoutOutcome.Paid(paid, confirmFirst: false);
+            }
+
+            var existing = await payments.GetPendingByReferenceAsync(
+                PaymentPurpose.RegistrationGroup, request.GroupId, ct);
+            if (existing is not null)
+            {
+                var pending = await EvaluateGroupPendingAsync(existing, ttl, ct);
+                if (pending == CheckoutPendingGuard.PendingOutcome.AlreadyPaid)
+                {
+                    return GroupCheckoutOutcome.Paid(existing, confirmFirst: true);
+                }
+
+                if (pending == CheckoutPendingGuard.PendingOutcome.Reuse)
+                {
+                    var createRaw = existing.Transactions
+                        .OrderByDescending(t => t.CreatedAtUtc)
+                        .FirstOrDefault(t => t.TransactionType == "create_link")
+                        ?.RawResponseJson;
+                    return GroupCheckoutOutcome.Done(
+                        PaymentDtoMapper.ToDto(existing, PaymentDtoMapper.TryParseVietQrFromRaw(createRaw)));
+                }
+
+                // Recreate / ContinueCreate: bỏ đơn cũ + đơn con, tạo bộ mới.
+                if (existing.Status == PaymentStatus.Pending)
+                {
+                    existing.MarkExpired();
+                }
+
+                payments.Update(existing);
+                foreach (var oldChild in await payments.ListChildrenAsync(existing.Id, ct))
+                {
+                    oldChild.MarkExpiredOrCancelledWithParent(PaymentStatus.Expired);
+                    payments.Update(oldChild);
+                }
+
+                await unitOfWork.SaveChangesAsync(ct);
+            }
+
+            var total = info.Items.Sum(i => i.Amount);
+            var amountVnd = (int)Math.Round(total, MidpointRounding.AwayFromZero);
+            if (amountVnd < 1000)
+            {
+                throw new DomainException("Số tiền PayOS tối thiểu 1000 VND.");
+            }
+
+            var orderCode = GenerateOrderCode();
+            var parent = PaymentOrder.CreateForGroup(request.GroupId, info.OwnerUserId, total, info.Currency, orderCode);
+            await payments.AddAsync(parent, ct);
+            for (var i = 0; i < info.Items.Count; i++)
+            {
+                var item = info.Items[i];
+                // Mã đơn con suy ra từ đơn cha (không gửi PayOS) — duy nhất nhờ hậu tố thứ tự.
+                var child = PaymentOrder.CreateGroupItem(parent, item.RegistrationId, item.Amount, orderCode * 100 + i + 1);
+                await payments.AddAsync(child, ct);
+            }
+
+            // Live PayOS: description tối đa 9 ký tự với TK không liên kết.
+            var desc = $"NHOM{info.Items.Count}";
+            var created = await payOs.CreatePaymentLinkAsync(
+                new PayOsCreateRequest(parent.OrderCode, amountVnd, desc, request.ReturnUrl, request.CancelUrl, parent.Id),
+                ct);
+
+            parent.AttachCheckout(created.CheckoutUrl, created.PaymentLinkId);
+            var createTx = PaymentTransaction.Create(
+                parent.Id,
+                $"create-{parent.OrderCode}",
+                created.PaymentLinkId,
+                "create_link",
+                PaymentTransactionStatus.Created,
+                parent.Amount,
+                created.RawResponseJson);
+            parent.AddTransaction(createTx);
+            payments.AddTransaction(createTx);
+            return GroupCheckoutOutcome.Done(PaymentDtoMapper.ToDto(parent, created));
+        }, cancellationToken);
+
+        if (outcome.PaidPayment is { } paidPayment)
+        {
+            if (outcome.ConfirmFirst)
+            {
+                // PayOS báo PAID cho đơn còn Pending → ghi nhận (ngoài khoá, transaction riêng).
+                await mediator.Send(
+                    new ConfirmPaymentPaidCommand(paidPayment.Id, paidPayment.OrderCode, paidPayment.TransactionReference, null),
+                    cancellationToken);
+            }
+
+            throw new DomainException("Nhóm đã được thanh toán, hệ thống đang xác nhận vé. Vui lòng tải lại trang sau ít giây.");
+        }
+
+        return outcome.Dto!;
+    }
+
+    /// <summary>
+    /// Như <see cref="CheckoutPendingGuard.EvaluateAsync"/> nhưng KHÔNG tạo link mới khi PayOS vẫn báo
+    /// link cũ chưa kết thúc (PENDING / PROCESSING / không gọi được): QR cũ vẫn trả được tiền, tạo link
+    /// thứ hai sẽ mở đường cho thanh toán trùng. Chỉ tạo lại khi PayOS báo EXPIRED / CANCELLED.
+    /// </summary>
+    private async Task<CheckoutPendingGuard.PendingOutcome> EvaluateGroupPendingAsync(
+        PaymentOrder existing,
+        int ttl,
+        CancellationToken ct)
+    {
+        if (payOs.IsMock || string.IsNullOrWhiteSpace(existing.CheckoutUrl))
+        {
+            return await CheckoutPendingGuard.EvaluateAsync(existing, payOs, ttl, ct);
+        }
+
+        PayOsPaymentLinkInfo? link;
+        try
+        {
+            link = await payOs.GetPaymentLinkAsync(existing.OrderCode, ct);
+        }
+        catch (DomainException)
+        {
+            throw;
+        }
+        catch
+        {
+            return CheckoutPendingGuard.PendingOutcome.Reuse;
+        }
+
+        if (link is not null && CheckoutPendingGuard.IsPaidPayOsStatus(link.Status))
+        {
+            return CheckoutPendingGuard.PendingOutcome.AlreadyPaid;
+        }
+
+        if (link is not null && CheckoutPendingGuard.IsTerminalPayOsStatus(link.Status))
+        {
+            existing.MarkExpired();
+            return CheckoutPendingGuard.PendingOutcome.Recreate;
+        }
+
+        return CheckoutPendingGuard.PendingOutcome.Reuse;
+    }
+
+    private sealed record GroupCheckoutOutcome(PaymentDto? Dto, PaymentOrder? PaidPayment, bool ConfirmFirst)
+    {
+        public static GroupCheckoutOutcome Done(PaymentDto dto) => new(dto, null, false);
+        public static GroupCheckoutOutcome Paid(PaymentOrder payment, bool confirmFirst) => new(null, payment, confirmFirst);
+    }
+
+    private static long GenerateOrderCode()
+    {
+        var ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 1_000_000_000_000L;
+        var rnd = Random.Shared.Next(100, 999);
+        return ms * 1000 + rnd;
+    }
+}
+
+
 public sealed record ConfirmPaymentPaidCommand(
     Guid? PaymentId,
     long? OrderCode,
@@ -336,6 +613,28 @@ public sealed class ConfirmPaymentPaidCommandHandler(
                 payments.AddTransaction(tx);
             }
 
+            // Thanh toán nhóm: tiền của cả nhóm vào 1 lần → đơn con từng VĐV paid cùng transaction.
+            if (!wasPaid && locked.Purpose == PaymentPurpose.RegistrationGroup)
+            {
+                foreach (var child in await payments.ListChildrenAsync(locked.Id, ct))
+                {
+                    if (child.Status == PaymentStatus.Paid)
+                    {
+                        continue;
+                    }
+
+                    var childTx = child.MarkPaid(
+                        request.GatewayTransactionId ?? $"group-{locked.OrderCode}",
+                        System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            source = "group_payment",
+                            parentPaymentId = locked.Id,
+                            parentOrderCode = locked.OrderCode
+                        }));
+                    payments.AddTransaction(childTx);
+                }
+            }
+
             return (locked, wasPaid);
         }, cancellationToken);
 
@@ -354,6 +653,29 @@ public sealed class ConfirmPaymentPaidCommandHandler(
                             payment.PaymentGateway ?? "PayOS",
                             payment.TransactionReference)),
                     cancellationToken);
+            }
+            else if (payment.Purpose == PaymentPurpose.RegistrationGroup)
+            {
+                // Mỗi VĐV xử lý như 1 thanh toán đơn lẻ (BIB, duyệt y tế, thanh toán muộn, hoàn tiền theo người).
+                foreach (var child in await payments.ListChildrenAsync(payment.Id, cancellationToken))
+                {
+                    if (child.RegistrationId is not Guid childRegId)
+                    {
+                        continue;
+                    }
+
+                    await publisher.Publish(
+                        new IntegrationEventOccurred(
+                            new PaymentCompletedIntegrationEvent(
+                                child.Id,
+                                childRegId,
+                                child.UserId,
+                                child.Amount,
+                                child.Currency,
+                                child.PaymentGateway ?? "PayOS",
+                                payment.TransactionReference)),
+                        cancellationToken);
+                }
             }
             else if (payment.Purpose == PaymentPurpose.Registration && payment.RegistrationId.HasValue)
             {
@@ -435,6 +757,15 @@ public sealed class CancelPendingPaymentCommandHandler(
 
         payment.MarkCancelled();
         payments.Update(payment);
+        if (payment.Purpose == PaymentPurpose.RegistrationGroup)
+        {
+            foreach (var child in await payments.ListChildrenAsync(payment.Id, cancellationToken))
+            {
+                child.MarkExpiredOrCancelledWithParent(PaymentStatus.Cancelled);
+                payments.Update(child);
+            }
+        }
+
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return PaymentDtoMapper.ToDto(payment);
     }
@@ -485,6 +816,7 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
             {
                 payment.MarkExpired();
                 payments.Update(payment);
+                await GroupPaymentCascade.SyncChildrenAsync(payments, payment, cancellationToken);
                 await unitOfWork.SaveChangesAsync(cancellationToken);
             }
 
@@ -519,6 +851,7 @@ public sealed class SyncPaymentFromPayOsCommandHandler(
         {
             payment.MarkExpired();
             payments.Update(payment);
+            await GroupPaymentCascade.SyncChildrenAsync(payments, payment, cancellationToken);
             await unitOfWork.SaveChangesAsync(cancellationToken);
         }
 

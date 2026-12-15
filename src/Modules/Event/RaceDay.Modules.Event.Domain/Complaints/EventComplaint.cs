@@ -43,7 +43,9 @@ public enum ComplaintCategory
     /// <summary>Check-in / nhận race kit.</summary>
     CheckinKit = 7,
     /// <summary>Tổ chức và vận hành giải (bao gồm chưa nhận tiền thưởng).</summary>
-    Organization = 8
+    Organization = 8,
+    /// <summary>Ảnh sự kiện: bản sao khiếu nại ảnh (sai BIB / yêu cầu gỡ ảnh) VĐV gửi photographer. Hệ thống tạo, VĐV không chọn.</summary>
+    Photo = 9
 }
 
 public sealed class EventComplaint : AggregateRoot
@@ -146,6 +148,24 @@ public sealed class EventComplaint : AggregateRoot
 
         complaint.Source = ComplaintSource.RaceStaff;
         complaint.BibNumber = bib;
+        return complaint;
+    }
+
+    /// <summary>
+    /// Bản sao khiếu nại ảnh gửi BTC (photographer vẫn xử lý ảnh). BIB lấy từ tag của ảnh nếu có.
+    /// </summary>
+    public static EventComplaint CreatePhotoComplaint(
+        Guid eventId,
+        Guid distanceId,
+        Guid userId,
+        string? bibNumber,
+        string title,
+        string content,
+        IEnumerable<string>? evidenceLinks)
+    {
+        var complaint = Create(eventId, distanceId, userId, title, content, evidenceLinks, ComplaintCategory.Photo);
+        var bib = string.IsNullOrWhiteSpace(bibNumber) ? null : bibNumber.Trim();
+        complaint.BibNumber = bib is { Length: > MaxBibLength } ? bib[..MaxBibLength] : bib;
         return complaint;
     }
 

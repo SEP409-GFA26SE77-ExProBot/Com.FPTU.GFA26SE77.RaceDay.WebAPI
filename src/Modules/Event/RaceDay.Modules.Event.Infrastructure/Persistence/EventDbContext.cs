@@ -1,6 +1,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Notifications;
 using RaceDay.Modules.Event.Domain.Packages;
 using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -20,6 +21,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventCheckpoint> Checkpoints => Set<EventCheckpoint>();
     public DbSet<EventDocument> Documents => Set<EventDocument>();
     public DbSet<EventRegistration> Registrations => Set<EventRegistration>();
+    public DbSet<RegistrationGroup> RegistrationGroups => Set<RegistrationGroup>();
     public DbSet<RegistrationCheckpointPassage> RegistrationCheckpointPassages
         => Set<RegistrationCheckpointPassage>();
     public DbSet<EventPackagePurchase> PackagePurchases => Set<EventPackagePurchase>();
@@ -37,6 +39,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<EventPrize> Prizes => Set<EventPrize>();
     public DbSet<EventPrizeAward> PrizeAwards => Set<EventPrizeAward>();
     public DbSet<RegistrationTimelineEntry> RegistrationTimeline => Set<RegistrationTimelineEntry>();
+    public DbSet<NotificationDispatch> NotificationDispatches => Set<NotificationDispatch>();
+    public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
@@ -110,6 +114,10 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.Property(x => x.MerchandiseJson)
                 .HasColumnType("jsonb");
+
+            entity.Property(x => x.ApparelJson)
+                .HasColumnType("jsonb")
+                .HasDefaultValueSql("'{}'::jsonb");
 
             entity.Property(x => x.RulesJson)
                 .HasColumnType("jsonb");
@@ -337,12 +345,15 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.Phone).HasMaxLength(20).IsRequired();
             entity.Property(x => x.Gender).HasMaxLength(20);
             entity.Property(x => x.IdNumber).HasMaxLength(30);
+            entity.Property(x => x.IdNumberNormalized).HasMaxLength(30);
+            entity.Property(x => x.IsProxy).HasDefaultValue(false);
             entity.Property(x => x.BloodType).HasMaxLength(10);
             entity.Property(x => x.EmergencyName).HasMaxLength(100);
             entity.Property(x => x.EmergencyPhone).HasMaxLength(20);
             entity.Property(x => x.ShirtType).HasMaxLength(80);
             entity.Property(x => x.ShirtSize).HasMaxLength(20);
             entity.Property(x => x.ShirtColor).HasMaxLength(80);
+            entity.Property(x => x.BibName).HasMaxLength(EventRegistration.BibNameMaxLength);
 
             entity.Property(x => x.MedicalCodesJson)
                 .HasColumnType("jsonb");
@@ -375,12 +386,30 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
             entity.HasIndex(x => new { x.Status, x.SlotHeldUntilUtc });
 
+            // Chủ tài khoản tự đăng ký: 1 đơn hiệu lực / cự ly. Đơn đăng ký hộ (nhóm) không tính vào ràng buộc này —
+            // trùng người được chặn theo CCCD ở tầng ứng dụng (index thường bên dưới).
             entity.HasIndex(x => new { x.EventId, x.DistanceId, x.UserId })
                 .IsUnique()
-                .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled')");
+                .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled') AND \"IsProxy\" = false");
+
+            entity.HasIndex(x => new { x.EventId, x.IdNumberNormalized });
+            entity.HasIndex(x => x.GroupId);
+            entity.HasOne<RegistrationGroup>().WithMany().HasForeignKey(x => x.GroupId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasIndex(x => x.EventId);
 
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<RegistrationGroup>(entity =>
+        {
+            entity.ToTable("registration_groups");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.TotalAmount).HasPrecision(18, 2);
+            entity.Property(x => x.Currency).HasMaxLength(10);
+            entity.HasIndex(x => new { x.OwnerUserId, x.EventId });
             entity.Ignore(x => x.DomainEvents);
         });
 
@@ -534,6 +563,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasMaxLength(20);
 
             entity.Property(x => x.SortOrder);
+            entity.Property(x => x.EffectiveFromUtc);
+            entity.Property(x => x.EffectiveToUtc);
             entity.Property(x => x.CreatedAtUtc);
             entity.Property(x => x.UpdatedAtUtc);
 
@@ -563,6 +594,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasMaxLength(20);
 
             entity.Property(x => x.SortOrder);
+            entity.Property(x => x.EffectiveFromUtc);
+            entity.Property(x => x.EffectiveToUtc);
             entity.Property(x => x.CreatedAtUtc);
             entity.Property(x => x.UpdatedAtUtc);
 
@@ -785,6 +818,42 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Ignore(x => x.HasBeenPaid);
             entity.Ignore(x => x.CanSubmitBankAccount);
             entity.Ignore(x => x.CanConfirmPaid);
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<NotificationDispatch>(entity =>
+        {
+            entity.ToTable("notification_dispatches");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(x => x.DispatchKey).HasColumnName("dispatch_key").HasMaxLength(240).IsRequired();
+            entity.Property(x => x.EventId).HasColumnName("event_id");
+            entity.Property(x => x.UserId).HasColumnName("user_id").IsRequired();
+            entity.Property(x => x.NotificationType).HasColumnName("notification_type").HasMaxLength(60).IsRequired();
+            entity.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(30).IsRequired();
+            entity.Property(x => x.SentAtUtc).HasColumnName("sent_at_utc").IsRequired();
+            entity.HasIndex(x => x.DispatchKey).IsUnique();
+            entity.HasIndex(x => x.EventId);
+            entity.HasIndex(x => x.UserId);
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<UserNotification>(entity =>
+        {
+            entity.ToTable("user_notifications");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(x => x.UserId).HasColumnName("user_id").IsRequired();
+            entity.Property(x => x.EventId).HasColumnName("event_id");
+            entity.Property(x => x.Category).HasColumnName("category").HasMaxLength(60).IsRequired();
+            entity.Property(x => x.Title).HasColumnName("title").HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Body).HasColumnName("body").HasMaxLength(500).IsRequired();
+            entity.Property(x => x.ClickUrl).HasColumnName("click_url").HasMaxLength(300);
+            entity.Property(x => x.IsRead).HasColumnName("is_read").IsRequired();
+            entity.Property(x => x.ReadAtUtc).HasColumnName("read_at_utc");
+            entity.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
+            entity.HasIndex(x => new { x.UserId, x.CreatedAtUtc });
+            entity.HasIndex(x => new { x.UserId, x.IsRead });
             entity.Ignore(x => x.DomainEvents);
         });
     }

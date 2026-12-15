@@ -18,12 +18,12 @@ public sealed class PlatformFinanceSettings : AggregateRoot
     public const int PartialRefundMinDaysBeforeEvent = 60;
     public const int AdvancePayoutMaxDaysBeforeEvent = 28;
 
-    public decimal PlatformFeePercent { get; private set; } = 5m;
+    public decimal PlatformFeePercent { get; private set; } = 10m;
     /// <summary>Đợt 1 — tạm ứng trước giải (mặc định 30% net).</summary>
     public decimal PreEventWithdrawPercent { get; private set; } = 30m;
     /// <summary>Đợt 2 — phần còn lại sau giải (mặc định 70% net).</summary>
     public decimal PostEventWithdrawPercent { get; private set; } = 70m;
-    public decimal MinPayoutAmount { get; private set; } = 500_000m;
+    public decimal MinPayoutAmount { get; private set; } = 1_000m;
     /// <summary>Hoàn khi còn ≥ 90 ngày trước EventDate.</summary>
     public decimal FullRefundPercent { get; private set; } = 100m;
     /// <summary>Hoàn khi còn ≥ 60 và &lt; 90 ngày trước EventDate.</summary>
@@ -42,15 +42,15 @@ public sealed class PlatformFinanceSettings : AggregateRoot
         return new PlatformFinanceSettings
         {
             Id = SingletonId,
-            PlatformFeePercent = 5m,
+            PlatformFeePercent = 10m,
             PreEventWithdrawPercent = 30m,
             PostEventWithdrawPercent = 70m,
-            MinPayoutAmount = 500_000m,
+            MinPayoutAmount = 1_000m,
             FullRefundPercent = 100m,
             PartialRefundPercent = 85m,
             AllowRefundAfterEventStart = false,
             Notes =
-                "Phí 5%. Giải ngân: tạm ứng 30% từ T-4 tuần; 70% còn lại sau giải. " +
+                "Phí 10%. Giải ngân: tạm ứng 30% từ T-4 tuần; 70% còn lại sau giải. " +
                 "Yêu cầu hoàn VĐV: không hoàn lý do cá nhân; chỉ khiếu nại lỗi hệ thống (Manager/Admin duyệt → 100%). " +
                 "BTC từ chối hồ sơ vẫn có thể hoàn theo mốc ngày (≥90/≥60).",
             UpdatedAtUtc = DateTime.UtcNow

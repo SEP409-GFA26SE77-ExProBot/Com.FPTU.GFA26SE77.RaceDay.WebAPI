@@ -179,17 +179,19 @@ public sealed record GetPackageCatalogQuery : IRequest<EventPackageCatalog.Catal
 public sealed class GetPackageCatalogQueryHandler(
     IPackageDurationOptionRepository durationRepo,
     IPackageCapacityOptionRepository capacityRepo,
-    IPromoCodeRepository promoRepo) : IRequestHandler<GetPackageCatalogQuery, EventPackageCatalog.CatalogResponse>
+    IPromoCodeRepository promoRepo,
+    TimeProvider? clock = null) : IRequestHandler<GetPackageCatalogQuery, EventPackageCatalog.CatalogResponse>
 {
     public async Task<EventPackageCatalog.CatalogResponse> Handle(GetPackageCatalogQuery request, CancellationToken cancellationToken)
     {
-        var durations = await durationRepo.ListActiveAsync(cancellationToken);
-        var capacities = await capacityRepo.ListActiveAsync(cancellationToken);
-        var activePromos = await promoRepo.ListActiveAsync(DateTime.UtcNow, cancellationToken);
+        var now = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        var durations = await durationRepo.ListActiveAsync(now, cancellationToken);
+        var capacities = await capacityRepo.ListActiveAsync(now, cancellationToken);
+        var activePromos = await promoRepo.ListActiveAsync(now, cancellationToken);
 
         return new EventPackageCatalog.CatalogResponse(
-            durations.Select(d => new EventPackageCatalog.DurationOption(d.Name, d.Months, d.Price)).ToList(),
-            capacities.Select(c => new EventPackageCatalog.CapacityOption(c.Name, c.MaxParticipants, c.AddOnFee)).ToList(),
+            durations.Select(d => new EventPackageCatalog.DurationOption(d.Name, d.Months, d.Price, d.EffectiveFromUtc, d.EffectiveToUtc)).ToList(),
+            capacities.Select(c => new EventPackageCatalog.CapacityOption(c.Name, c.MaxParticipants, c.AddOnFee, c.EffectiveFromUtc, c.EffectiveToUtc)).ToList(),
             activePromos.Select(p => new EventPackageCatalog.PromoCodeInfo(p.Code, p.PercentOff, p.ExpiresAtUtc)).ToList());
     }
 }

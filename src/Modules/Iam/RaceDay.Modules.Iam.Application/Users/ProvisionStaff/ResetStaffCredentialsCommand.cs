@@ -70,32 +70,19 @@ public sealed class ResetStaffCredentialsCommandHandler(
             var loginUrl = configuration["Frontend:AdminAppUrl"]?.TrimEnd('/')
                 ?? configuration["Frontend:UserAppUrl"]?.TrimEnd('/')
                 ?? "http://localhost:3001";
-            var eventLine = string.IsNullOrWhiteSpace(request.EventName)
-                ? ""
-                : $"<p>Giải: <strong>{Escape(request.EventName)}</strong></p>";
 
             await emailSender.SendAsync(
-                new EmailMessage(
-                    notify,
-                    "[RaceDay] Mật khẩu nhân sự đã được khôi phục",
-                    $"""
-                    <p>Xin chào <strong>{Escape(request.FullName)}</strong>,</p>
-                    <p>Ban tổ chức đã khôi phục mật khẩu gốc tài khoản nhân sự của bạn.</p>
-                    {eventLine}
-                    <p>Đăng nhập tại: <a href="{Escape(loginUrl)}">{Escape(loginUrl)}</a></p>
-                    <ul>
-                      <li>Tên đăng nhập: <code>{Escape(user.Username)}</code></li>
-                      <li>Mật khẩu gốc: <code>{Escape(plainPassword)}</code></li>
-                    </ul>
-                    <p>Hãy đổi mật khẩu sau khi đăng nhập.</p>
-                    """,
-                    $"Username: {user.Username}\nPassword: {plainPassword}\nLogin: {loginUrl}"),
+                StaffCredentialEmailTemplates.PasswordReset(
+                    notifyEmail: notify,
+                    fullName: request.FullName.Trim(),
+                    username: user.Username,
+                    plainPassword: plainPassword,
+                    loginUrl: loginUrl,
+                    eventName: request.EventName),
                 cancellationToken);
             passwordSent = true;
         }
 
         return new ResetStaffCredentialsResult(user.Username, plainPassword, passwordSent);
     }
-
-    private static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);
 }

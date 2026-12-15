@@ -16,7 +16,7 @@ public sealed class OrganizerDashboardReader(EventDbContext db) : IOrganizerDash
     public async Task<OrganizerDashboardDto> OverviewAsync(Guid userId, DateOnly today, CancellationToken ct)
     {
         var rows = await db.RaceEvents.AsNoTracking().Where(x => x.OrganizerUserId == userId)
-            .Select(e => new { e.Id, e.Name, e.Status, e.EventDate,
+            .Select(e => new { e.Id, e.Name, e.Status, e.EventDate, e.EndDate,
                 PendingRegistrations = db.Registrations.Count(r => r.EventId == e.Id && r.Status == RegistrationStatus.PendingApproval),
                 PendingComplaints = db.Complaints.Count(c => c.EventId == e.Id && c.Status == ComplaintStatus.Pending)
             }).ToListAsync(ct);
@@ -25,8 +25,12 @@ public sealed class OrganizerDashboardReader(EventDbContext db) : IOrganizerDash
         var upcomingIds = rows.Where(e => e.EventDate >= today &&
             (e.Status == RaceEventStatus.Approved || e.Status == RaceEventStatus.RegistrationOpen || e.Status == RaceEventStatus.Closed))
             .Select(e => e.Id).ToHashSet();
+        // Classify elapsed races for display without changing their persisted workflow status.
+        var displayStatuses = rows.Select(e =>
+            (e.Status is RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed)
+            && (e.EndDate ?? e.EventDate) < today ? RaceEventStatus.Completed : e.Status).ToArray();
         return new(rows.Count,
-            Enum.GetValues<RaceEventStatus>().Select(s => new DashboardCount(RaceEventDtoMapper.ToApiStatus(s), rows.Count(e => e.Status == s))).ToArray(),
+            Enum.GetValues<RaceEventStatus>().Select(s => new DashboardCount(RaceEventDtoMapper.ToApiStatus(s), displayStatuses.Count(status => status == s))).ToArray(),
             rows.Sum(e => e.PendingRegistrations), rows.Sum(e => e.PendingComplaints),
             work.Where(e => upcomingIds.Contains(e.EventId)).OrderBy(e => e.EventDate).ThenBy(e => e.EventId).Take(5).ToArray(),
             work.Where(e => e.PendingTasks > 0).OrderByDescending(e => e.PendingTasks).ThenBy(e => e.EventId).ToArray(), DateTime.UtcNow);

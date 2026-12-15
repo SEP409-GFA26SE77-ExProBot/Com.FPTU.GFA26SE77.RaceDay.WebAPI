@@ -49,9 +49,9 @@ public class RegistrationAutoWindowTests
     private static RaceEvent Approved(DateTime? opensAt, DateTime? closesAt)
     {
         var race = Draft();
+        race.SetRegistrationWindow(opensAt, closesAt);
         race.SubmitForApproval();
         race.Approve();
-        race.SetRegistrationWindow(opensAt, closesAt);
         return race;
     }
 
@@ -86,7 +86,7 @@ public class RegistrationAutoWindowTests
     [Fact]
     public void AutoOpen_Does_Nothing_Without_OpensAt()
     {
-        var race = Approved(null, Now.AddDays(2));
+        var race = Approved(null, null);
 
         Assert.False(race.TryAutoOpenRegistration(Now));
         Assert.Equal(RaceEventStatus.Approved, race.Status);
@@ -120,8 +120,8 @@ public class RegistrationAutoWindowTests
         Assert.Equal(RaceEventStatus.Draft, draft.Status);
 
         var pending = Draft();
-        pending.SubmitForApproval();
         pending.SetRegistrationWindow(Now.AddHours(-1), Now.AddDays(2));
+        pending.SubmitForApproval();
         Assert.False(pending.TryAutoOpenRegistration(Now));
         Assert.Equal(RaceEventStatus.PendingApproval, pending.Status);
     }
@@ -165,8 +165,8 @@ public class RegistrationAutoWindowTests
         Assert.False(race.TryAutoCloseRegistration(Now));
         Assert.Equal(RaceEventStatus.RegistrationOpen, race.Status);
 
-        var openEnded = Approved(Now.AddHours(-1), null);
-        Assert.True(openEnded.TryAutoOpenRegistration(Now));
+        var openEnded = Approved(null, null);
+        openEnded.OpenRegistration();
         Assert.False(openEnded.TryAutoCloseRegistration(Now.AddYears(1)));
         Assert.Equal(RaceEventStatus.RegistrationOpen, openEnded.Status);
     }

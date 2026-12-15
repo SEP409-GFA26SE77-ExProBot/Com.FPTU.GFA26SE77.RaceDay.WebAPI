@@ -124,32 +124,17 @@ public sealed class ProvisionStaffAccountCommandHandler(
                 ?? configuration["Frontend:UserAppUrl"]?.TrimEnd('/')
                 ?? "http://localhost:3001";
 
-            var eventLine = string.IsNullOrWhiteSpace(request.EventName)
-                ? ""
-                : $"<p>Giải: <strong>{Escape(request.EventName)}</strong></p>";
-            var stationLine = string.IsNullOrWhiteSpace(request.StationLabel)
-                ? ""
-                : $"<p>Nhiệm vụ / điểm: <strong>{Escape(request.StationLabel)}</strong></p>";
-
             await emailSender.SendAsync(
-                new EmailMessage(
-                    notifyEmail,
-                    $"[RaceDay] Tài khoản {roleName} — kích hoạt nhân sự",
-                    $"""
-                    <p>Xin chào <strong>{Escape(request.FullName)}</strong>,</p>
-                    <p>Bạn được cấp tài khoản <strong>{Escape(roleName)}</strong> trên RaceDay
-                    (không cần đăng ký / không nhập OTP).</p>
-                    {eventLine}{stationLine}
-                    <p>Đăng nhập tại: <a href="{Escape(loginUrl)}">{Escape(loginUrl)}</a></p>
-                    <ul>
-                      <li>Tên đăng nhập: <code>{Escape(username)}</code></li>
-                      <li>Mật khẩu: <code>{Escape(plainPassword)}</code></li>
-                    </ul>
-                    <p class="muted">Email hệ thống của tài khoản: <code>{Escape(accountEmail)}</code>
-                    (chỉ dùng nội bộ — đăng nhập bằng username ở trên).</p>
-                    <p>Sau khi đăng nhập thành công, hãy đổi mật khẩu mặc định.</p>
-                    """,
-                    $"Username: {username}\nPassword: {plainPassword}\nLogin: {loginUrl}\nAccountEmail: {accountEmail}"),
+                StaffCredentialEmailTemplates.AccountProvisioned(
+                    notifyEmail: notifyEmail,
+                    fullName: request.FullName.Trim(),
+                    roleName: roleName,
+                    username: username,
+                    plainPassword: plainPassword,
+                    accountEmail: accountEmail,
+                    loginUrl: loginUrl,
+                    eventName: request.EventName,
+                    stationLabel: request.StationLabel),
                 cancellationToken);
             passwordSent = true;
         }
@@ -209,7 +194,4 @@ public sealed class ProvisionStaffAccountCommandHandler(
 
         return $"{Guid.NewGuid():N}@staff.raceday.local";
     }
-
-    private static string Escape(string value) =>
-        System.Net.WebUtility.HtmlEncode(value);
 }

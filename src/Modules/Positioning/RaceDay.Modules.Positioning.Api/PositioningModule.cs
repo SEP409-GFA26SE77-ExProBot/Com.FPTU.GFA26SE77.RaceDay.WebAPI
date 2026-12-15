@@ -31,9 +31,17 @@ public static class PositioningModule
         services.AddSingleton<IPositionEventPublisher>(sp => sp.GetRequiredService<PositionEventStream>());
         services.AddSingleton<IStaffCheckInStore, CachedStaffCheckInStore>();
         services.AddSingleton(new StaffCheckInCodes(CheckInKey(configuration)));
+        var positioningPermitPerMinute = Math.Max(1, configuration.GetValue("RateLimiting:PositioningPermitPerMinute", 6000));
         services.AddRateLimiter(options => options.AddPolicy("positioning", context =>
-            RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "local",
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = 3600, Window = TimeSpan.FromMinutes(1) })));
+            RateLimitPartition.GetFixedWindowLimiter(
+                RaceDay.Shared.Web.DependencyInjection.ResolveRateLimitPartitionKey(context),
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = positioningPermitPerMinute,
+                    Window = TimeSpan.FromMinutes(1),
+                    QueueLimit = 100,
+                    AutoReplenishment = true
+                })));
         return services;
     }
 

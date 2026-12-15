@@ -35,7 +35,7 @@ public sealed class ListAdminPayoutsQueryHandler(
                 p.Note,
                 p.Status.ToString().ToLowerInvariant(),
                 p.RejectReason,
-                new BankAccountDto(p.BankName, p.AccountNumber, p.AccountHolderName, p.Branch, p.TransferNote),
+                new BankAccountDto(p.BankName, p.AccountNumber, p.AccountHolderName, p.Branch, p.TransferNote, p.Bin),
                 p.CreatedAtUtc,
                 p.ReceiptUrl));
         }
@@ -73,6 +73,7 @@ public sealed class ApproveAdminPayoutCommandHandler(
         ListAdminPayoutsQueryHandler.EnsureManagerOrAdmin(currentUser);
         var p = await payouts.GetByIdAsync(request.PayoutId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy yêu cầu.");
+        if (string.IsNullOrWhiteSpace(p.Bin)) throw new DomainException("Yêu cầu cũ chưa có tài khoản xác minh. Vui lòng từ chối để organizer gửi lại.");
         p.Approve();
         payouts.Update(p);
         await uow.SaveChangesAsync(cancellationToken);
@@ -84,7 +85,7 @@ public sealed class ApproveAdminPayoutCommandHandler(
         p.Id, p.OrganizerUserId, ev?.AccountHolder ?? p.AccountHolderName,
         p.EventId, p.EventName, p.Amount, p.Note,
         p.Status.ToString().ToLowerInvariant(), p.RejectReason,
-        new BankAccountDto(p.BankName, p.AccountNumber, p.AccountHolderName, p.Branch, p.TransferNote),
+        new BankAccountDto(p.BankName, p.AccountNumber, p.AccountHolderName, p.Branch, p.TransferNote, p.Bin),
         p.CreatedAtUtc, p.ReceiptUrl);
 }
 
@@ -94,7 +95,7 @@ public sealed record ConfirmTransferAdminPayoutCommand(Guid PayoutId, string Rec
 public sealed class ConfirmTransferAdminPayoutCommandValidator : AbstractValidator<ConfirmTransferAdminPayoutCommand>
 {
     public ConfirmTransferAdminPayoutCommandValidator()
-        => RuleFor(x => x.ReceiptUrl).NotEmpty().MaximumLength(2000);
+        => RuleFor(x => x.ReceiptUrl).NotEmpty().MaximumLength(1000).Must(value => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http");
 }
 
 public sealed class ConfirmTransferAdminPayoutCommandHandler(
@@ -109,15 +110,19 @@ public sealed class ConfirmTransferAdminPayoutCommandHandler(
         ListAdminPayoutsQueryHandler.EnsureManagerOrAdmin(currentUser);
         var p = await payouts.GetByIdAsync(request.PayoutId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy yêu cầu.");
+        if (p.Status == RaceDay.Modules.Finance.Domain.Payouts.PayoutRequestStatus.Transferred)
+        {
+            if (p.ReceiptUrl != request.ReceiptUrl.Trim()) throw new DomainException("Biên nhận không khớp lần xác nhận trước.");
+            return ApproveAdminPayoutCommandHandler.MapAdmin(p, await events.GetEventAsync(p.EventId, cancellationToken));
+        }
+        if (string.IsNullOrWhiteSpace(p.Bin)) throw new DomainException("Yêu cầu cũ chưa có tài khoản xác minh. Vui lòng từ chối để organizer gửi lại.");
         p.MarkTransferred(request.ReceiptUrl);
         payouts.Update(p);
 
-        var ledger = await ledgers.GetByEventIdAsync(p.EventId, cancellationToken);
-        if (ledger is not null)
-        {
-            ledger.CompletePayout(p.Amount);
-            ledgers.Update(ledger);
-        }
+        var ledger = await ledgers.GetByEventIdAsync(p.EventId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy sổ tiền của giải.");
+        ledger.CompletePayout(p.Amount);
+        ledgers.Update(ledger);
 
         await uow.SaveChangesAsync(cancellationToken);
         var ev = await events.GetEventAsync(p.EventId, cancellationToken);

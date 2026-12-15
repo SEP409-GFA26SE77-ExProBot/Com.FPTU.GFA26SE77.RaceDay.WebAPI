@@ -58,6 +58,8 @@ public static class ComplaintCategories
     public const string RegistrationInfo = "registration-info";
     public const string CheckinKit = "checkin-kit";
     public const string Organization = "organization";
+    /// <summary>Chỉ hệ thống tạo (bản sao khiếu nại ảnh); VĐV không gửi danh mục này.</summary>
+    public const string Photo = "photo";
 
     private static readonly IReadOnlyDictionary<string, Domain.Complaints.ComplaintCategory> Map =
         new Dictionary<string, Domain.Complaints.ComplaintCategory>(StringComparer.OrdinalIgnoreCase)
@@ -71,6 +73,7 @@ public static class ComplaintCategories
             [RegistrationInfo] = Domain.Complaints.ComplaintCategory.RegistrationInfo,
             [CheckinKit] = Domain.Complaints.ComplaintCategory.CheckinKit,
             [Organization] = Domain.Complaints.ComplaintCategory.Organization,
+            [Photo] = Domain.Complaints.ComplaintCategory.Photo,
         };
 
     public static IReadOnlyCollection<string> All { get; } = Map.Keys.ToArray();

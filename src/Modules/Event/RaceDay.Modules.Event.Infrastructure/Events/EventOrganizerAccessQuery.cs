@@ -15,7 +15,8 @@ public sealed class EventOrganizerAccessQuery(EventDbContext db) : IEventOrganiz
             .Select(x => new
             {
                 x.Id, x.OrganizerUserId, x.Status, x.Name, x.EventDate,
-                StartTime = x.StartTime ?? x.Distances.Min(distance => distance.StartAt)
+                // Same rule as RaceEvent.EarliestStartTime: earliest distance start, else the event start.
+                StartTime = x.Distances.Min(distance => distance.StartAt) ?? x.StartTime
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (race is null)

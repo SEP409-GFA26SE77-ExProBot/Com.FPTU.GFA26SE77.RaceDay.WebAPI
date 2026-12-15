@@ -16,6 +16,7 @@ using RaceDay.Modules.Event.Application.Events.Update;
 using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Application.KitPickup;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Application.Reports;
@@ -52,9 +53,23 @@ public static class EventModule
             Results.Ok(await mediator.Send(new ListPublicEventsQuery(), ct)))
             .WithSummary("Danh sách giải public (đã duyệt / mở ĐK)");
 
+        // Không bắt đăng nhập: có token hợp lệ thì bỏ giải do chính user tổ chức (lọc ở DB).
+        publicApi.MapGet("/discover", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListDiscoverableEventsQuery(), ct)))
+            .WithSummary("Danh sách giải public để khám phá, trừ giải do chính người gọi tổ chức")
+            .WithDescription("Giống GET /api/v1/event nhưng loại giải có organizerUserId = user_id trong token. Khách chưa đăng nhập nhận đủ danh sách public.")
+            .Produces<IReadOnlyList<RaceEventListItemDto>>();
+
         publicApi.MapGet("/{eventId:guid}", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetRaceEventByIdQuery(eventId), ct)))
             .WithSummary("Chi tiết giải public");
+
+        publicApi.MapGet("/{eventId:guid}/apparel", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetPublicEventApparelQuery(eventId), ct)))
+            .WithSummary("Mẫu áo, size áo và mẫu BIB public của giải")
+            .WithDescription("Trả imageUrl và backImageUrl để Runner xem mẫu áo; chỉ xem được giải đã public.")
+            .Produces<EventApparelDto>();
 
         publicApi.MapGet("/packages/catalog", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetPackageCatalogQuery(), ct)))
@@ -131,7 +146,7 @@ public static class EventModule
             {
                 return Results.BadRequest(new
                 {
-                    message = "purpose không hợp lệ. Dùng: banner | document (mặc định document)."
+                    message = "purpose không hợp lệ. Dùng: banner | document (mặc định) | shirt | bib."
                 });
             }
 
@@ -145,10 +160,10 @@ public static class EventModule
             return Results.Ok(stored);
         })
         .DisableAntiforgery()
-        .WithSummary("Organizer upload → fileUrl (banner hoặc hồ sơ)")
+        .WithSummary("Organizer upload → fileUrl (banner, hồ sơ, mẫu áo hoặc BIB)")
         .WithDescription(
             "Query purpose=banner → folder event-banners; "
-            + "purpose=document (default) → event-docs. "
+            + "purpose=document (default) → event-docs; purpose=shirt|bib → event-apparel. "
             + "Runner giấy khám: POST /api/v1/event/uploads → health-certs.");
 
         organizerApi.MapPost("/", async (CreateRaceEventCommand command, IMediator mediator, CancellationToken ct) =>
@@ -339,7 +354,18 @@ public static class EventModule
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
             .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
             .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
+                + "StartTime của giải = giờ xuất phát sớm nhất của các cự ly; giải đang mở ĐK chuyển sang Closed. "
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
+            .Produces<SimulationStartNowDto>();
+
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-check-in", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new SimulationStartNowCommand(
+                eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
+            .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
+            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
+                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. StartTime của giải được cập nhật, giải đang mở ĐK chuyển sang Closed. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật.")
             .Produces<SimulationStartNowDto>();
 
         organizerApi.MapGet("/{eventId:guid}/suspension", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
@@ -355,6 +381,21 @@ public static class EventModule
             .WithDescription("Body { message (≤ 2000), evidenceLinks? (≤ 5 URL http/https) }. Mỗi lần đình chỉ chỉ một đơn chờ; "
                 + "bị từ chối thì gửi đơn mới.")
             .Produces<OrganizerSuspensionDto>();
+
+        organizerApi.MapGet("/{eventId:guid}/apparel", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetEventApparelQuery(eventId), ct)))
+            .WithSummary("Mẫu áo, size áo và mẫu thiết kế BIB")
+            .WithDescription("Đọc cấu hình thiết kế apparel; độc lập với cấu hình dải số BIB.")
+            .Produces<EventApparelDto>();
+
+        organizerApi.MapPut("/{eventId:guid}/apparel", async (
+            Guid eventId, ReplaceEventApparelRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib), ct)))
+            .WithSummary("Thay thế cấu hình mẫu áo, size áo và mẫu BIB")
+            .WithDescription("Body gồm shirt (name, description, imageUrl, backImageUrl, availableSizes) và bib (name, description, imageUrl). Ảnh tải lên qua POST /organizer/uploads?purpose=shirt|bib.")
+            .Accepts<ReplaceEventApparelRequest>("application/json")
+            .Produces<EventApparelDto>();
 
         organizerApi.MapPut("/{eventId:guid}/bib-configs", async (
             Guid eventId, ReplaceDistanceBibConfigsRequest body, IMediator mediator, CancellationToken ct) =>
@@ -421,9 +462,13 @@ public static class EventModule
             Results.Ok(await mediator.Send(new CloseRegistrationCommand(eventId), ct)))
             .WithSummary("Đóng đăng ký VĐV (registration-open → closed)");
 
-        organizerApi.MapGet("/{eventId:guid}/registrations", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListEventRegistrationsQuery(eventId), ct)))
-            .WithSummary("Danh sách đăng ký của giải");
+        organizerApi.MapGet("/{eventId:guid}/registrations", async (Guid eventId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            return Results.Ok(await mediator.Send(new ListEventRegistrationsQuery(eventId), ct));
+        })
+            .WithSummary("Danh sách đăng ký của giải")
+            .WithDescription("Race-staff đang được phân công chỉ nhận các trường hồ sơ phục vụ ngày đua.");
 
         organizerApi.MapPost("/registrations/{registrationId:guid}/approve", async (
             Guid registrationId, ApproveRegistrationRequest? body, IMediator mediator, CancellationToken ct) =>
@@ -600,26 +645,69 @@ public static class EventModule
             Results.Ok(await mediator.Send(body.ToCommand(registrationId), ct)))
             .WithSummary("Legacy: sửa & nộp lại đơn Rejected cũ (policy mới: reject → hủy + hoàn; ưu tiên đăng ký mới)");
 
+        userApi.MapGet("/staff/events/{eventId:guid}/emergency-contact", async Task<IResult> (
+            Guid eventId, string bibNumber, Guid? distanceId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            if (string.IsNullOrWhiteSpace(bibNumber) || bibNumber.Trim().Length > 30)
+                return Results.BadRequest(new { error = "BIB phải có từ 1 đến 30 ký tự." });
+
+            var result = await mediator.Send(new LookupEmergencyContactQuery(eventId, bibNumber, distanceId), ct);
+            return result.Status switch
+            {
+                ContactLookupStatus.Found => Results.Ok(result.Contact),
+                ContactLookupStatus.NotFound => Results.NotFound(new { error = "Không tìm thấy VĐV." }),
+                ContactLookupStatus.Ambiguous => Results.Conflict(new
+                {
+                    error = distanceId is null ? "BIB bị trùng. Vui lòng chọn cự ly (distanceId)."
+                        : "BIB bị trùng trong cùng cự ly. Vui lòng liên hệ BTC."
+                }),
+                _ => Results.Forbid()
+            };
+        })
+            .WithSummary("Tra cứu hồ sơ, bệnh lý và liên hệ khẩn cấp của VĐV theo BIB")
+            .WithDescription("Chỉ Race-staff Active của giải. Nếu BIB trùng giữa các cự ly, truyền thêm distanceId. "
+                + "medicalCodes là danh sách mã bệnh lý đã khai báo. Giá trị null nghĩa là không đọc được dữ liệu.")
+            .Produces<RunnerEmergencyContactDto>()
+            .Produces(400).Produces(401).Produces(403).Produces(404).Produces(409);
+
         userApi.MapGet("/staff/me", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListMyStaffAssignmentsQuery(), ct)))
             .WithSummary("Các giải staff/volunteer đang được assign (Active)");
 
-        userApi.MapPatch("/{eventId:guid}/registrations/{registrationId:guid}/race-status", async (
-            Guid eventId, Guid registrationId, ChangeRaceStatusRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(
-                new ChangeRaceStatusCommand(eventId, registrationId, body.Status, body.Reason), ct)))
+        // Race-staff page "Ghi nhận DNS/DNF/DQ": look up a BIB, record a decision by BIB, list the event's decisions.
+        userApi.MapGet("/race-status/lookup", async (Guid eventId, string bib, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new LookupRaceStatusRunnerQuery(eventId, bib), ct)))
             .RequireAuthorization(AuthPolicies.HumanUser)
-            .WithSummary("Ghi nhận DNS / DNF / DQ cho VĐV")
-            .WithDescription("Body: { status: dns|dnf|dq, reason: 1–1000 ký tự }. "
+            .WithSummary("Tra BIB → \"BIB-Họ tên\" để ghi nhận DNS / DNF / DQ")
+            .WithDescription("Query: eventId, bib. Admin, chủ giải hoặc Race-staff Active của đúng giải.")
+            .Produces<RaceStatusRunnerDto>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status401Unauthorized);
+
+        userApi.MapPost("/race-status", async (RecordRaceStatusRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new RecordRaceStatusByBibCommand(body.EventId, body.Bib, body.Status, body.Reason), ct)))
+            .RequireAuthorization(AuthPolicies.HumanUser)
+            .WithSummary("Ghi nhận DNS / DNF / DQ cho VĐV theo BIB")
+            .WithDescription("Body: { eventId, bib, status: dns|dnf|dq, reason: 1–1000 ký tự }. "
                 + "Admin, chủ giải hoặc Race-staff Active đã liên kết tài khoản của đúng giải. "
-                + "DNS: chưa xuất phát, đã đến giờ xuất phát (UTC); DNF: đang chạy; DQ: chưa chạy/đang chạy/đã finish. "
+                + "DNS: chưa qua thảm xuất phát, đã đến giờ xuất phát; DNF: đang chạy; DQ: chưa chạy/đang chạy/đã finish. "
                 + "Không đảo quyết định. Gửi lại cùng status/reason trả quyết định ban đầu. "
                 + "409: trạng thái đã bị cập nhật đồng thời, cần tải lại dữ liệu.")
-            .Produces<RaceStatusChangeDto>(StatusCodes.Status200OK)
+            .Produces<RaceStatusEntryDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status401Unauthorized)
-            .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status409Conflict);
+
+        userApi.MapGet("/race-status", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListEventRaceStatusQuery(eventId), ct)))
+            .RequireAuthorization(AuthPolicies.HumanUser)
+            .WithSummary("Danh sách DNS / DNF / DQ đã ghi nhận trong giải (mới nhất trước)")
+            .WithDescription("Query: eventId. Gồm cả quyết định tự động (source = auto) và giả lập (simulation).")
+            .Produces<IReadOnlyList<RaceStatusEntryDto>>(StatusCodes.Status200OK)
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status401Unauthorized);
 
         // Endpoint /start
         userApi.MapPost("/start", async (StartRequestDto body, IMediator mediator, CancellationToken ct) =>
@@ -679,6 +767,15 @@ public static class EventModule
             .WithDescription("opensAtUtc/closesAtUtc là khung hiệu lực: BTC đặt, hoặc mặc định 3 giờ trước giờ xuất phát sớm nhất → giờ xuất phát. "
                 + "isDefault = BTC chưa đặt. Vật phẩm phát cho từng VĐV (BIB, áo) nằm trong kết quả POST /check-in.");
 
+        userApi.MapPost("/check-in/preview", async (CheckInRequestDto body, IMediator mediator, HttpContext context, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await mediator.Send(
+                new PreviewCheckInQuery(body.EventId, body.Bib, body.QrPayload, body.IdNumber), ct));
+        })
+            .WithSummary("Tra cứu BIB, CCCD và thông tin VĐV trước khi staff xác nhận check-in")
+            .Produces<CheckInPreviewDto>();
+
         userApi.MapPost("/check-in", async (CheckInRequestDto body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(
                 new CheckInRegistrationCommand(body.EventId, body.Bib, body.QrPayload, body.IdNumber,
@@ -735,10 +832,30 @@ public static class EventModule
 
         // Path riêng (không dùng GET /check-in) — tránh 405 khi container chưa rebuild
         // hoặc proxy chỉ cho phép POST trên /check-in.
-        userApi.MapGet("/check-ins", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListEventCheckInsQuery(eventId), ct)))
+        userApi.MapGet("/check-ins", async (Guid eventId, Guid? groupId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListEventCheckInsQuery(eventId, groupId), ct)))
             .WithSummary("Danh sách VĐV confirmed + trạng thái / thời điểm check-in")
-            .WithDescription("Query: eventId. Quyền giống POST /check-in.");
+            .WithDescription("Query: eventId, groupId? (xem mọi thành viên trong nhóm, kể cả chưa đủ điều kiện check-in). Quyền giống POST /check-in; chỉ xem nhóm thuộc giải được phân công.");
+
+        userApi.MapGet("/notifications/me", async (
+            int? page,
+            int? pageSize,
+            int? limit,
+            bool? onlyUnread,
+            IMediator mediator,
+            CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new GetMyNotificationsQuery(page ?? 1, pageSize ?? limit ?? 20, onlyUnread ?? false), ct)))
+            .WithSummary("Hộp thư thông báo cá nhân (phân trang + lọc chưa đọc + tổng số chưa đọc)");
+
+        userApi.MapPost("/notifications/{notificationId:guid}/read", async (
+            Guid notificationId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(new { marked = await mediator.Send(new MarkNotificationReadCommand(notificationId), ct) }))
+            .WithSummary("Đánh dấu 1 thông báo đã đọc");
+
+        userApi.MapPost("/notifications/read-all", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(new { markedCount = await mediator.Send(new MarkAllNotificationsReadCommand(), ct) }))
+            .WithSummary("Đánh dấu tất cả thông báo đã đọc");
 
         userApi.MapPost("/{eventId:guid}/registrations", async (
             Guid eventId, CreateRegistrationRequest body, IMediator mediator, CancellationToken ct) =>
@@ -750,6 +867,39 @@ public static class EventModule
         .WithDescription(
             "Giải phải registration-open. Tiếp: POST /api/v1/payment/checkout. "
             + "PayOS PAID → auto confirmed+BIB nếu không bệnh lý đặc biệt; có bệnh lý → pending_approval chờ BTC duyệt.");
+
+        // ── Đăng ký nhóm (đăng ký hộ nhiều người, 1 lần thanh toán) ──
+        userApi.MapPost("/{eventId:guid}/registration-groups/check-member", async (
+            Guid eventId, CheckGroupMemberRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new CheckGroupMemberQuery(eventId, body.IdNumber, body.IsSelf), ct)))
+            .WithSummary("Kiểm tra CCCD của 1 người trong nhóm trước khi sang người tiếp theo")
+            .WithDescription("Body { idNumber, isSelf }. Trả { ok, message }. Không trả thông tin đơn của người khác.")
+            .Produces<GroupMemberCheckDto>();
+
+        userApi.MapPost("/{eventId:guid}/registration-groups", async (
+            Guid eventId, CreateRegistrationGroupRequest body, IMediator mediator, CancellationToken ct) =>
+        {
+            var result = await mediator.Send(
+                new CreateRegistrationGroupCommand(eventId, body.Members ?? [], body.LiabilityAccepted), ct);
+            return Results.Created($"/api/v1/event/registration-groups/{result.Id}", result);
+        })
+        .WithSummary("Đăng ký nhóm → N đơn pending_payment, giữ chỗ cả nhóm")
+        .WithDescription(
+            "Body { members: [{ distanceId, isSelf, fullName, email, phone, dateOfBirth, gender, idNumber, heightCm, weightKg, "
+            + "bloodType, emergencyName, emergencyPhone, shirtType, shirtSize, shirtColor, medicalCodes, healthCertFileName, healthCertUrl }], "
+            + "liabilityAccepted }. 2–10 người; người được đăng ký hộ không cần tài khoản, bắt buộc CCCD; mỗi CCCD 1 cự ly / giải. "
+            + "Thiếu chỗ ở 1 cự ly → không tạo đơn nào. Tiếp: POST /api/v1/payment/checkout/group.")
+        .Produces<RegistrationGroupDto>(StatusCodes.Status201Created);
+
+        userApi.MapGet("/registration-groups/{groupId:guid}", async (Guid groupId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetRegistrationGroupQuery(groupId), ct)))
+            .WithSummary("Chi tiết nhóm đăng ký (chủ nhóm) — danh sách vé, BIB, QR từng người")
+            .Produces<RegistrationGroupDto>();
+
+        userApi.MapPost("/registration-groups/{groupId:guid}/cancel", async (Guid groupId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new CancelRegistrationGroupCommand(groupId), ct)))
+            .WithSummary("Chủ nhóm hủy nhóm chưa thanh toán (nhả chỗ cả nhóm)")
+            .Produces<RegistrationGroupDto>();
 
         // ── Endpoint Khiếu Nại cho VĐV ──
         userApi.MapPost("/complaints", async (
@@ -815,6 +965,10 @@ public static class EventModule
         managerApi.MapGet("/{eventId:guid}", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetRaceEventByIdQuery(eventId), ct)))
             .WithSummary("Chi tiết giải kể cả chưa public (Manager)");
+
+        managerApi.MapGet("/{eventId:guid}/staff", async (Guid eventId, string? role, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListManagerEventStaffQuery(eventId, role), ct)))
+            .WithSummary("Danh sách nhân sự của giải (Manager xem khi xét duyệt)");
 
         managerApi.MapPost("/{eventId:guid}/approve", async (
             Guid eventId, ApproveEventRequest? body, IMediator mediator, CancellationToken ct) =>
@@ -921,7 +1075,13 @@ public static class EventModule
         durationApi.MapPost("/", async (CreatePackageDurationRequest body, IMediator mediator, CancellationToken ct) =>
         {
             var result = await mediator.Send(
-                new CreatePackageDurationCommand(body.Name, body.Months, body.Price, body.SortOrder), ct);
+                new CreatePackageDurationCommand(
+                    body.Name,
+                    body.Months,
+                    body.Price,
+                    body.SortOrder,
+                    body.EffectiveFromUtc,
+                    body.EffectiveToUtc), ct);
             return Results.Created($"/api/v1/event/manager/package-durations/{result.Id}", result);
         })
         .WithSummary("Tạo thời hạn gói (Manager)")
@@ -929,8 +1089,24 @@ public static class EventModule
 
         durationApi.MapPatch("/{id:guid}", async (Guid id, UpdatePackageDurationRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpdatePackageDurationCommand(
-                id, body.Name, body.Price, body.SortOrder, body.Active), ct)))
+                id,
+                body.Name,
+                body.Price,
+                body.SortOrder,
+                body.Active,
+                body.EffectiveFromUtc,
+                body.ClearEffectiveFrom ?? false,
+                body.EffectiveToUtc,
+                body.ClearEffectiveTo ?? false), ct)))
             .WithSummary("Cập nhật thời hạn gói (Manager)");
+
+        durationApi.MapDelete("/{id:guid}", async (Guid id, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new DeletePackageDurationCommand(id), ct);
+            return Results.NoContent();
+        })
+        .WithSummary("Xóa thời hạn gói chưa có đơn đăng ký (Manager)")
+        .Produces(StatusCodes.Status204NoContent);
 
         var capacityApi = app.MapGroup("/api/v1/event/manager/package-capacities")
             .WithTags(ApiTags.EventManager)
@@ -944,7 +1120,13 @@ public static class EventModule
         capacityApi.MapPost("/", async (CreatePackageCapacityRequest body, IMediator mediator, CancellationToken ct) =>
         {
             var result = await mediator.Send(
-                new CreatePackageCapacityCommand(body.Name, body.MaxParticipants, body.AddOnFee, body.SortOrder), ct);
+                new CreatePackageCapacityCommand(
+                    body.Name,
+                    body.MaxParticipants,
+                    body.AddOnFee,
+                    body.SortOrder,
+                    body.EffectiveFromUtc,
+                    body.EffectiveToUtc), ct);
             return Results.Created($"/api/v1/event/manager/package-capacities/{result.Id}", result);
         })
         .WithSummary("Tạo quy mô VĐV gói (Manager)")
@@ -952,8 +1134,24 @@ public static class EventModule
 
         capacityApi.MapPatch("/{id:guid}", async (Guid id, UpdatePackageCapacityRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpdatePackageCapacityCommand(
-                id, body.Name, body.AddOnFee, body.SortOrder, body.Active), ct)))
+                id,
+                body.Name,
+                body.AddOnFee,
+                body.SortOrder,
+                body.Active,
+                body.EffectiveFromUtc,
+                body.ClearEffectiveFrom ?? false,
+                body.EffectiveToUtc,
+                body.ClearEffectiveTo ?? false), ct)))
             .WithSummary("Cập nhật quy mô VĐV gói (Manager)");
+
+        capacityApi.MapDelete("/{id:guid}", async (Guid id, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new DeletePackageCapacityCommand(id), ct);
+            return Results.NoContent();
+        })
+        .WithSummary("Xóa quy mô VĐV gói chưa có đơn đăng ký (Manager)")
+        .Produces(StatusCodes.Status204NoContent);
 
         return app;
     }
@@ -964,6 +1162,7 @@ public static class EventModule
         {
             "" or "document" or "doc" or "docs" => "event-docs",
             "banner" or "image" or "cover" => "event-banners",
+            "shirt" or "bib" => "event-apparel",
             _ => null
         };
 
@@ -1007,10 +1206,38 @@ public static class EventModule
     private sealed record ApproveRegistrationRequest(string? BibNumber);
     private sealed record CreatePromoCodeRequest(string Code, decimal PercentOff, DateTime? ExpiresAtUtc, int? MaxRedemptions);
     private sealed record UpdatePromoCodeRequest(bool? Active, DateTime? ExpiresAtUtc, bool? ClearExpiry, int? MaxRedemptions, bool? ClearMaxRedemptions);
-    private sealed record CreatePackageDurationRequest(string Name, int Months, decimal Price, int? SortOrder);
-    private sealed record UpdatePackageDurationRequest(string? Name, decimal? Price, int? SortOrder, bool? Active);
-    private sealed record CreatePackageCapacityRequest(string Name, int MaxParticipants, decimal AddOnFee, int? SortOrder);
-    private sealed record UpdatePackageCapacityRequest(string? Name, decimal? AddOnFee, int? SortOrder, bool? Active);
+    private sealed record CreatePackageDurationRequest(
+        string Name,
+        int Months,
+        decimal Price,
+        int? SortOrder,
+        DateTime? EffectiveFromUtc = null,
+        DateTime? EffectiveToUtc = null);
+    private sealed record UpdatePackageDurationRequest(
+        string? Name,
+        decimal? Price,
+        int? SortOrder,
+        bool? Active,
+        DateTime? EffectiveFromUtc = null,
+        bool? ClearEffectiveFrom = null,
+        DateTime? EffectiveToUtc = null,
+        bool? ClearEffectiveTo = null);
+    private sealed record CreatePackageCapacityRequest(
+        string Name,
+        int MaxParticipants,
+        decimal AddOnFee,
+        int? SortOrder,
+        DateTime? EffectiveFromUtc = null,
+        DateTime? EffectiveToUtc = null);
+    private sealed record UpdatePackageCapacityRequest(
+        string? Name,
+        decimal? AddOnFee,
+        int? SortOrder,
+        bool? Active,
+        DateTime? EffectiveFromUtc = null,
+        bool? ClearEffectiveFrom = null,
+        DateTime? EffectiveToUtc = null,
+        bool? ClearEffectiveTo = null);
 
     private sealed record UpdateDraftProfileRequest(
         string? Name,
@@ -1042,6 +1269,10 @@ public static class EventModule
     private sealed record ReplaceDistanceBibConfigsRequest(
         IReadOnlyList<DistanceBibConfigInput> Distances);
 
+    private sealed record ReplaceEventApparelRequest(
+        EventShirtDesignDto? Shirt,
+        EventBibDesignDto? Bib);
+
     private sealed record CreateRegistrationRequest(
         Guid DistanceId,
         string FullName,
@@ -1061,13 +1292,20 @@ public static class EventModule
         IReadOnlyList<string>? MedicalCodes,
         string? HealthCertFileName,
         string? HealthCertUrl,
-        bool LiabilityAccepted)
+        bool LiabilityAccepted,
+        string? BibName = null)
     {
         public CreateRegistrationCommand ToCommand(Guid eventId) => new(
             eventId, DistanceId, FullName, Email, Phone, DateOfBirth, Gender, IdNumber,
             HeightCm, WeightKg, BloodType, EmergencyName, EmergencyPhone,
-            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted);
+            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted, BibName);
     }
+
+    private sealed record CheckGroupMemberRequest(string? IdNumber, bool IsSelf);
+
+    private sealed record CreateRegistrationGroupRequest(
+        IReadOnlyList<GroupMemberInput>? Members,
+        bool LiabilityAccepted);
 
     private sealed record ResubmitRegistrationRequest(
         string FullName,
@@ -1087,12 +1325,13 @@ public static class EventModule
         IReadOnlyList<string>? MedicalCodes,
         string? HealthCertFileName,
         string? HealthCertUrl,
-        bool LiabilityAccepted)
+        bool LiabilityAccepted,
+        string? BibName = null)
     {
         public ResubmitRejectedRegistrationCommand ToCommand(Guid registrationId) => new(
             registrationId, FullName, Email, Phone, DateOfBirth, Gender, IdNumber,
             HeightCm, WeightKg, BloodType, EmergencyName, EmergencyPhone,
-            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted);
+            ShirtType, ShirtSize, ShirtColor, MedicalCodes, HealthCertFileName, HealthCertUrl, LiabilityAccepted, BibName);
     }
 
     // ĐÃ CHUYỂN VÀO TRONG CLASS EventModule

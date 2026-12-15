@@ -17,6 +17,15 @@ public sealed class EventRegistration : AggregateRoot
     public DateOnly? DateOfBirth { get; private set; }
     public string? Gender { get; private set; }
     public string? IdNumber { get; private set; }
+    /// <summary>CCCD/giấy tờ đã chuẩn hoá (<see cref="RunnerIdNumber.Normalize"/>) — khoá «1 người 1 cự ly / giải».</summary>
+    public string? IdNumberNormalized { get; private set; }
+    /// <summary>Nhóm đăng ký (đăng ký nhiều người 1 lần); null với đơn lẻ.</summary>
+    public Guid? GroupId { get; private set; }
+    /// <summary>
+    /// Đăng ký hộ: VĐV không phải chủ tài khoản <see cref="UserId"/> (người được đăng ký hộ không cần tài khoản,
+    /// định danh bằng CCCD). UserId vẫn là tài khoản chủ nhóm — người quản lý vé.
+    /// </summary>
+    public bool IsProxy { get; private set; }
     public int? HeightCm { get; private set; }
     public int? WeightKg { get; private set; }
     public string? BloodType { get; private set; }
@@ -25,6 +34,8 @@ public sealed class EventRegistration : AggregateRoot
     public string? ShirtType { get; private set; }
     public string? ShirtSize { get; private set; }
     public string? ShirtColor { get; private set; }
+    /// <summary>Tên VĐV muốn in trên BIB (khác số BIB); null = dùng họ tên.</summary>
+    public string? BibName { get; private set; }
     public string MedicalCodesJson { get; private set; } = "[]";
     public string? HealthCertFileName { get; private set; }
     public string? HealthCertUrl { get; private set; }
@@ -100,7 +111,10 @@ public sealed class EventRegistration : AggregateRoot
         string medicalCodesJson,
         string? healthCertFileName,
         string? healthCertUrl,
-        bool liabilityAccepted)
+        bool liabilityAccepted,
+        Guid? groupId = null,
+        bool isProxy = false,
+        string? bibName = null)
     {
         if (eventId == Guid.Empty || distanceId == Guid.Empty || userId == Guid.Empty)
         {
@@ -130,6 +144,9 @@ public sealed class EventRegistration : AggregateRoot
             DateOfBirth = dateOfBirth,
             Gender = gender?.Trim(),
             IdNumber = idNumber?.Trim(),
+            IdNumberNormalized = RunnerIdNumber.Normalize(idNumber),
+            GroupId = groupId == Guid.Empty ? null : groupId,
+            IsProxy = isProxy,
             HeightCm = heightCm,
             WeightKg = weightKg,
             BloodType = bloodType?.Trim(),
@@ -138,6 +155,7 @@ public sealed class EventRegistration : AggregateRoot
             ShirtType = shirtType?.Trim(),
             ShirtSize = shirtSize?.Trim(),
             ShirtColor = shirtColor?.Trim(),
+            BibName = NormalizeBibName(bibName),
             MedicalCodesJson = string.IsNullOrWhiteSpace(medicalCodesJson) ? "[]" : medicalCodesJson,
             HealthCertFileName = healthCertFileName?.Trim(),
             HealthCertUrl = healthCertUrl?.Trim(),
@@ -150,6 +168,19 @@ public sealed class EventRegistration : AggregateRoot
         reg.Raise(new RegistrationCreatedDomainEvent(reg.Id, reg.EventId, reg.UserId));
         reg.Record(RegistrationTimelineSteps.Registered, now, userId);
         return reg;
+    }
+
+    public const int BibNameMaxLength = 40;
+
+    private static string? NormalizeBibName(string? bibName)
+    {
+        if (string.IsNullOrWhiteSpace(bibName)) return null;
+        var trimmed = string.Join(' ', bibName.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (trimmed.Length > BibNameMaxLength)
+        {
+            throw new DomainException($"Tên trên BIB tối đa {BibNameMaxLength} ký tự.");
+        }
+        return trimmed;
     }
 
     public void LockQuotedPrice(decimal amount, string? phaseKey, string? phaseName)
@@ -339,7 +370,8 @@ public sealed class EventRegistration : AggregateRoot
         string medicalCodesJson,
         string? healthCertFileName,
         string? healthCertUrl,
-        bool liabilityAccepted)
+        bool liabilityAccepted,
+        string? bibName = null)
     {
         if (Status != RegistrationStatus.Rejected)
         {
@@ -362,6 +394,7 @@ public sealed class EventRegistration : AggregateRoot
         DateOfBirth = dateOfBirth;
         Gender = gender?.Trim();
         IdNumber = idNumber?.Trim();
+        IdNumberNormalized = RunnerIdNumber.Normalize(idNumber);
         HeightCm = heightCm;
         WeightKg = weightKg;
         BloodType = bloodType?.Trim();
@@ -370,6 +403,7 @@ public sealed class EventRegistration : AggregateRoot
         ShirtType = shirtType?.Trim();
         ShirtSize = shirtSize?.Trim();
         ShirtColor = shirtColor?.Trim();
+        BibName = NormalizeBibName(bibName);
         MedicalCodesJson = string.IsNullOrWhiteSpace(medicalCodesJson) ? "[]" : medicalCodesJson;
         HealthCertFileName = healthCertFileName?.Trim();
         HealthCertUrl = healthCertUrl?.Trim();
@@ -394,9 +428,9 @@ public sealed class EventRegistration : AggregateRoot
     }
 
     /// <summary>
-    /// After paid refund — hủy ĐK, xóa BIB (nhả số cho VĐV khác), slot đã ReleaseSlotAsync riêng.
+    /// After paid refund — hủy ĐK, xóa BIB (nhả số cho VĐV khác), slot được cập nhật bởi luồng gọi.
     /// </summary>
-    public void MarkCancelledAfterRefund()
+    public void MarkCancelledAfterRefund(string note = "Đã hoàn tiền")
     {
         if (Status is RegistrationStatus.Cancelled)
         {
@@ -413,7 +447,7 @@ public sealed class EventRegistration : AggregateRoot
         Status = RegistrationStatus.Cancelled;
         BibNumber = null;
         Touch();
-        Record(RegistrationTimelineSteps.Cancelled, DateTime.UtcNow, note: "Đã hoàn tiền");
+        Record(RegistrationTimelineSteps.Cancelled, DateTime.UtcNow, note: note);
     }
 
     /// <summary>

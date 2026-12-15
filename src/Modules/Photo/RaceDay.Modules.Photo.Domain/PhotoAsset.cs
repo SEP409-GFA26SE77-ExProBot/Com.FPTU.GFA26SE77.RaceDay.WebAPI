@@ -150,17 +150,66 @@ public sealed class PhotoAsset : AggregateRoot
     }
 
     public void CorrectBib(string bibNormalized)
+        => CorrectBibs([bibNormalized]);
+
+    /// <summary>
+    /// Sửa tay 1 hoặc nhiều BIB trên cùng ảnh (hỗ trợ ảnh nhiều VĐV chạy cạnh nhau).
+    /// Cho phép sửa từ NeedsReview, RunnerReported hoặc tinh chỉnh trực tiếp Matched / ManualCorrected.
+    /// </summary>
+    public void CorrectBibs(IReadOnlyList<string> bibsNormalized)
     {
-        if (Status is not (PhotoStatus.NeedsReview or PhotoStatus.RunnerReported))
+        if (Status is not (
+            PhotoStatus.NeedsReview
+            or PhotoStatus.RunnerReported
+            or PhotoStatus.Matched
+            or PhotoStatus.ManualCorrected))
         {
-            throw new DomainException("Chỉ ảnh cần review / bị report mới được sửa BIB.");
+            throw new DomainException("Chỉ ảnh cần review / bị report hoặc đã khớp mới được sửa BIB.");
         }
 
-        var bib = bibNormalized.Trim().ToUpperInvariant();
+        var normalized = (bibsNormalized ?? [])
+            .Select(b => (b ?? string.Empty).Trim().ToUpperInvariant())
+            .Where(b => b.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (normalized.Count == 0)
+        {
+            throw new DomainException("Cần ít nhất 1 số BIB hợp lệ.");
+        }
+
         _tags.Clear();
-        _tags.Add(PhotoTag.Create(Id, bib, 1.0, PhotoTagSource.Manual));
+        foreach (var bib in normalized)
+        {
+            _tags.Add(PhotoTag.Create(Id, bib, 1.0, PhotoTagSource.Manual));
+        }
+
         Status = PhotoStatus.ManualCorrected;
         DiscardReason = null;
+        Touch();
+    }
+
+    /// <summary>
+    /// Khôi phục ảnh bị loại nhầm (Discarded) về trạng thái Pending để OCR lại hoặc review thủ công.
+    /// Ảnh bị gỡ theo yêu cầu quyền riêng tư của VĐV không được khôi phục tự do tại đây.
+    /// </summary>
+    public void RestoreFromDiscarded()
+    {
+        if (Status != PhotoStatus.Discarded)
+        {
+            throw new DomainException("Chỉ khôi phục được ảnh đang ở trạng thái Đã loại.");
+        }
+
+        if (string.Equals(DiscardReason, RemovalReason, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DomainException("Ảnh đã gỡ theo yêu cầu VĐV — không thể khôi phục tại đây.");
+        }
+
+        _tags.Clear();
+        Status = PhotoStatus.Pending;
+        DiscardReason = null;
+        OcrJobId = null;
+        IsPublished = false;
+        PublishedAtUtc = null;
         Touch();
     }
 

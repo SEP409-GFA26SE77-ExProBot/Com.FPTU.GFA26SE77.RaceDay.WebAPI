@@ -79,12 +79,12 @@ public sealed class LedgerPolicyTests
     {
         var ledger = EventLedger.Create(Guid.NewGuid(), Guid.NewGuid(), "Race", "VND");
         ledger.CreditTicketSale(1_000_000m);
-        // net = 1_000_000 - 5% = 950_000; advance 30% = 285_000
+        // net = 1_000_000 - 10% = 900_000; advance 30% = 270_000
         var eventDate = DateOnly.FromDateTime(DateTime.UtcNow.Date.AddDays(14));
         var dto = LedgerCalculator.ToDto(ledger, Settings(), EventOn(eventDate, "Closed"));
         Assert.Equal(LedgerCalculator.PhaseAdvance, dto.WithdrawPhase);
-        Assert.Equal(285_000m, dto.AdvanceCapAmount);
-        Assert.Equal(285_000m, dto.AvailableToWithdraw);
+        Assert.Equal(270_000m, dto.AdvanceCapAmount);
+        Assert.Equal(270_000m, dto.AvailableToWithdraw);
     }
 
     [Fact]
@@ -92,19 +92,20 @@ public sealed class LedgerPolicyTests
     {
         var ledger = EventLedger.Create(Guid.NewGuid(), Guid.NewGuid(), "Race", "VND");
         ledger.CreditTicketSale(1_000_000m);
-        ledger.ReservePayout(285_000m);
-        ledger.CompletePayout(285_000m);
+        ledger.ReservePayout(270_000m);
+        ledger.CompletePayout(270_000m);
         var eventDate = DateOnly.FromDateTime(DateTime.UtcNow.Date.AddDays(-1));
         var dto = LedgerCalculator.ToDto(ledger, Settings(), EventOn(eventDate, "Closed"));
         Assert.Equal(LedgerCalculator.PhaseFinal, dto.WithdrawPhase);
-        // net 950_000 - withdrawn 285_000 = 665_000 escrow
-        Assert.Equal(665_000m, dto.AvailableToWithdraw);
+        // net 900_000 - withdrawn 270_000 = 630_000 escrow
+        Assert.Equal(630_000m, dto.AvailableToWithdraw);
     }
 
     [Fact]
     public void PlatformDefaults_MatchDoc()
     {
         var s = Settings();
+        Assert.Equal(10m, s.PlatformFeePercent);
         Assert.Equal(30m, s.PreEventWithdrawPercent);
         Assert.Equal(70m, s.PostEventWithdrawPercent);
         Assert.Equal(100m, s.FullRefundPercent);

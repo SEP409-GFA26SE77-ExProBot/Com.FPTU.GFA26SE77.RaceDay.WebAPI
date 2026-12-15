@@ -1,8 +1,10 @@
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Iam.Contracts.Notifications;
 using RaceDay.Shared.Application.Abstractions;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
@@ -23,7 +25,9 @@ internal static class RegistrationAutoApproval
         IEventBus eventBus,
         IEmailSender emailSender,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IUserPushNotifier? pushNotifier = null,
+        IUserNotificationRepository? inbox = null)
     {
         if (!IsEligible(reg))
         {
@@ -66,6 +70,24 @@ internal static class RegistrationAutoApproval
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to send auto-approve ticket email for registration {RegistrationId}", reg.Id);
+        }
+
+        var ticketPush = EventNotificationTemplates.TicketConfirmedPush(reg, race, distance);
+        await RaceNotificationService.SaveInboxFromPushAsync(inbox, reg.UserId, race.Id, ticketPush, logger, cancellationToken);
+
+        if (pushNotifier is not null)
+        {
+            try
+            {
+                await pushNotifier.SendToUserAsync(
+                    reg.UserId,
+                    ticketPush,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to send auto-approve ticket push for registration {RegistrationId}", reg.Id);
+            }
         }
 
         return true;

@@ -16,6 +16,24 @@ public sealed class EventPackagePurchaseRepository(EventDbContext db) : IEventPa
             .OrderByDescending(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
+    public Task<int> CountByDurationMonthsAsync(int durationMonths, CancellationToken cancellationToken = default)
+        => db.PackagePurchases.CountAsync(x => x.DurationMonths == durationMonths, cancellationToken);
+
+    public Task<int> CountByParticipantCapAsync(int participantCap, CancellationToken cancellationToken = default)
+        => db.PackagePurchases.CountAsync(x => x.ParticipantCap == participantCap, cancellationToken);
+
+    public async Task<Dictionary<int, int>> CountGroupByDurationMonthsAsync(CancellationToken cancellationToken = default)
+        => await db.PackagePurchases
+            .GroupBy(x => x.DurationMonths)
+            .Select(g => new { Key = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, cancellationToken);
+
+    public async Task<Dictionary<int, int>> CountGroupByParticipantCapAsync(CancellationToken cancellationToken = default)
+        => await db.PackagePurchases
+            .GroupBy(x => x.ParticipantCap)
+            .Select(g => new { Key = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, cancellationToken);
+
     public async Task AddAsync(EventPackagePurchase purchase, CancellationToken cancellationToken = default)
         => await db.PackagePurchases.AddAsync(purchase, cancellationToken);
 

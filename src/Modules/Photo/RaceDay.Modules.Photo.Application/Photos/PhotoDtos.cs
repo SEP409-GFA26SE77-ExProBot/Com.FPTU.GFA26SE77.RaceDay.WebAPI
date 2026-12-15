@@ -34,7 +34,14 @@ public sealed record PhotoDetailDto(
     bool IsPublished = false,
     DateTime? PublishedAtUtc = null);
 
+public sealed record PublicPhotoShareDto(
+    Guid Id,
+    Guid EventId,
+    string Url,
+    IReadOnlyList<string> Bibs);
+
 public sealed record PublishPhotosResultDto(int PublishedCount);
+public sealed record UnpublishPhotosResultDto(int UnpublishedCount);
 
 public sealed record BulkUploadResultDto(
     int Accepted,
@@ -50,6 +57,8 @@ public sealed record ProcessPhotosResultDto(
 
 public sealed record PhotoConfidenceBucketDto(string Bucket, string Label, int Count);
 public sealed record PhotoHourlyPointDto(string HourLabel, int Matched, int Review, int Discarded, int Failed);
+public sealed record PhotoDailyPointDto(string Date, string Label, int Matched, int Review, int Discarded, int Failed);
+public sealed record PhotoAvailableDateDto(string Date, string Label, int Count);
 public sealed record PhotoZoneStatDto(string Zone, int Total, int Matched, int Published, int Review, int Failed, int Discarded);
 public sealed record PhotoReasonCountDto(string Code, int Count);
 
@@ -88,7 +97,11 @@ public sealed record PhotoAnalyticsDto(
     IReadOnlyList<PhotoConfidenceBucketDto> ConfidenceHistogram,
     IReadOnlyList<PhotoHourlyPointDto> HourlyThroughput,
     IReadOnlyList<PhotoZoneStatDto> ZoneBreakdown,
-    IReadOnlyList<PhotoReasonCountDto> TopDiscardReasons);
+    IReadOnlyList<PhotoReasonCountDto> TopDiscardReasons,
+    string Window = "all",
+    string? SelectedDate = null,
+    IReadOnlyList<PhotoDailyPointDto>? DailyThroughput = null,
+    IReadOnlyList<PhotoAvailableDateDto>? AvailableDates = null);
 
 public sealed record PagedPhotosDto(
     IReadOnlyList<PhotoListItemDto> Items,
