@@ -36,7 +36,7 @@ public class StaffTimingReportTests
 
     private void Assign(EventStaffRole role)
     {
-        var member = EventStaffMember.AddDirect(_race.Id, role, "Staff", "staff@test.vn", null, null, null);
+        var member = TestStaff.Member(_race.Id, role, "Staff", "staff@test.vn");
         member.LinkUser(_staffId);
         _staff.ListActiveByUserIdAsync(_staffId, Arg.Any<CancellationToken>()).Returns(new[] { member });
     }

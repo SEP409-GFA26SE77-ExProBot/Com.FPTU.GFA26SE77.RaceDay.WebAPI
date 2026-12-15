@@ -107,7 +107,25 @@ public sealed record RaceEventDto(
     /// Giải thưởng (bảng event_prizes). Có ở GET /event/{id}; null ở các API khác trả RaceEventDto
     /// (chưa tải giải thưởng), không có nghĩa là giải không có giải thưởng.
     /// </summary>
-    IReadOnlyList<EventPrizeDto>? Prizes = null);
+    IReadOnlyList<EventPrizeDto>? Prizes = null,
+    /// <summary>BTC huỷ giải lúc nào (Status = cancelled).</summary>
+    DateTime? CancelledAtUtc = null,
+    string? CancellationReason = null,
+    /// <summary>
+    /// Chỉ có ở PUT /organizer/{id}/profile khi đổi ngày giải nháp: nhân sự bị tự gỡ khỏi giải vì trùng lịch.
+    /// </summary>
+    IReadOnlyList<RemovedStaffDto>? RemovedStaff = null);
+
+/// <summary>Nhân sự bị gỡ khỏi giải vì ngày mới trùng với giải khác mà họ đã được phân công.</summary>
+public sealed record RemovedStaffDto(
+    Guid MemberId,
+    Guid OrganizerStaffId,
+    string FullName,
+    string Role,
+    Guid ConflictEventId,
+    string ConflictEventName,
+    DateOnly ConflictEventDate,
+    DateOnly? ConflictEndDate);
 
 public sealed record RaceEventListItemDto(
     Guid Id,
@@ -267,7 +285,9 @@ public static class RaceEventDtoMapper
             e.BibPrefix,
             e.BibRangeStart,
             e.BibRangeEnd,
-            prizes?.Select(PrizeApi.ToDto).ToList());
+            prizes?.Select(PrizeApi.ToDto).ToList(),
+            e.CancelledAtUtc,
+            e.CancellationReason);
     }
 
     private static DistanceDto MapDistance(EventDistance d)

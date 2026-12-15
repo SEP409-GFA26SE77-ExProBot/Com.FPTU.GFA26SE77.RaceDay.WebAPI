@@ -21,9 +21,14 @@ public enum EventStaffStatus
 /// <summary>Điểm / nhiệm vụ gán cho nhân sự (id ổn định từ FE map:… / duty:…).</summary>
 public sealed record StaffStationAssignment(string StationId, string? StationLabel);
 
+/// <summary>
+/// Phân công một hồ sơ nhân sự (<see cref="OrganizerStaff"/>) vào một giải. Tên, email, SĐT đọc từ hồ sơ.
+/// Role và UserId chép từ hồ sơ để các truy vấn quyền theo (EventId, UserId) giữ nguyên.
+/// </summary>
 public sealed class EventStaffMember : AggregateRoot
 {
-    public const int MaxPhotographerStations = 5;
+    /// <summary>Mỗi nhân sự chỉ một vị trí mỗi giải (cả Photographer).</summary>
+    public const int MaxPhotographerStations = 1;
     public const int MaxRaceStaffStations = 1;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -32,18 +37,16 @@ public sealed class EventStaffMember : AggregateRoot
     };
 
     public Guid EventId { get; private set; }
+    public Guid OrganizerStaffId { get; private set; }
     public EventStaffRole Role { get; private set; }
     public EventStaffStatus Status { get; private set; } = EventStaffStatus.Invited;
-    public string FullName { get; private set; } = string.Empty;
-    public string Email { get; private set; } = string.Empty;
-    public string? Phone { get; private set; }
     public Guid? UserId { get; private set; }
 
     /// <summary>Primary (điểm đầu) — giữ để tương thích query cũ / SQL clear distance.</summary>
     public string? StationId { get; private set; }
     public string? StationLabel { get; private set; }
 
-    /// <summary>jsonb: [{ "stationId", "stationLabel" }, …]. Photographer có thể nhiều; race-staff tối đa 1.</summary>
+    /// <summary>jsonb: [{ "stationId", "stationLabel" }]. Tối đa 1 phần tử.</summary>
     public string StationsJson { get; private set; } = "[]";
 
     public DateTime CreatedAtUtc { get; private set; }
@@ -69,106 +72,38 @@ public sealed class EventStaffMember : AggregateRoot
         return [];
     }
 
-    public static EventStaffMember Invite(
+    /// <summary>
+    /// Phân công hồ sơ vào giải. Hồ sơ đã đăng nhập (Active) thì phân công Active ngay,
+    /// chưa đăng nhập thì Invited cho tới lần đăng nhập đầu.
+    /// </summary>
+    public static EventStaffMember Assign(
         Guid eventId,
-        EventStaffRole role,
-        string? email,
-        string fullName,
-        string? phone,
-        string? stationId,
-        string? stationLabel)
+        OrganizerStaff profile,
+        IReadOnlyList<StaffStationAssignment>? stations = null)
     {
         if (eventId == Guid.Empty)
         {
             throw new DomainException("Event không hợp lệ.");
         }
 
-        if (string.IsNullOrWhiteSpace(fullName))
-        {
-            throw new DomainException("Tên bắt buộc.");
-        }
-
-        var normalizedEmail = string.IsNullOrWhiteSpace(email)
-            ? $"local.{Guid.NewGuid():N}@staff.raceday.local"
-            : NormalizeEmail(email);
+        ArgumentNullException.ThrowIfNull(profile);
+        profile.EnsureNotRemoved();
 
         var now = DateTime.UtcNow;
         var member = new EventStaffMember
         {
             EventId = eventId,
-            Role = role,
-            Status = EventStaffStatus.Invited,
-            FullName = fullName.Trim(),
-            Email = normalizedEmail,
-            Phone = NormalizePhone(phone),
+            OrganizerStaffId = profile.Id,
+            Role = profile.Role,
+            UserId = profile.UserId,
+            Status = profile.Status == OrganizerStaffStatus.Active
+                ? EventStaffStatus.Active
+                : EventStaffStatus.Invited,
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
-        member.AssignStations(BuildInitial(stationId, stationLabel));
+        member.AssignStations(stations ?? []);
         return member;
-    }
-
-    public static EventStaffMember AddDirect(
-        Guid eventId,
-        EventStaffRole role,
-        string fullName,
-        string? email,
-        string? phone,
-        string? stationId,
-        string? stationLabel)
-    {
-        if (eventId == Guid.Empty)
-        {
-            throw new DomainException("Event không hợp lệ.");
-        }
-
-        if (string.IsNullOrWhiteSpace(fullName))
-        {
-            throw new DomainException("Tên bắt buộc.");
-        }
-
-        var normalizedEmail = string.IsNullOrWhiteSpace(email)
-            ? $"local.{Guid.NewGuid():N}@staff.raceday.local"
-            : NormalizeEmail(email);
-
-        var now = DateTime.UtcNow;
-        var member = new EventStaffMember
-        {
-            EventId = eventId,
-            Role = role,
-            Status = EventStaffStatus.Active,
-            FullName = fullName.Trim(),
-            Email = normalizedEmail,
-            Phone = NormalizePhone(phone),
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-        member.AssignStations(BuildInitial(stationId, stationLabel));
-        return member;
-    }
-
-    public void UpdateProfile(string fullName, string? phone, string? email = null)
-    {
-        if (Status == EventStaffStatus.Revoked)
-        {
-            throw new DomainException("Không sửa nhân sự đã gỡ.");
-        }
-
-        if (string.IsNullOrWhiteSpace(fullName))
-        {
-            throw new DomainException("Tên bắt buộc.");
-        }
-
-        FullName = fullName.Trim();
-        Phone = NormalizePhone(phone);
-        if (email is not null)
-        {
-            Email = string.IsNullOrWhiteSpace(email)
-                ? $"local.{Guid.NewGuid():N}@staff.raceday.local"
-                : NormalizeEmail(email);
-        }
-
-        UpdatedAtUtc = DateTime.UtcNow;
     }
 
     /// <summary>Gán 1 vị trí (race-staff) hoặc thay toàn bộ bằng 1 điểm.</summary>
@@ -177,10 +112,7 @@ public sealed class EventStaffMember : AggregateRoot
         AssignStations(BuildInitial(stationId, stationLabel));
     }
 
-    /// <summary>
-    /// Photographer: tối đa <see cref="MaxPhotographerStations"/> điểm.
-    /// Race-staff: tối đa 1.
-    /// </summary>
+    /// <summary>Thay vị trí. Mọi vai trò tối đa 1 vị trí.</summary>
     public void AssignStations(IReadOnlyList<StaffStationAssignment>? stations)
     {
         if (Status == EventStaffStatus.Revoked)
@@ -192,10 +124,7 @@ public sealed class EventStaffMember : AggregateRoot
         var max = Role == EventStaffRole.Photographer ? MaxPhotographerStations : MaxRaceStaffStations;
         if (normalized.Count > max)
         {
-            throw new DomainException(
-                Role == EventStaffRole.Photographer
-                    ? $"Photographer tối đa {MaxPhotographerStations} điểm."
-                    : "Nhân viên giải chỉ gán 1 vị trí.");
+            throw new DomainException("Mỗi nhân sự chỉ được gán 1 vị trí trong một giải.");
         }
 
         StationsJson = JsonSerializer.Serialize(normalized, JsonOpts);
@@ -333,12 +262,6 @@ public sealed class EventStaffMember : AggregateRoot
             return [];
         }
     }
-
-    private static string NormalizeEmail(string? email)
-        => (email ?? string.Empty).Trim().ToLowerInvariant();
-
-    private static string? NormalizePhone(string? phone)
-        => string.IsNullOrWhiteSpace(phone) ? null : phone.Trim();
 
     private static string? NormalizeStationId(string? stationId)
         => string.IsNullOrWhiteSpace(stationId) ? null : stationId.Trim();

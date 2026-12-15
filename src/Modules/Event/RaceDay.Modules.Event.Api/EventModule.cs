@@ -15,6 +15,7 @@ using RaceDay.Modules.Event.Application.Events.Suspensions;
 using RaceDay.Modules.Event.Application.Events.Update;
 using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Application.Prizes;
+using RaceDay.Modules.Event.Application.Cancellations;
 using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Registrations;
@@ -462,6 +463,18 @@ public static class EventModule
             Results.Ok(await mediator.Send(new CloseRegistrationCommand(eventId), ct)))
             .WithSummary("Đóng đăng ký VĐV (registration-open → closed)");
 
+        organizerApi.MapPost("/{eventId:guid}/cancel", async (
+            Guid eventId, CancelRaceEventRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new CancelRaceEventCommand(eventId, body.Reason ?? string.Empty), ct)))
+            .WithSummary("BTC huỷ giải (có hiệu lực ngay, không cần admin duyệt)")
+            .WithDescription(
+                "Body: { reason } (10–1000 ký tự). Chỉ khi giải approved / registration-open / closed và chưa tới giờ mở "
+                + "check-in (giờ nhận kit) và chưa VĐV nào check-in. Giải → cancelled; đơn chờ thanh toán bị huỷ; "
+                + "mỗi vé đã thanh toán → cancelled + khoản hoàn 100% tiền vé (phí gói giải không hoàn). "
+                + "Finance tạo yêu cầu hoàn 100% cho từng vé (VĐV nhập STK, Manager duyệt + chuyển VietQR). Email từng VĐV kèm link vé.")
+            .Produces<CancelRaceEventResultDto>();
+
+
         organizerApi.MapGet("/{eventId:guid}/registrations", async (Guid eventId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
         {
             response.Headers.CacheControl = "no-store";
@@ -480,68 +493,7 @@ public static class EventModule
             Results.Ok(await mediator.Send(new RejectRegistrationCommand(registrationId, body.Reason), ct)))
             .WithSummary("Từ chối đăng ký VĐV");
 
-        organizerApi.MapGet("/{eventId:guid}/staff", async (
-            Guid eventId, string? role, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ListEventStaffQuery(eventId, role), ct)))
-            .WithSummary("Danh sách nhân sự giải (coordinator|photographer|volunteer)");
-
-        organizerApi.MapPost("/{eventId:guid}/staff/invite", async (
-            Guid eventId, InviteEventStaffRequest body, IMediator mediator, CancellationToken ct) =>
-        {
-            // Chuẩn hoá: email trống → null (không bắt buộc).
-            var normalized = body with
-            {
-                Email = string.IsNullOrWhiteSpace(body.Email) ? null : body.Email.Trim(),
-                Password = string.IsNullOrWhiteSpace(body.Password) ? null : body.Password,
-                Phone = string.IsNullOrWhiteSpace(body.Phone) ? null : body.Phone.Trim()
-            };
-            return Results.Ok(await mediator.Send(new InviteEventStaffCommand(eventId, normalized), ct));
-        })
-            .WithSummary("Tạo tài khoản nhân sự (email / mật khẩu tuỳ chọn)");
-
-        organizerApi.MapPost("/{eventId:guid}/staff", async (
-            Guid eventId, AddEventStaffRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new AddEventStaffCommand(eventId, body), ct)))
-            .WithSummary("Thêm nhân sự trực tiếp (active)");
-
-        // Dùng POST .../update (cùng pattern lock/reset) — tránh 405 khi chỉ có DELETE trên resource path.
-        organizerApi.MapPost("/{eventId:guid}/staff/{memberId:guid}/update", async (
-            Guid eventId, Guid memberId, UpdateEventStaffRequest body, IMediator mediator, CancellationToken ct) =>
-        {
-            var normalized = body with
-            {
-                Email = body.Email is null ? null : body.Email.Trim(),
-                Phone = string.IsNullOrWhiteSpace(body.Phone) ? null : body.Phone.Trim()
-            };
-            return Results.Ok(await mediator.Send(new UpdateEventStaffCommand(eventId, memberId, normalized), ct));
-        })
-            .WithSummary("Cập nhật hồ sơ + vị trí nhân sự");
-
-        organizerApi.MapPost("/{eventId:guid}/staff/{memberId:guid}/station", async (
-            Guid eventId, Guid memberId, AssignEventStaffStationRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new AssignEventStaffStationCommand(eventId, memberId, body), ct)))
-            .WithSummary("Gán checkpoint, xe chốt đoàn — duty:broom (Race-staff) hoặc di động (Photographer)");
-
-        organizerApi.MapPost("/{eventId:guid}/staff/{memberId:guid}/reset-password", async (
-            Guid eventId, Guid memberId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ResetEventStaffPasswordCommand(eventId, memberId), ct)))
-            .WithSummary("Khôi phục mật khẩu gốc nhân sự");
-
-        organizerApi.MapPost("/{eventId:guid}/staff/{memberId:guid}/lock", async (
-            Guid eventId, Guid memberId, SetEventStaffLockRequest body, IMediator mediator, CancellationToken ct) =>
-        {
-            await mediator.Send(new SetEventStaffLockCommand(eventId, memberId, body), ct);
-            return Results.NoContent();
-        })
-            .WithSummary("Khóa / mở khóa tài khoản IAM của nhân sự");
-
-        organizerApi.MapDelete("/{eventId:guid}/staff/{memberId:guid}", async (
-            Guid eventId, Guid memberId, IMediator mediator, CancellationToken ct) =>
-        {
-            await mediator.Send(new RevokeEventStaffCommand(eventId, memberId), ct);
-            return Results.NoContent();
-        })
-            .WithSummary("Gỡ nhân sự khỏi giải");
+        MapOrganizerStaff(organizerApi);
 
         organizerApi.MapGet("/{eventId:guid}/supplies", async (
             Guid eventId, IMediator mediator, CancellationToken ct) =>
@@ -1194,9 +1146,118 @@ public static class EventModule
     private sealed record RejectRequest(string Reason);
     private sealed record SuspendEventRequest(string Reason);
     private sealed record DecideAppealRequest(string? Note);
+    /// <summary>
+    /// Nhân sự thuộc Organizer (/staff…) và phân công theo giải (/{eventId}/staff…).
+    /// Xung đột dữ liệu (email vừa được Organizer khác thêm, phân công trùng) trả 409.
+    /// </summary>
+    private static void MapOrganizerStaff(RouteGroupBuilder organizerApi)
+    {
+        var staffApi = organizerApi.MapGroup("")
+            .AddEndpointFilter(async (context, next) =>
+            {
+                try
+                {
+                    return await next(context);
+                }
+                catch (StaffConflictException ex)
+                {
+                    return Results.Json(new { error = ex.Message, code = ex.Code }, statusCode: StatusCodes.Status409Conflict);
+                }
+            });
+
+        staffApi.MapGet("/staff", async (string? role, string? status, string? q, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListOrganizerStaffQuery(role, status, q), ct)))
+            .WithSummary("Danh sách nhân sự của Organizer")
+            .WithDescription("role = race-staff|photographer; status = invited|active|locked|removed (mặc định: mọi hồ sơ chưa xoá); "
+                + "q tìm theo tên hoặc email trong hồ sơ của mình.");
+
+        staffApi.MapGet("/staff/lookup", async (string? email, Guid? eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new LookupOrganizerStaffQuery(email, eventId), ct)))
+            .RequireRateLimiting("staff-lookup")
+            .WithSummary("Tìm nhân sự theo email")
+            .WithDescription("status = found (hồ sơ của mình, kèm alreadyInEvent, conflicts khi có eventId) | removed (hồ sơ của mình đã xoá) | "
+                + "released (Organizer khác đã xoá, thêm lại được, chỉ trả role) | not_found | taken (đang thuộc Organizer khác). "
+                + "Giới hạn 30 lần/phút mỗi Organizer.");
+
+        staffApi.MapGet("/staff/{staffId:guid}", async (Guid staffId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetOrganizerStaffQuery(staffId), ct)))
+            .WithSummary("Chi tiết nhân sự: hồ sơ, tài khoản, phân công sắp tới và đã qua");
+
+        staffApi.MapPost("/staff", async (CreateOrganizerStaffRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new CreateOrganizerStaffCommand(body with
+            {
+                Phone = string.IsNullOrWhiteSpace(body.Phone) ? null : body.Phone.Trim(),
+                Password = string.IsNullOrWhiteSpace(body.Password) ? null : body.Password
+            }), ct)))
+            .WithSummary("Tạo nhân sự (email mới: tạo tài khoản và gửi về email; email đã giải phóng: dùng lại tài khoản cũ)")
+            .Produces(StatusCodes.Status409Conflict);
+
+        staffApi.MapPost("/staff/{staffId:guid}/update", async (
+            Guid staffId, UpdateOrganizerStaffRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new UpdateOrganizerStaffCommand(staffId, body with
+            {
+                Phone = string.IsNullOrWhiteSpace(body.Phone) ? null : body.Phone.Trim()
+            }), ct)))
+            .WithSummary("Sửa tên, SĐT (email chỉ sửa được với hồ sơ cũ chưa có email thật)")
+            .Produces(StatusCodes.Status409Conflict);
+
+        staffApi.MapPost("/staff/{staffId:guid}/provision", async (
+            Guid staffId, ProvisionOrganizerStaffRequest? body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ProvisionOrganizerStaffAccountCommand(staffId, body), ct)))
+            .WithSummary("Cấp tài khoản cho hồ sơ chưa có tài khoản");
+
+        staffApi.MapPost("/staff/{staffId:guid}/reset-password", async (Guid staffId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ResetOrganizerStaffPasswordCommand(staffId), ct)))
+            .WithSummary("Đặt lại mật khẩu nhân sự, gửi về email");
+
+        staffApi.MapPost("/staff/{staffId:guid}/lock", async (
+            Guid staffId, SetOrganizerStaffLockRequest body, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new SetOrganizerStaffLockCommand(staffId, body), ct);
+            return Results.NoContent();
+        })
+            .WithSummary("Khoá / mở khoá tạm thời tài khoản nhân sự");
+
+        staffApi.MapDelete("/staff/{staffId:guid}", async (Guid staffId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new RemoveOrganizerStaffCommand(staffId), ct)))
+            .WithSummary("Xoá khỏi Organizer: khoá tài khoản, gỡ khỏi các giải chưa kết thúc, giải phóng email");
+
+        staffApi.MapPost("/staff/{staffId:guid}/restore", async (Guid staffId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new RestoreOrganizerStaffCommand(staffId), ct)))
+            .WithSummary("Khôi phục hồ sơ đã xoá (khi email chưa thuộc Organizer khác)")
+            .Produces(StatusCodes.Status409Conflict);
+
+        staffApi.MapGet("/{eventId:guid}/staff", async (
+            Guid eventId, string? role, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ListEventStaffQuery(eventId, role), ct)))
+            .WithSummary("Nhân sự được phân công vào giải (race-staff|photographer)");
+
+        staffApi.MapPost("/{eventId:guid}/staff", async (
+            Guid eventId, AssignEventStaffRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new AssignEventStaffCommand(eventId, body), ct)))
+            .WithSummary("Phân công nhân sự có sẵn vào giải")
+            .WithDescription("Body { organizerStaffId, stationId?, stationLabel? }. Chặn khi đã có trong giải (STAFF_ALREADY_IN_EVENT) "
+                + "hoặc trùng ngày với giải khác (STAFF_SCHEDULE_CONFLICT). Gửi email phân công.")
+            .Produces(StatusCodes.Status409Conflict);
+
+        staffApi.MapPost("/{eventId:guid}/staff/{memberId:guid}/station", async (
+            Guid eventId, Guid memberId, AssignEventStaffStationRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new AssignEventStaffStationCommand(eventId, memberId, body), ct)))
+            .WithSummary("Đổi vị trí (1 vị trí): checkpoint, duty:broom (Race-staff) hoặc duty:float (Photographer)");
+
+        staffApi.MapDelete("/{eventId:guid}/staff/{memberId:guid}", async (
+            Guid eventId, Guid memberId, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new RevokeEventStaffCommand(eventId, memberId), ct);
+            return Results.NoContent();
+        })
+            .WithSummary("Gỡ nhân sự khỏi giải (tài khoản vẫn còn)");
+    }
+
     private sealed record StaffTimingReportRequest(
         Guid DistanceId, string? BibNumber, string Title, string Content, IReadOnlyList<string>? EvidenceLinks);
     private sealed record ReplaceEventPrizesRequest(IReadOnlyList<EventPrizeInput>? Prizes);
+    private sealed record CancelRaceEventRequest(string? Reason);
     private sealed record SubmitPrizeBankAccountRequest(string BankName, string AccountNumber, string AccountHolder);
     private sealed record ReportPrizeNotReceivedRequest(string? Note, IReadOnlyList<string>? EvidenceLinks);
     private sealed record CreateReportRequest(string Category, string Title, string Content, IReadOnlyList<string>? EvidenceLinks);

@@ -458,6 +458,61 @@ internal static class EventNotificationTemplates
         return new EmailMessage(reg.Email, subject, html, plain);
     }
 
+    public static EmailMessage EventCancelledEmail(RaceEvent race, EventRegistration reg, decimal? refundAmount, string ticketUrl)
+    {
+        var subject = $"[RaceDay] Giải «{race.Name}» đã bị huỷ";
+        var reason = string.IsNullOrWhiteSpace(race.CancellationReason) ? "—" : race.CancellationReason;
+        var refundText = refundAmount is > 0
+            ? $"Bạn được hoàn 100% tiền vé: {refundAmount.Value.ToString("#,0", Vi)} VNĐ. Vui lòng mở vé và nhập số tài khoản ngân hàng; RaceDay sẽ xét duyệt và chuyển khoản hoàn tiền cho bạn."
+            : "Vé của bạn không phát sinh khoản thanh toán nên không có tiền hoàn.";
+        var proxyNote = reg.IsProxy
+            ? "Vé này do người đăng ký hộ quản lý: người đó mở vé và nhập số tài khoản nhận hoàn."
+            : string.Empty;
+
+        var plain =
+            $"""
+            RaceDay — Giải chạy đã bị huỷ
+
+            Xin chào {reg.FullName},
+            Ban tổ chức (BTC) đã huỷ giải «{race.Name}» dự kiến diễn ra ngày {FormatDate(race)}.
+            Lý do: {reason}
+            {refundText}
+            {proxyNote}
+
+            Xem vé: {ticketUrl}
+            """;
+
+        var html = Wrap(
+            eyebrow: "GIẢI ĐÃ BỊ HUỶ",
+            headline: $"Giải {Esc(race.Name)} đã bị huỷ",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(reg.FullName)}</strong>, Ban tổ chức (BTC) đã huỷ giải <strong style=\"color:#0f172a;\">{Esc(race.Name)}</strong>. Vé của bạn chuyển sang trạng thái <strong style=\"color:#dc2626;\">Đã huỷ</strong>.",
+            bodyHtml:
+            $"""
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
+              {Row("Giải chạy", race.Name)}
+              {Row("Ngày dự kiến", FormatDate(race))}
+              {Row("Lý do huỷ", reason)}
+              {Row("Hoàn tiền", refundAmount is > 0 ? $"{refundAmount.Value.ToString("#,0", Vi)} VNĐ (100% tiền vé)" : "Không phát sinh")}
+            </table>
+            <p style="color:#475569;font-size:14px;line-height:1.6;margin:0 0 16px;">{Esc(refundText)} {Esc(proxyNote)}</p>
+            <p style="margin:0;"><a href="{Esc(ticketUrl)}" style="display:inline-block;background:#ea580c;color:#ffffff;font-weight:700;font-size:14px;padding:12px 22px;border-radius:999px;text-decoration:none;">Xem vé &amp; nhập số tài khoản</a></p>
+            """);
+
+        return new EmailMessage(reg.Email, subject, html, plain);
+    }
+
+    public static PushMessage EventCancelledPush(RaceEvent race, EventRegistration reg) =>
+        new(
+            Title: $"Giải đã bị huỷ · {race.Name}",
+            Body: "BTC đã huỷ giải. Mở vé để nhập số tài khoản nhận hoàn 100% tiền vé.",
+            ClickUrl: $"/my-registrations/{reg.Id}",
+            Data: new Dictionary<string, string>
+            {
+                ["type"] = "event_cancelled",
+                ["eventId"] = race.Id.ToString(),
+                ["registrationId"] = reg.Id.ToString()
+            });
+
     public static PushMessage ResultsPublishedPush(RaceEvent race, EventRegistration reg, EventDistance distance) =>
         new(
             Title: $"Đã công bố kết quả · {distance.Name}",
