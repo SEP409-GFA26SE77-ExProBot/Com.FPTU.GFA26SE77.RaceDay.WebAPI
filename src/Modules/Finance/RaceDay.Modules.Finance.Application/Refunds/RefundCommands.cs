@@ -244,13 +244,13 @@ public sealed class CreateRefundCommandHandler(
             throw new DomainException("Chỉ hoàn được payment đã thanh toán.");
         }
 
-        if (await refunds.HasOpenForPaymentAsync(payment.PaymentId, cancellationToken))
+        if (await RefundPaymentScope.HasOpenAsync(refunds, payment, cancellationToken))
         {
             throw new DomainException("Đã có yêu cầu hoàn tiền cho giao dịch này.");
         }
 
-        var reg = await events.GetRegistrationAsync(payment.RegistrationId, cancellationToken)
-            ?? throw new DomainException("Không tìm thấy đăng ký.");
+        var registrations = await RefundPaymentScope.RegistrationsAsync(payment, events, cancellationToken);
+        var reg = registrations[0];
         _ = await events.GetEventAsync(reg.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giải.");
 
@@ -269,10 +269,12 @@ public sealed class CreateRefundCommandHandler(
         var reason = detail.StartsWith(SystemErrorReasonPrefix, StringComparison.OrdinalIgnoreCase)
             ? detail
             : $"{SystemErrorReasonPrefix} {detail}";
+        if (payment.GroupItems is not null)
+            reason = $"{SystemErrorReasonPrefix} Hoàn cả nhóm {registrations.Count} VĐV cho người thanh toán. {detail}";
 
         var refund = RefundRequest.Create(
             payment.PaymentId,
-            payment.RegistrationId,
+            reg.RegistrationId,
             reg.EventId,
             payment.UserId,
             payment.Amount,
@@ -326,7 +328,7 @@ public sealed class RegistrationRejectedRefundHandler(
                 return;
             }
 
-            if (await refunds.HasOpenForPaymentAsync(payment.PaymentId, cancellationToken))
+            if (await RefundPaymentScope.HasOpenAsync(refunds, payment, cancellationToken))
             {
                 await capacity.CancelForRefundAsync(rejected.RegistrationId, cancellationToken);
                 logger.LogWarning(
@@ -448,23 +450,25 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
         ListSystemErrorRefundsQueryHandler.EnsureManagerOrAdmin(currentUser);
         var refund = await refunds.GetByIdAsync(request.RefundId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy khiếu nại hoàn tiền.");
+        var payment = await payments.GetByIdAsync(refund.PaymentId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giao dịch.");
         if (refund.Status == RefundRequestStatus.Approved)
         {
             // Retry also repairs cancellation if the Event module failed after approval was saved.
-            await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
+            await RefundPaymentScope.CancelAsync(payment, capacity, cancellationToken);
             var binRetry = refund.HasBankAccount && string.IsNullOrWhiteSpace(refund.Bin)
                 ? await ListMyRefundsQueryHandler.TryResolveBinAsync(refund.BankName, null, bankVerification, cancellationToken)
                 : refund.Bin;
             return ListMyRefundsQueryHandler.MapManager(refund,
                 await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken), binRetry);
         }
-        var payment = await payments.GetByIdAsync(refund.PaymentId, cancellationToken)
-            ?? throw new DomainException("Không tìm thấy giao dịch.");
         if (!string.Equals(payment.Status, "Paid", StringComparison.OrdinalIgnoreCase))
             throw new DomainException("Chỉ duyệt hoàn giao dịch đã thanh toán.");
-        var registration = await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken)
-            ?? throw new DomainException("Không tìm thấy đăng ký.");
-        if (registration.Status.ToLowerInvariant() is not ("pending_approval" or "confirmed" or "rejected" or "cancelled"))
+        var registrations = await RefundPaymentScope.RegistrationsAsync(payment, events, cancellationToken);
+        if (await RefundPaymentScope.HasOpenAsync(refunds, payment, cancellationToken, payment.PaymentId))
+            throw new DomainException("Đã có yêu cầu hoàn tiền riêng cho vé trong nhóm. Cần xử lý trước khi hoàn cả nhóm.");
+        if (registrations.Any(registration => registration.Status.ToLowerInvariant()
+            is not ("pending_approval" or "confirmed" or "rejected" or "cancelled")))
             throw new DomainException("Đăng ký hiện không thể hủy để hoàn tiền.");
         refund.Approve(currentUser.UserId ?? throw new DomainException("Cần đăng nhập."));
         var ledger = await ledgers.GetByEventIdAsync(refund.EventId, cancellationToken)
@@ -473,7 +477,7 @@ public sealed class ApproveSystemErrorRefundCommandHandler(
         ledgers.Update(ledger);
         refunds.Update(refund);
         await uow.SaveChangesAsync(cancellationToken);
-        await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
+        await RefundPaymentScope.CancelAsync(payment, capacity, cancellationToken);
         var reg = await events.GetRegistrationAsync(refund.RegistrationId, cancellationToken);
         var bin = refund.HasBankAccount && string.IsNullOrWhiteSpace(refund.Bin)
             ? await ListMyRefundsQueryHandler.TryResolveBinAsync(refund.BankName, null, bankVerification, cancellationToken)
@@ -521,7 +525,8 @@ public sealed class RejectSystemErrorRefundCommandHandler(
 public sealed class LatePaymentRefundHandler(
     IRefundRequestRepository refunds,
     IFinanceUnitOfWork uow,
-    ILogger<LatePaymentRefundHandler> logger) : INotificationHandler<IntegrationEventOccurred>
+    ILogger<LatePaymentRefundHandler> logger,
+    IPaymentFinancePort? payments = null) : INotificationHandler<IntegrationEventOccurred>
 {
     public const string LatePaymentReasonPrefix = "[Thanh toán muộn]";
 
@@ -537,7 +542,10 @@ public sealed class LatePaymentRefundHandler(
             return;
         }
 
-        if (await refunds.HasOpenForPaymentAsync(late.PaymentId, cancellationToken))
+        var payment = payments is null ? null : await payments.GetByIdAsync(late.PaymentId, cancellationToken);
+        if (payment is null
+            ? await refunds.HasOpenForPaymentAsync(late.PaymentId, cancellationToken)
+            : await RefundPaymentScope.HasOpenAsync(refunds, payment, cancellationToken))
         {
             logger.LogInformation(
                 "Late payment {PaymentId}: open refund already exists — skip duplicate creation.",
