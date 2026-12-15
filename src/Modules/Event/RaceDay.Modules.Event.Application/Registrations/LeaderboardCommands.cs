@@ -101,7 +101,7 @@ internal static class LeaderboardCommandHelper
             registration.BibNumber ?? string.Empty,
             registration.FullName,
             registration.Gender,
-            registration.StartChipAtUtc,
+            GetDistanceLeaderboardQueryHandler.ResolveLeaderboardStartAtUtc(registration),
             registration.FinishedAtUtc,
             $"{(int)total.TotalHours:D2}:{total.Minutes:D2}:{total.Seconds:D2}",
             distance.DistanceKm > 0 ? $"{(int)pace.TotalMinutes:D2}:{pace.Seconds:D2}" : "--:--");

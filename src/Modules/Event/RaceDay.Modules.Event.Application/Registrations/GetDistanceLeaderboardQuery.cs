@@ -106,7 +106,7 @@ public sealed class GetDistanceLeaderboardQueryHandler(
                 Bib: r.BibNumber ?? string.Empty,
                 FullName: r.FullName,
                 Gender: r.Gender,       // Trả về giới tính cho UI hiển thị
-                StartAtUtc: r.StartChipAtUtc,
+                StartAtUtc: ResolveLeaderboardStartAtUtc(r),
                 FinishAtUtc: r.FinishedAtUtc,
                 TotalTime: totalTimeStr,
                 Pace: paceStr
@@ -121,4 +121,11 @@ public sealed class GetDistanceLeaderboardQueryHandler(
             request.PageSize,
             ResultsPublished: distance.ResultsPublished);
     }
+
+    internal static DateTime? ResolveLeaderboardStartAtUtc(EventRegistration registration)
+        => registration.StartChipAtUtc
+           ?? registration.StartedAtUtc
+           ?? (registration.FinishedAtUtc.HasValue && registration.ResultSeconds.HasValue
+               ? registration.FinishedAtUtc.Value.AddSeconds(-registration.ResultSeconds.Value)
+               : null);
 }
