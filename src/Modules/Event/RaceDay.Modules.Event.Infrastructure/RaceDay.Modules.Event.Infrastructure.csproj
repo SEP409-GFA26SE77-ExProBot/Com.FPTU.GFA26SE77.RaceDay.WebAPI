@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\RaceDay.Modules.Event.Application\RaceDay.Modules.Event.Application.csproj" />
+    <ProjectReference Include="..\..\Map\RaceDay.Modules.Map.Contracts\RaceDay.Modules.Map.Contracts.csproj" />
     <ProjectReference Include="..\..\..\Shared\RaceDay.Shared.Infrastructure\RaceDay.Shared.Infrastructure.csproj" />
   </ItemGroup>
   <ItemGroup>

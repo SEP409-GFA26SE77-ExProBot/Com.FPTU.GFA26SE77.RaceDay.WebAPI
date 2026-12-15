@@ -741,7 +741,7 @@ public sealed partial class OrganizerMainForm
 
     private async Task RefreshRequestAsync()
     {
-        if (_pollBusy || _request is null || string.IsNullOrEmpty(_token))
+        if (_staffCovering || _pollBusy || _request is null || string.IsNullOrEmpty(_token))
         {
             return;
         }
@@ -752,7 +752,7 @@ public sealed partial class OrganizerMainForm
         try
         {
             var result = await _api.GetReadRequestAsync(BaseUrl(), _token, requestId, CancellationToken.None);
-            if (!_selection.IsCurrent(generation)
+            if (_staffCovering || !_selection.IsCurrent(generation)
                 || !AssignmentSessionPolicy.IsCurrent(_request?.RequestId, requestId))
             {
                 return;
@@ -1219,7 +1219,7 @@ public sealed partial class OrganizerMainForm
 
     private async Task LoadTimelineAsync(bool showEmpty)
     {
-        if (_timelineBusy)
+        if (_staffCovering || _timelineBusy)
         {
             return;
         }
@@ -1248,7 +1248,7 @@ public sealed partial class OrganizerMainForm
                 bib.Key,
                 distanceId == Guid.Empty ? null : distanceId,
                 CancellationToken.None);
-            if (!_selection.IsCurrent(generation))
+            if (_staffCovering || !_selection.IsCurrent(generation))
             {
                 return;
             }
@@ -1522,7 +1522,7 @@ public sealed partial class OrganizerMainForm
 
     private async Task SyncTimingAsync()
     {
-        if (Interlocked.Exchange(ref _timingSync, 1) == 1)
+        if (_staffCovering || Interlocked.Exchange(ref _timingSync, 1) == 1)
         {
             return;
         }
@@ -1534,6 +1534,11 @@ public sealed partial class OrganizerMainForm
                 var laps = _timingCapture.Store.List(BaseUrl(), _organizerId);
                 foreach (var sample in laps.GroupBy(item => item.EventId).Select(group => group.First()))
                 {
+                    if (_staffCovering)
+                    {
+                        return;
+                    }
+
                     OfflineAssignmentTiming.Annotate(
                         _timingCapture.Store,
                         _assignments,
