@@ -1,23 +1,23 @@
 <#
 .SYNOPSIS
-  Seed CHI tai khoan nguoi dung RaceDay vao Docker Postgres (khong giai, khong nhan su).
+  Seed tai khoan + gia goi + promo RaceDay vao Docker Postgres (khong giai, khong nhan su).
 .DESCRIPTION
   Chay deploy/sql/seed_accounts_only.sql: roles + admin, manager, cuong.le (Organizer,
-  chua co giai) va 13 VDV. Chay sau khi DB da co schema (API da migrate, hoac
-  01_create_schema.sql). Mac dinh chi THEM tai khoan (chay lai nhieu lan van an toan).
-.PARAMETER ResetDatabase
-  Xoa du lieu moi bang (giu __EFMigrationsHistory) truoc khi seed, de DB chi con tai khoan.
+  chua co giai) va 13 VDV, cung gia goi + promo. Chay sau khi DB da co schema (API da migrate, hoac
+  01_create_schema.sql). Mac dinh XOA SACH du lieu cu (giu __EFMigrationsHistory) roi moi seed.
+.PARAMETER KeepExistingData
+  KHONG xoa du lieu cu, chi them tai khoan / gia goi / promo con thieu.
 .PARAMETER PostgresContainer
   Ten container Postgres. Mac dinh: service postgres trong deploy/docker-compose.yml.
 .EXAMPLE
   .\deploy\seed-accounts-only.ps1
 .EXAMPLE
-  .\deploy\seed-accounts-only.ps1 -ResetDatabase
+  .\deploy\seed-accounts-only.ps1 -KeepExistingData
 #>
 
 [CmdletBinding()]
 param(
-    [switch]$ResetDatabase,
+    [switch]$KeepExistingData,
     [string]$PostgresContainer
 )
 
@@ -75,9 +75,12 @@ for ($i = 0; $i -lt 30; $i++) {
 if (-not $ok) { throw "Postgres not ready: $pg" }
 
 $psqlArgs = @('-X', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1')
-if ($ResetDatabase) {
+if ($KeepExistingData) {
+    Write-Host "    -KeepExistingData: giu du lieu cu, chi them phan con thieu" -ForegroundColor Yellow
+}
+else {
     $psqlArgs += @('-v', 'reset=1')
-    Write-Host "    -ResetDatabase: xoa du lieu moi bang truoc khi seed" -ForegroundColor Yellow
+    Write-Host "    Xoa sach du lieu cu (giai, dang ky, nhan su, ...) truoc khi seed" -ForegroundColor Yellow
 }
 
 # Do NOT pipe SQL through PowerShell stdin (Windows re-encodes -> mojibake).
@@ -102,5 +105,6 @@ Write-Host '  admin / admin@raceday.vn'
 Write-Host '  manager / manager@raceday.vn'
 Write-Host '  cuong.le / cuong.le@raceday.vn     (Organizer, chua co giai nao)'
 Write-Host '  an.nguyen .. uyen.mai              (13 VDV, chua dang ky giai nao)'
-Write-Host 'Khong co: giai, nhan su (coord/vol/photo), thanh toan, goi, promo'
+Write-Host 'Co: gia goi theo thoi han, phu phi suc chua, promo RACEDAY10/20/50/99'
+Write-Host 'Khong co: giai, nhan su (coord/vol/photo), thanh toan, goi da mua'
 Write-Host ""
