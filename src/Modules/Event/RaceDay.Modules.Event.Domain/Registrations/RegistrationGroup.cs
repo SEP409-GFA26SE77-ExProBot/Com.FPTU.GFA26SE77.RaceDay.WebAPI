@@ -94,6 +94,12 @@ public sealed class RegistrationGroup : AggregateRoot
 
     public bool IsPaidAny => Status is RegistrationGroupStatus.Paid or RegistrationGroupStatus.PartiallyRefunded;
 
+    public void MarkCancelledAfterRefund()
+    {
+        Status = RegistrationGroupStatus.Cancelled;
+        UpdatedAtUtc = DateTime.UtcNow;
+    }
+
     public void Cancel()
     {
         if (IsPaidAny)

@@ -30,6 +30,14 @@ public sealed class RegistrationCapacityPort(EventDbContext db, IMediator mediat
             reg.MarkCancelledAfterRefund("Đã hủy vé");
             await db.SaveChangesAsync(cancellationToken);
         }
+        if (reg.GroupId is { } groupId && !await db.Registrations.AnyAsync(
+            x => x.GroupId == groupId && x.Status != RegistrationStatus.Cancelled, cancellationToken))
+        {
+            var group = await db.RegistrationGroups.FirstOrDefaultAsync(x => x.Id == groupId, cancellationToken)
+                ?? throw new DomainException("Không tìm thấy nhóm đăng ký.");
+            group.MarkCancelledAfterRefund();
+            await db.SaveChangesAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
     }
 

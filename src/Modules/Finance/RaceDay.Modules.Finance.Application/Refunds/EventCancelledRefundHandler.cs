@@ -42,7 +42,7 @@ public sealed class EventCancelledRefundHandler(
                     continue; // vé miễn phí hoặc chưa ghi nhận thanh toán
                 }
 
-                if (await refunds.HasOpenForPaymentAsync(payment.PaymentId, cancellationToken))
+                if (await RefundPaymentScope.HasOpenAsync(refunds, payment, cancellationToken))
                 {
                     continue; // đã có yêu cầu hoàn (retry / khiếu nại trước đó)
                 }
