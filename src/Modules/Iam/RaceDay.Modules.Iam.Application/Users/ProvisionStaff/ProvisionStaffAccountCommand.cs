@@ -14,6 +14,7 @@ namespace RaceDay.Modules.Iam.Application.Users.ProvisionStaff;
 /// <summary>
 /// Cấp account staff tách biệt Runner: IAM email/username được gen (đã verify sẵn, không OTP).
 /// <paramref name="NotifyEmail"/> chỉ để SMTP (tuỳ chọn). <paramref name="InitialPassword"/> ghi đè mật khẩu gốc.
+/// <paramref name="SendEmail"/> = false: không gửi email tài khoản; bên gọi tự gửi sau khi lưu dữ liệu của mình.
 /// </summary>
 public sealed record ProvisionStaffAccountCommand(
     string? NotifyEmail,
@@ -22,7 +23,8 @@ public sealed record ProvisionStaffAccountCommand(
     string? Phone,
     string? EventName,
     string? StationLabel,
-    string? InitialPassword = null) : IRequest<ProvisionStaffAccountResult>;
+    string? InitialPassword = null,
+    bool SendEmail = true) : IRequest<ProvisionStaffAccountResult>;
 
 public sealed record ProvisionStaffAccountResult(
     Guid UserId,
@@ -118,7 +120,7 @@ public sealed class ProvisionStaffAccountCommandHandler(
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         var passwordSent = false;
-        if (notifyEmail is not null)
+        if (notifyEmail is not null && request.SendEmail)
         {
             var loginUrl = configuration["Frontend:AdminAppUrl"]?.TrimEnd('/')
                 ?? configuration["Frontend:UserAppUrl"]?.TrimEnd('/')

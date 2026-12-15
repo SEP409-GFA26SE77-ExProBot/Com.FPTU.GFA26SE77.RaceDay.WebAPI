@@ -73,7 +73,10 @@ public sealed record RegistrationDto(
     RegistrationPrizeDto? Prize = null,
     Guid? GroupId = null, // nhóm đăng ký (đăng ký nhiều người); null với đơn lẻ
     bool IsProxy = false, // đơn đăng ký hộ — VĐV không phải chủ tài khoản
-    string? BibName = null); // tên in trên BIB (khác số BIB)
+    string? BibName = null, // tên in trên BIB (khác số BIB)
+    /// <summary>Giải của vé này đã bị BTC huỷ (hoàn tiền qua yêu cầu hoàn của Finance, Manager duyệt).</summary>
+    bool EventCancelled = false,
+    string? EventCancellationReason = null);
 
 public static class RegistrationDtoMapper
 {
@@ -143,7 +146,9 @@ public static class RegistrationDtoMapper
             prize,
             r.GroupId,
             r.IsProxy,
-            r.BibName);
+            r.BibName,
+            race?.Status == RaceEventStatus.Cancelled,
+            race?.Status == RaceEventStatus.Cancelled ? race.CancellationReason : null);
     }
 }
 

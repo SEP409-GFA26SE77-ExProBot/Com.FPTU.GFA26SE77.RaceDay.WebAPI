@@ -82,7 +82,7 @@ public class CheckInWorkflowTests
         var h = new Harness();
         var id = Guid.NewGuid();
         h.Current.UserId.Returns(id);
-        var member = EventStaffMember.AddDirect(h.Race.Id, EventStaffRole.RaceStaff, "Staff", "staff@test.vn", null, null, null);
+        var member = TestStaff.Member(h.Race.Id, EventStaffRole.RaceStaff, "Staff", "staff@test.vn");
         member.LinkUser(id);
         h.Staff.ListActiveByUserIdAsync(id, default).Returns(new[] { member });
         if (checkedIn) h.Registration.CheckIn(id);
@@ -104,7 +104,7 @@ public class CheckInWorkflowTests
         var h = new Harness();
         var id = Guid.NewGuid();
         h.Current.UserId.Returns(id);
-        var member = EventStaffMember.AddDirect(sameEvent ? h.Race.Id : Guid.NewGuid(), role, "Staff", "staff@test.vn", null, null, null);
+        var member = TestStaff.Member(sameEvent ? h.Race.Id : Guid.NewGuid(), role, "Staff", "staff@test.vn");
         member.LinkUser(id);
         h.Staff.ListActiveByUserIdAsync(id, default).Returns(new[] { member });
         var handler = new ListEventRegistrationsQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);

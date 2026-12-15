@@ -192,25 +192,98 @@ public interface IEventStaffMemberRepository
         Guid eventId,
         EventStaffRole? role = null,
         CancellationToken cancellationToken = default);
-    Task<bool> ExistsActiveEmailRoleAsync(
-        Guid eventId,
-        EventStaffRole role,
-        string email,
-        Guid? excludeMemberId = null,
-        CancellationToken cancellationToken = default);
     Task<bool> ExistsActiveStaffUserAsync(
         Guid eventId,
         Guid userId,
         CancellationToken cancellationToken = default);
+    /// <summary>Phân công chưa Revoked của hồ sơ trong giải (mỗi hồ sơ tối đa một).</summary>
+    Task<EventStaffMember?> GetOpenAssignmentAsync(
+        Guid eventId,
+        Guid organizerStaffId,
+        CancellationToken cancellationToken = default);
+    /// <summary>Mọi phân công của hồ sơ (kể cả đã Revoked), kèm thông tin giải.</summary>
+    Task<IReadOnlyList<StaffAssignmentWithEvent>> ListByProfileWithEventsAsync(
+        Guid organizerStaffId,
+        CancellationToken cancellationToken = default);
+    /// <summary>Phân công chưa Revoked của các hồ sơ, kèm thông tin giải (cho danh sách nhân sự).</summary>
+    Task<IReadOnlyList<StaffAssignmentWithEvent>> ListOpenByProfilesWithEventsAsync(
+        IReadOnlyCollection<Guid> organizerStaffIds,
+        CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Giải khác (không phải <paramref name="excludeEventId"/>, chưa huỷ) mà hồ sơ đang được phân công
+    /// và có khoảng ngày giao với [start, end].
+    /// </summary>
+    Task<IReadOnlyList<StaffScheduleConflict>> ListScheduleConflictsAsync(
+        Guid organizerStaffId,
+        Guid excludeEventId,
+        DateOnly start,
+        DateOnly end,
+        CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Phân công chưa Revoked của giải <paramref name="eventId"/> sẽ trùng lịch nếu giải có ngày [start, end]
+    /// (so với giải khác của cùng hồ sơ). Trả entity đang theo dõi để Revoke cùng lần lưu.
+    /// </summary>
+    Task<IReadOnlyList<(EventStaffMember Member, StaffScheduleConflict Conflict)>> ListEventScheduleConflictsAsync(
+        Guid eventId,
+        DateOnly start,
+        DateOnly end,
+        CancellationToken cancellationToken = default);
+    /// <summary>Tên nhân sự của phân công (đọc từ hồ sơ).</summary>
+    Task<string?> GetDisplayNameAsync(Guid memberId, CancellationToken cancellationToken = default);
     Task AddAsync(EventStaffMember member, CancellationToken cancellationToken = default);
     void Update(EventStaffMember member);
-    Task<IReadOnlyList<EventStaffMember>> ListInvitedByEmailOrUserAsync(
-        string email,
+    Task<IReadOnlyList<EventStaffMember>> ListInvitedByUserAsync(
         Guid userId,
         CancellationToken cancellationToken = default);
+    /// <summary>Phân công Active của tài khoản, bỏ qua hồ sơ đã bị xoá khỏi Organizer.</summary>
     Task<IReadOnlyList<EventStaffMember>> ListActiveByUserIdAsync(
         Guid userId,
         CancellationToken cancellationToken = default);
+}
+
+/// <summary>Một phân công kèm thông tin giải (tên, trạng thái, ngày).</summary>
+public sealed record StaffAssignmentWithEvent(
+    EventStaffMember Member,
+    string EventName,
+    RaceEventStatus EventStatus,
+    DateOnly EventDate,
+    DateOnly? EndDate,
+    TimeOnly? StartTime);
+
+/// <summary>Giải bị trùng lịch với giải đang xét.</summary>
+public sealed record StaffScheduleConflict(
+    Guid OrganizerStaffId,
+    Guid EventId,
+    string EventName,
+    DateOnly EventDate,
+    DateOnly? EndDate);
+
+public interface IOrganizerStaffRepository
+{
+    Task<OrganizerStaff?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<OrganizerStaff>> ListByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default);
+    /// <summary>Hồ sơ chưa Removed đang giữ email (bất kỳ Organizer nào).</summary>
+    Task<OrganizerStaff?> GetHolderByEmailAsync(string email, CancellationToken cancellationToken = default);
+    /// <summary>Hồ sơ chưa Removed đang giữ tài khoản.</summary>
+    Task<OrganizerStaff?> GetHolderByUserIdAsync(Guid userId, CancellationToken cancellationToken = default);
+    /// <summary>Hồ sơ Removed có email này, mới xoá nhất trước.</summary>
+    Task<IReadOnlyList<OrganizerStaff>> ListRemovedByEmailAsync(
+        string email,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<OrganizerStaff>> ListByOrganizerAsync(
+        Guid organizerUserId,
+        EventStaffRole? role,
+        OrganizerStaffStatus? status,
+        string? search,
+        CancellationToken cancellationToken = default);
+    Task<int> CountActiveByOrganizerAsync(Guid organizerUserId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<OrganizerStaff>> ListInvitedByUserAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default);
+    Task AddAsync(OrganizerStaff profile, CancellationToken cancellationToken = default);
+    void Update(OrganizerStaff profile);
 }
 
 public interface IEventSupplyItemRepository

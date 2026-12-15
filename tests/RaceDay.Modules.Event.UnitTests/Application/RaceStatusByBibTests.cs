@@ -39,9 +39,10 @@ public class RaceStatusByBibTests
 
     private void AssignRaceStaff(EventStaffRole role = EventStaffRole.RaceStaff)
     {
-        var member = EventStaffMember.AddDirect(_race.Id, role, "Tran Staff", "staff@test.vn", null, null, null);
+        var member = TestStaff.Member(_race.Id, role, "Tran Staff", "staff@test.vn");
         member.LinkUser(_userId);
         _staff.ListActiveByUserIdAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { member });
+        _staff.GetDisplayNameAsync(member.Id, Arg.Any<CancellationToken>()).Returns("Tran Staff");
     }
 
     private LookupRaceStatusRunnerQueryHandler Lookup() => new(_events, _registrations, _staff, _user);

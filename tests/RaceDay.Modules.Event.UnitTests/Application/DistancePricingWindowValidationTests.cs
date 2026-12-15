@@ -237,8 +237,8 @@ public sealed class DistancePricingWindowValidationTests
         current.UserId.Returns(OrganizerId);
         repo.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
 
-        var raceStaffOnly = EventStaffMember.AddDirect(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn", null, null, null);
-        var revokedPhotographer = EventStaffMember.AddDirect(race.Id, EventStaffRole.Photographer, "Photo Revoked", "p0@test.vn", null, null, null);
+        var raceStaffOnly = TestStaff.Member(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn");
+        var revokedPhotographer = TestStaff.Member(race.Id, EventStaffRole.Photographer, "Photo Revoked", "p0@test.vn");
         revokedPhotographer.Revoke();
         staffRepo.ListByEventAsync(race.Id, null, Arg.Any<CancellationToken>())
             .Returns([raceStaffOnly, revokedPhotographer]);
@@ -262,8 +262,8 @@ public sealed class DistancePricingWindowValidationTests
         current.UserId.Returns(OrganizerId);
         repo.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
 
-        var raceStaff = EventStaffMember.AddDirect(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn", null, null, null);
-        var photographer = EventStaffMember.Invite(race.Id, EventStaffRole.Photographer, "p@test.vn", "Photo A", null, null, null);
+        var raceStaff = TestStaff.Member(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn");
+        var photographer = TestStaff.Member(race.Id, EventStaffRole.Photographer, "Photo A", "p@test.vn", active: false);
         staffRepo.ListByEventAsync(race.Id, null, Arg.Any<CancellationToken>())
             .Returns([raceStaff, photographer]);
 

@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddScoped<IPackageDurationOptionRepository, PackageDurationOptionRepository>();
         services.AddScoped<IPackageCapacityOptionRepository, PackageCapacityOptionRepository>();
         services.AddScoped<IEventStaffMemberRepository, EventStaffMemberRepository>();
+        services.AddScoped<IOrganizerStaffRepository, OrganizerStaffRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
@@ -56,6 +57,7 @@ public static class DependencyInjection
         services.AddScoped<INotificationDispatchStore, EfNotificationDispatchStore>();
         services.AddScoped<IUserNotificationRepository, EfUserNotificationRepository>();
         services.AddScoped<RaceNotificationService>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Staff.StaffNotifier>();
         services.AddHostedService<PackageExpiryLockHostedService>();
         services.AddHostedService<RegistrationWindowHostedService>();
         services.AddHostedService<RegistrationSlotHoldExpiryHostedService>();

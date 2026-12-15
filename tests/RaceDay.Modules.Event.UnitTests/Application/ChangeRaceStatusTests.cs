@@ -46,7 +46,7 @@ public class ChangeRaceStatusTests
 
     private EventStaffMember Assign(EventStaffRole role, Guid? eventId = null, Guid? userId = null)
     {
-        var member = EventStaffMember.AddDirect(eventId ?? _race.Id, role, "Staff", "staff@test.vn", null, null, null);
+        var member = TestStaff.Member(eventId ?? _race.Id, role, "Staff", "staff@test.vn");
         member.LinkUser(userId ?? _userId);
         _staff.ListActiveByUserIdAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { member });
         return member;

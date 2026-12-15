@@ -133,3 +133,18 @@ public sealed record LatePaymentRefundRequiredIntegrationEvent(
     public Guid EventId { get; } = Guid.NewGuid();
     public DateTime OccurredOnUtc { get; } = DateTime.UtcNow;
 }
+
+/// <summary>
+/// BTC huỷ giải (2026-12-14). Finance tạo yêu cầu hoàn 100% tiền vé cho từng đăng ký đã thanh toán
+/// (<see cref="PaidRegistrationIds"/>), chờ VĐV nhập STK và Manager duyệt + chuyển khoản (VietQR). Phí gói giải không hoàn.
+/// </summary>
+public sealed record RaceEventCancelledIntegrationEvent(
+    Guid RaceEventId,
+    string Name,
+    Guid OrganizerUserId,
+    string Reason,
+    IReadOnlyList<Guid> PaidRegistrationIds) : IIntegrationEvent
+{
+    public Guid EventId { get; } = Guid.NewGuid();
+    public DateTime OccurredOnUtc { get; } = DateTime.UtcNow;
+}

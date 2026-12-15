@@ -18,7 +18,7 @@ public class EmergencyContactTests
         var user = Substitute.For<ICurrentUserAccessor>();
         var id = Guid.NewGuid();
         user.UserId.Returns(id);
-        var member = EventStaffMember.AddDirect(assignedEvent, role, "Staff", "staff@test.vn", null, null, null);
+        var member = TestStaff.Member(assignedEvent, role, "Staff", "staff@test.vn");
         member.LinkUser(id);
         if (revoked) member.Revoke();
         staff.ListActiveByUserIdAsync(id, default).Returns(new[] { member });
