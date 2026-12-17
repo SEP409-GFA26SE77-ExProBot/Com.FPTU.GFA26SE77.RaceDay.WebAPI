@@ -49,6 +49,8 @@ public static class DependencyInjection
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
         services.AddScoped<IEventPrizeRepository, EventPrizeRepository>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeEvidenceStore, PrizeEvidenceStore>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.PrizeEvidenceService>();
         services.AddScoped<IEventPrizeAwardRepository, EventPrizeAwardRepository>();
         services.AddScoped<IRecentJoinedEventQuery, RaceDay.Modules.Event.Infrastructure.Events.RecentJoinedEventQuery>();
         services.TryAddSingleton(TimeProvider.System);
