@@ -24,13 +24,19 @@ internal static class RunnerPrizeAccess
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var registration = await registrations.GetByIdAsync(registrationId, cancellationToken);
-        if (registration is null || registration.UserId != userId)
+        if (registration is null)
         {
-            throw new DomainException("Không tìm thấy đăng ký.");
+            throw PrizeEvidenceService.Missing();
+        }
+        if (registration.UserId != userId)
+        {
+            throw new DomainException("Không có quyền với đăng ký.", "PRIZE_ACCESS_DENIED");
         }
 
         var award = await prizeAwards.GetByRegistrationIdAsync(registration.Id, cancellationToken)
-            ?? throw new DomainException("Đăng ký này không trúng giải thưởng.");
+            ?? throw PrizeEvidenceService.Missing();
+        if (award.RunnerUserId != userId || award.EventId != registration.EventId)
+            throw new DomainException("Không có quyền với giải thưởng.", "PRIZE_ACCESS_DENIED");
         return (registration, award);
     }
 }
@@ -78,7 +84,7 @@ public sealed class SubmitPrizeBankAccountCommandHandler(
 
 // ── VĐV xác nhận đã nhận tiền (B → cuối) ─────────────────────────────────────
 
-public sealed record ConfirmPrizeReceivedCommand(Guid RegistrationId) : IRequest<RegistrationPrizeDto>;
+public sealed record ConfirmPrizeReceivedCommand(Guid RegistrationId, IReadOnlyList<string> EvidenceLinks) : IRequest<RegistrationPrizeDto>;
 
 public sealed class ConfirmPrizeReceivedCommandHandler(
     IEventRegistrationRepository registrations,
@@ -86,13 +92,15 @@ public sealed class ConfirmPrizeReceivedCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
+    PrizeEvidenceService evidence,
     TimeProvider clock) : IRequestHandler<ConfirmPrizeReceivedCommand, RegistrationPrizeDto>
 {
     public async Task<RegistrationPrizeDto> Handle(ConfirmPrizeReceivedCommand request, CancellationToken cancellationToken)
     {
         var (registration, award) = await RunnerPrizeAccess.LoadAsync(
             request.RegistrationId, registrations, prizeAwards, currentUser, cancellationToken);
-        award.ConfirmReceived(clock.GetUtcNow().UtcDateTime);
+        var files = await evidence.ResolveAsync(award, PrizeEvidence.Receipt, request.EvidenceLinks, cancellationToken);
+        award.ConfirmReceived(clock.GetUtcNow().UtcDateTime, files);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await EventAudit.PublishAsync(eventBus, EventAudit.PrizeReceivedConfirmed, registration.UserId,
             "PrizeAward", award.Id, new { award.EventId, registrationId = registration.Id, award.Amount },
@@ -130,6 +138,7 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
+    PrizeEvidenceService evidence,
     TimeProvider clock) : IRequestHandler<ReportPrizeNotReceivedCommand, RegistrationPrizeDto>
 {
     /// <summary>Tiêu đề cố định — UserWeb dùng để nhận ra báo cáo / khiếu nại này.</summary>
@@ -144,7 +153,11 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
         var distance = race.GetDistance(registration.DistanceId);
         var now = clock.GetUtcNow().UtcDateTime;
 
-        award.ReportNotReceived(now);
+        var links = request.EvidenceLinks ?? [];
+        var references = links.Where(PrizeEvidenceService.IsResultsPage).ToArray();
+        var files = await evidence.ResolveAsync(award, PrizeEvidence.Dispute,
+            links.Where(l => !PrizeEvidenceService.IsResultsPage(l)).ToArray(), cancellationToken);
+        award.ReportNotReceived(now, files);
 
         var note = request.Note?.Trim();
         var content = string.Join('\n', new[]
@@ -154,14 +167,15 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
                 + $"({award.Amount:#,0} VNĐ). BTC đã xác nhận chuyển tiền nhưng VĐV chưa nhận được.",
             $"Tài khoản nhận: {award.BankName} · {award.BankAccountNumber} · {award.BankAccountHolder}",
             string.IsNullOrWhiteSpace(note) ? string.Empty : $"Ghi chú: {note}",
-            $"Mã đăng ký: {registration.Id}"
+            $"Mã đăng ký: {registration.Id}",
+            files.Count == 0 ? string.Empty : $"Minh chứng riêng tư: {award.Id}, lần {award.CurrentAttempt}"
         }.Where(x => x.Length > 0));
 
         var report = EventReport.Create(
             race.Id, registration.UserId, registration.Id, registration.FullName, registration.Email,
-            EventReportCategory.Organization, Title, content, request.EvidenceLinks, now);
+            EventReportCategory.Organization, Title, content, references, now);
         var complaint = EventComplaint.Create(
-            race.Id, distance.Id, registration.UserId, Title, content, request.EvidenceLinks, ComplaintCategory.Organization);
+            race.Id, distance.Id, registration.UserId, Title, content, references, ComplaintCategory.Organization);
 
         await reports.AddAsync(report, cancellationToken);
         await complaints.AddAsync(complaint, cancellationToken);

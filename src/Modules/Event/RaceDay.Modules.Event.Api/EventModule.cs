@@ -15,6 +15,7 @@ using RaceDay.Modules.Event.Application.Events.Suspensions;
 using RaceDay.Modules.Event.Application.Events.Update;
 using RaceDay.Modules.Event.Application.Packages;
 using RaceDay.Modules.Event.Application.Prizes;
+using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Application.Cancellations;
 using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Application.Notifications;
@@ -38,6 +39,7 @@ public static class EventModule
     {
         // MediatR đăng ký tập trung ở Host (Program.cs)
         services.AddValidatorsFromAssembly(typeof(CreateRaceEventCommand).Assembly);
+        services.AddDataProtection();
         services.AddEventInfrastructure(configuration);
         var ticketQrSecret = configuration["Event:TicketQrSecret"];
         TicketQr.Configure(string.IsNullOrWhiteSpace(ticketQrSecret) ? configuration["Jwt:SigningKey"] : ticketQrSecret);
@@ -131,11 +133,19 @@ public static class EventModule
             .WithSummary("Danh sách giải của tôi (organizer)");
 
         organizerApi.MapPost("/uploads", async (
-            IFormFile file,
-            string? purpose,
+            IFormFile file, string? purpose, [FromForm] Guid? awardId,
+            [FromServices] PrizeEvidenceService evidence,
             IFileStorage storage,
             CancellationToken ct) =>
         {
+            if (purpose == PrizeEvidence.Payment)
+            {
+                await using var image = file.OpenReadStream();
+                return Results.Ok(await evidence.UploadAsync(awardId, purpose, image, file.Length, file.FileName, file.ContentType, ct));
+            }
+            if (purpose?.Trim().StartsWith("prize-", StringComparison.OrdinalIgnoreCase) == true)
+                return Results.BadRequest(new { error = "Purpose không hợp lệ.", code = "INVALID_EVIDENCE" });
+
             if (file.Length == 0)
             {
                 return Results.BadRequest(new { message = "File trống." });
@@ -147,7 +157,7 @@ public static class EventModule
             {
                 return Results.BadRequest(new
                 {
-                    message = "purpose không hợp lệ. Dùng: banner | document (mặc định) | shirt | bib."
+                    message = "purpose không hợp lệ. Dùng: banner | document (mặc định) | shirt | bib | prize-payment."
                 });
             }
 
@@ -160,10 +170,11 @@ public static class EventModule
                 ct);
             return Results.Ok(stored);
         })
+        .WithPrizeEvidence().Produces<StoredFile>()
         .DisableAntiforgery()
-        .WithSummary("Organizer upload → fileUrl (banner, hồ sơ, mẫu áo hoặc BIB)")
+        .WithSummary("BTC upload file hoặc ảnh chuyển thưởng")
         .WithDescription(
-            "Query purpose=banner → folder event-banners; "
+            "Query purpose=prize-payment yêu cầu form awardId, file JPG/PNG/WEBP ≤ 5 MB. purpose=banner → folder event-banners; "
             + "purpose=document (default) → event-docs; purpose=shirt|bib → event-apparel. "
             + "Runner giấy khám: POST /api/v1/event/uploads → health-certs.");
 
@@ -215,6 +226,7 @@ public static class EventModule
         organizerApi.MapGet("/{eventId:guid}/prize-awards", async (
             Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListOrganizerPrizeAwardsQuery(eventId), ct)))
+            .WithPrizeEvidence()
             .WithSummary("Trao giải: danh sách VĐV trúng giải + STK nhận tiền")
             .WithDescription(
                 "Chủ giải / Admin. Danh sách tạo khi công bố kết quả cự ly. "
@@ -222,10 +234,12 @@ public static class EventModule
             .Produces<OrganizerPrizeAwardsDto>();
 
         organizerApi.MapPost("/{eventId:guid}/prize-awards/{awardId:guid}/confirm-paid", async (
-            Guid eventId, Guid awardId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ConfirmPrizePaidCommand(eventId, awardId), ct)))
+            Guid eventId, Guid awardId, ConfirmPrizeEvidenceRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ConfirmPrizePaidCommand(eventId, awardId, body.EvidenceLinks), ct)))
+            .Accepts<ConfirmPrizeEvidenceRequest>("application/json")
+            .WithPrizeEvidence()
             .WithSummary("BTC xác nhận đã chuyển tiền thưởng")
-            .WithDescription("notified hoặc not_received → paid. Cần VĐV đã nhập số tài khoản.")
+            .WithDescription("Body evidenceLinks gồm 1–5 fileUrl prize-payment. notified hoặc not_received → paid. Cần VĐV đã nhập số tài khoản.")
             .Produces<OrganizerPrizeAwardDto>();
 
         organizerApi.MapGet("/{eventId:guid}/distances", async (
@@ -546,10 +560,19 @@ public static class EventModule
             .RequireRateLimiting("public");
 
         userApi.MapPost("/uploads", async (
-            IFormFile file,
+            IFormFile file, string? purpose, [FromForm] Guid? registrationId,
+            [FromServices] PrizeEvidenceService evidence,
             IFileStorage storage,
             CancellationToken ct) =>
         {
+            if (purpose is PrizeEvidence.Receipt or PrizeEvidence.Dispute)
+            {
+                await using var image = file.OpenReadStream();
+                return Results.Ok(await evidence.UploadAsync(registrationId, purpose, image, file.Length, file.FileName, file.ContentType, ct));
+            }
+            if (purpose?.Trim().StartsWith("prize-", StringComparison.OrdinalIgnoreCase) == true)
+                return Results.BadRequest(new { error = "Purpose không hợp lệ.", code = "INVALID_EVIDENCE" });
+
             if (file.Length == 0)
             {
                 return Results.BadRequest(new { message = "File trống." });
@@ -564,11 +587,20 @@ public static class EventModule
                 ct);
             return Results.Ok(stored);
         })
+        .WithPrizeEvidence().Produces<StoredFile>()
         .DisableAntiforgery()
-        .WithSummary("VĐV upload giấy khám → fileUrl");
+        .WithSummary("VĐV upload giấy khám hoặc ảnh thưởng")
+        .WithDescription("Không truyền purpose cho giấy khám. Query purpose=prize-receipt hoặc prize-dispute yêu cầu form registrationId, file JPG/PNG/WEBP ≤ 5 MB.");
+
+        userApi.MapGet("/prize-evidence/{id:guid}", PrizeEvidenceEndpoints.Read)
+            .WithPrizeEvidence()
+            .Produces(200, contentType: "image/jpeg", additionalContentTypes: ["image/png", "image/webp"])
+            .WithSummary("Xem ảnh riêng tư với ticket 5 phút và quyền trên giải thưởng");
 
         userApi.MapGet("/registrations/mine", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListMyRegistrationsQuery(), ct)))
+            .WithPrizeEvidence()
+            .Produces<IReadOnlyList<RegistrationDto>>()
             .WithSummary("Đăng ký của tôi (FE /my-registrations)");
 
         userApi.MapGet("/joined/recent", async (int? page, int? pageSize, IMediator mediator, CancellationToken ct) =>
@@ -586,6 +618,8 @@ public static class EventModule
 
         userApi.MapGet("/registrations/{registrationId:guid}", async (Guid registrationId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetMyRegistrationByIdQuery(registrationId), ct)))
+            .WithPrizeEvidence()
+            .Produces<RegistrationDto>()
             .WithSummary("Chi tiết đăng ký / ticket (BIB + qrPayload khi confirmed)");
 
         userApi.MapPost("/registrations/{registrationId:guid}/cancel", async (Guid registrationId, IMediator mediator, CancellationToken ct) =>
@@ -754,13 +788,17 @@ public static class EventModule
                 Guid registrationId, SubmitPrizeBankAccountRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SubmitPrizeBankAccountCommand(
                 registrationId, body.BankName, body.AccountNumber, body.AccountHolder), ct)))
+            .WithPrizeEvidence()
             .WithSummary("VĐV trúng giải nhập / sửa số tài khoản nhận tiền thưởng")
             .WithDescription("Body: { bankName, accountNumber, accountHolder }. Chỉ chủ đăng ký, khi status notified hoặc not_received.")
             .Produces<RegistrationPrizeDto>();
 
         userApi.MapPost("/registrations/{registrationId:guid}/prize/received", async (
-                Guid registrationId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ConfirmPrizeReceivedCommand(registrationId), ct)))
+                Guid registrationId, ConfirmPrizeEvidenceRequest body, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ConfirmPrizeReceivedCommand(registrationId, body.EvidenceLinks), ct)))
+            .Accepts<ConfirmPrizeEvidenceRequest>("application/json")
+            .WithPrizeEvidence()
+            .WithDescription("Body evidenceLinks gồm 1–5 fileUrl prize-receipt.")
             .WithSummary("VĐV xác nhận đã nhận tiền thưởng (paid → received)")
             .Produces<RegistrationPrizeDto>();
 
@@ -768,9 +806,10 @@ public static class EventModule
                 Guid registrationId, ReportPrizeNotReceivedRequest? body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ReportPrizeNotReceivedCommand(
                 registrationId, body?.Note, body?.EvidenceLinks), ct)))
+            .WithPrizeEvidence()
             .WithSummary("VĐV báo chưa nhận được tiền thưởng (paid → not_received)")
             .WithDescription(
-                "Body: { note? (≤ 500), evidenceLinks? (≤ 5 URL) }. Tạo báo cáo gửi Manager và khiếu nại gửi BTC "
+                "Body: { note? (≤ 500), evidenceLinks? (≤ 5 fileUrl prize-dispute hoặc link kết quả) }. Tạo báo cáo gửi Manager và khiếu nại gửi BTC "
                 + "(tiêu đề «Người chạy chưa nhận thưởng»).")
             .Produces<RegistrationPrizeDto>();
 

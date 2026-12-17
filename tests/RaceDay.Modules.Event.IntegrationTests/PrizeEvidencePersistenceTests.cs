@@ -1,0 +1,134 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using NSubstitute;
+using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Prizes;
+using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Event.Domain.Prizes;
+using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Event.Infrastructure.Persistence;
+using RaceDay.Modules.Event.Infrastructure.Repositories;
+using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Domain.Exceptions;
+
+namespace RaceDay.Modules.Event.IntegrationTests;
+
+public class PrizeEvidencePersistenceTests
+{
+    [Fact]
+    public async Task Concurrent_confirmations_commit_one_set_of_files_and_enforce_access()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection).Options;
+        await using var db = new EventDbContext(options);
+        // SQLite has no PostgreSQL jsonb casts. Execute the generated DDL without format substitution.
+        await using var schema = connection.CreateCommand();
+        schema.CommandText = db.Database.GenerateCreateScript().Replace("::jsonb", "");
+        await schema.ExecuteNonQueryAsync();
+        var now = DateTime.UtcNow;
+        var owner = Guid.NewGuid();
+        var race = RaceEvent.CreateDraft(owner, "Run", "Ha Noi", new DateOnly(2026, 12, 6),
+            new GeoPoint(21, 105), OrganizerInfo.Create("BTC", "btc@test.vn", "0901234567"), 100);
+        var distance = EventDistance.Create(race.Id, "10K", 10, 100, 0);
+        race.ReplaceDistances([distance]);
+        var reg = EventRegistration.Create(race.Id, distance.Id, Guid.NewGuid(), "Runner", "test@example.org",
+            "0901111222", null, "male", null, null, null, null, null, null, null, null, null, "[]", null, null, true);
+        reg.MarkPaidPendingApproval();
+        reg.Confirm("1001");
+        var prize = EventPrize.Create(race.Id, distance.Id, PrizeGender.Male, 1, "Top", 50000, null, now);
+        var award = EventPrizeAward.Create(prize, reg.Id, reg.UserId, now);
+        award.SubmitBankAccount("ACB", "123456789", "A", now);
+        db.AddRange(race, reg, prize, award);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var events = Substitute.For<IRaceEventRepository>();
+        events.GetByIdWithDetailsAsync(race.Id, default).Returns(race);
+        var registrations = Substitute.For<IEventRegistrationRepository>();
+        registrations.GetByIdAsync(reg.Id, default).Returns(reg);
+        var user = Substitute.For<ICurrentUserAccessor>();
+        user.UserId.Returns(owner);
+        PrizeEvidenceService Service(EventDbContext context) => new(new PrizeEvidenceStore(context),
+            new EventPrizeAwardRepository(context), registrations, events, user, TimeProvider.System);
+        var service = Service(db);
+        var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=");
+        Task<StoredFile> Upload(Guid target, string purpose) => service.UploadAsync(target, purpose,
+            new MemoryStream(bytes), bytes.Length, "photo.png", "image/png", default);
+        var bus = Substitute.For<IEventBus>();
+        var repo = new EventPrizeAwardRepository(db);
+        var uow = new EventUnitOfWork(db);
+        var pay = new ConfirmPrizePaidCommandHandler(events, registrations, repo, user, uow, bus, service, TimeProvider.System);
+        var otherRace = RaceEvent.CreateDraft(owner, "Other", "Ha Noi", new DateOnly(2026, 12, 6),
+            new GeoPoint(21, 105), OrganizerInfo.Create("BTC", "btc@test.vn", "0901234567"), 100);
+        events.GetByIdWithDetailsAsync(otherRace.Id, default).Returns(otherRace);
+        var wrongEvent = await Assert.ThrowsAsync<DomainException>(() =>
+            pay.Handle(new(otherRace.Id, award.Id, []), default));
+        Assert.Equal("PRIZE_AWARD_NOT_FOUND", wrongEvent.Code);
+        var proof = await Upload(award.Id, PrizeEvidence.Payment);
+        var other = await Upload(award.Id, PrizeEvidence.Payment);
+        registrations.ListByEventAsync(race.Id, default).Returns(new[] { reg });
+        db.ChangeTracker.Clear();
+        await using var concurrent = new EventDbContext(options);
+        var first = (await new EventPrizeAwardRepository(db).GetByIdAsync(award.Id))!;
+        var second = (await new EventPrizeAwardRepository(concurrent).GetByIdAsync(award.Id))!;
+        Assert.Empty(PrizeApi.ToRunnerDto(first).PaymentEvidenceLinks);
+        first.ConfirmPaid(owner, now, await service.ResolveAsync(first, PrizeEvidence.Payment, [proof.FileUrl], default));
+        second.ConfirmPaid(owner, now, await Service(concurrent).ResolveAsync(second, PrizeEvidence.Payment, [other.FileUrl], default));
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => concurrent.SaveChangesAsync());
+        db.ChangeTracker.Clear();
+        Assert.Single(await db.Set<PrizeEvidence>().Where(f => f.AttachedAtUtc != null).ToListAsync());
+        var loaded = Assert.Single(await new EventPrizeAwardRepository(db).ListByEventAsync(race.Id));
+        Assert.Equal(PrizeAwardStatus.Paid, loaded.Status);
+        Assert.Equal(proof.FileUrl, Assert.Single(PrizeApi.ToRunnerDto(loaded).PaymentEvidenceLinks));
+        var list = new ListOrganizerPrizeAwardsQueryHandler(events, registrations, Substitute.For<IEventPrizeRepository>(), repo, user);
+        var dtoPaid = await list.Handle(new(race.Id), default);
+        var id = Guid.Parse(proof.FileUrl.Split('/').Last());
+        Assert.Equal(bytes, (await service.ReadAsync(id, default)).Bytes);
+        user.UserId.Returns(Guid.NewGuid());
+        await Assert.ThrowsAsync<DomainException>(() => service.ReadAsync(id, default));
+        await Assert.ThrowsAsync<DomainException>(() => Upload(award.Id, PrizeEvidence.Payment));
+        await Assert.ThrowsAsync<DomainException>(() => Upload(reg.Id, PrizeEvidence.Receipt));
+        user.UserId.Returns(reg.UserId);
+        Assert.Equal(bytes, (await service.ReadAsync(id, default)).Bytes);
+        await Assert.ThrowsAsync<DomainException>(() => service.ReadAsync(Guid.Parse(other.FileUrl.Split('/').Last()), default));
+        await Assert.ThrowsAsync<DomainException>(() => service.ResolveAsync(loaded, PrizeEvidence.Receipt, [proof.FileUrl], default));
+
+        // Exercise the alternative dispute branch without committing it over the receipt fixture.
+        var dispute = new ReportPrizeNotReceivedCommandHandler(events, registrations, repo,
+            Substitute.For<IEventReportRepository>(), Substitute.For<IEventComplaintRepository>(), user,
+            Substitute.For<IEventUnitOfWork>(), bus, service, TimeProvider.System);
+        var disputed = await dispute.Handle(new(reg.Id, "Chưa nhận tiền", ["https://example.org/results"]), default);
+        Assert.Single(disputed.PaymentEvidenceLinks);
+        Assert.Empty(disputed.DisputeEvidenceLinks);
+        Assert.Equal("not_received", disputed.Status);
+        db.ChangeTracker.Clear();
+
+        var receiptBytes = Convert.FromBase64String("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA");
+        var receipt = await service.UploadAsync(reg.Id, PrizeEvidence.Receipt, new MemoryStream(receiptBytes),
+            receiptBytes.Length, "receipt.webp", "image/webp", default);
+        db.ChangeTracker.Clear();
+        var receive = new ConfirmPrizeReceivedCommandHandler(registrations, repo, user, uow, bus, service, TimeProvider.System);
+        var command = new ConfirmPrizeReceivedCommand(reg.Id, [receipt.FileUrl]);
+        var response = await receive.Handle(command, default);
+        Assert.Equal("received", response.Status);
+        Assert.Equal(proof.FileUrl, Assert.Single(response.PaymentEvidenceLinks));
+        Assert.Equal(receipt.FileUrl, Assert.Single(response.ReceiptEvidenceLinks));
+        await Assert.ThrowsAsync<DomainException>(() => receive.Handle(command, default));
+        db.ChangeTracker.Clear();
+        var saved = Assert.Single(await repo.ListByRegistrationIdsAsync([reg.Id]));
+        Assert.Equal(PrizeAwardStatus.Received, saved.Status);
+        Assert.Equal(2, saved.Evidence.Count);
+        user.UserId.Returns(owner);
+        var organizer = new ListOrganizerPrizeAwardsQueryHandler(events, registrations, Substitute.For<IEventPrizeRepository>(), repo, user);
+        var item = Assert.Single((await organizer.Handle(new(race.Id), default)).Items);
+        Assert.Single(item.PaymentEvidenceLinks);
+        Assert.Single(item.ReceiptEvidenceLinks);
+        var ticketDto = RaceDay.Modules.Event.Application.Registrations.RegistrationDtoMapper.ToDto(reg, race, distance, [], response);
+        Assert.Equal(response, ticketDto.Prize);
+        Assert.Equal(proof.FileUrl, Assert.Single(Assert.Single(dtoPaid.Items).PaymentEvidenceLinks));
+        user.UserId.Returns(Guid.NewGuid());
+        await Assert.ThrowsAsync<DomainException>(() => organizer.Handle(new(race.Id), default));
+    }
+}

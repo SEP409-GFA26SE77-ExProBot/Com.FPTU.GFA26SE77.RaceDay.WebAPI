@@ -37,7 +37,12 @@ public sealed record RegistrationPrizeDto(
     DateTime? ReceivedAtUtc = null,
     bool CanSubmitBankAccount = false,
     bool CanConfirmReceived = false,
-    bool CanReportNotReceived = false);
+    bool CanReportNotReceived = false) : IPrizeEvidenceLinks
+{
+    public string[] PaymentEvidenceLinks { get; init; } = [];
+    public string[] ReceiptEvidenceLinks { get; init; } = [];
+    public string[] DisputeEvidenceLinks { get; init; } = [];
+}
 
 public static class PrizeApi
 {
@@ -91,7 +96,12 @@ public static class PrizeApi
         a.ReceivedAtUtc,
         CanSubmitBankAccount: a.CanSubmitBankAccount,
         CanConfirmReceived: a.Status == PrizeAwardStatus.Paid,
-        CanReportNotReceived: a.Status == PrizeAwardStatus.Paid);
+        CanReportNotReceived: a.Status == PrizeAwardStatus.Paid)
+    {
+        PaymentEvidenceLinks = PrizeEvidenceService.Links(a, PrizeEvidence.Payment),
+        ReceiptEvidenceLinks = PrizeEvidenceService.Links(a, PrizeEvidence.Receipt),
+        DisputeEvidenceLinks = PrizeEvidenceService.Links(a, PrizeEvidence.Dispute)
+    };
 
     /// <summary>
     /// Trúng giải → trạng thái trao thưởng. Cự ly đã công bố mà không trúng → not_eligible (mọi đăng ký đã duyệt
@@ -100,7 +110,8 @@ public static class PrizeApi
     public static RegistrationPrizeDto? ForRegistration(
         EventRegistration registration, EventDistance? distance, EventPrizeAward? award)
     {
-        if (award is not null)
+        if (award is not null && award.RegistrationId == registration.Id
+            && award.RunnerUserId == registration.UserId && award.EventId == registration.EventId)
         {
             return ToRunnerDto(award);
         }
