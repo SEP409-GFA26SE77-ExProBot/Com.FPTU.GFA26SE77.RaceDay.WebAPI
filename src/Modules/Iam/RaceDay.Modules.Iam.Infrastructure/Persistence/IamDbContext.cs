@@ -63,6 +63,7 @@ public sealed class IamDbContext(DbContextOptions<IamDbContext> options) : DbCon
             entity.Property(x => x.Gender).HasColumnName("gender").HasConversion<short>();
             entity.Property(x => x.Status).HasColumnName("status").HasConversion<short>();
             entity.Property(x => x.EmailVerified).HasColumnName("email_verified");
+            entity.Property(x => x.CreatedFromTicketClaim).HasColumnName("created_from_ticket_claim");
             entity.Property(x => x.MustChangePassword).HasColumnName("must_change_password");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");

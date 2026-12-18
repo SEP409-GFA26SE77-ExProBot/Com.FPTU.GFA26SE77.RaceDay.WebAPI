@@ -300,6 +300,10 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
             .OrderByDescending(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<EventRegistration>> ListByRunnerAsync(Guid userId, CancellationToken cancellationToken = default)
+        => await db.Registrations.Where(x => x.RequiresTicketClaim ? x.ParticipantUserId == userId : x.UserId == userId)
+            .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
+
     public Task<EventRegistration?> GetByEventDistanceAndUserAsync(
         Guid eventId,
         Guid distanceId,
@@ -307,7 +311,8 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         CancellationToken cancellationToken = default)
         // Chỉ đơn chính chủ (đơn đăng ký hộ dùng chung UserId của chủ nhóm); ưu tiên đơn còn hiệu lực.
         => db.Registrations
-            .Where(x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId && !x.IsProxy)
+            .Where(x => x.EventId == eventId && x.DistanceId == distanceId
+                && (x.RequiresTicketClaim ? x.ParticipantUserId == userId && !x.TicketSuspended : x.UserId == userId && !x.IsProxy))
             .OrderBy(x => x.Status == RegistrationStatus.Cancelled || x.Status == RegistrationStatus.Rejected)
             .ThenByDescending(x => x.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
@@ -494,8 +499,7 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         CancellationToken cancellationToken = default)
         => await db.Registrations.FirstOrDefaultAsync(
             x => x.EventId == eventId
-                 && x.UserId == userId
-                 && !x.IsProxy
+                 && (x.RequiresTicketClaim ? x.ParticipantUserId == userId && !x.TicketSuspended : x.UserId == userId && !x.IsProxy)
                  && (x.Status == RegistrationStatus.Confirmed || x.Status == RegistrationStatus.Finished),
             cancellationToken);
 
@@ -507,7 +511,8 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         Guid userId,
         CancellationToken cancellationToken = default)
         => db.Registrations.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.UserId == userId && !x.IsProxy
+            .Where(x => x.EventId == eventId
+                && (x.RequiresTicketClaim ? x.ParticipantUserId == userId && !x.TicketSuspended : x.UserId == userId && !x.IsProxy)
                 && x.Status == RegistrationStatus.Finished && x.RaceStatus == RaceStatus.Finished && x.FinishedAtUtc != null)
             .OrderByDescending(x => x.FinishedAtUtc)
             .ThenByDescending(x => x.Id)

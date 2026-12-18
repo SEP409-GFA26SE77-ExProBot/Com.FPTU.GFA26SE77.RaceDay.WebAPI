@@ -120,7 +120,10 @@ public sealed class PaymentCompletedEventHandler(
         }
 
         var siblings = await RunnerSiblings.ListActiveAsync(registrations, reg, cancellationToken);
-        if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id))
+        if (LatePaymentSupport.HasActiveSibling(siblings, reg.Id)
+            || (reg.RecipientEmailNormalized is { } email
+                && (await registrations.ListByEventAsync(reg.EventId, cancellationToken)).Any(r =>
+                    r.Id != reg.Id && TicketClaimPolicy.EmailConflict(r, [email], DateTime.UtcNow))))
         {
             await TriggerLatePaymentRefundAsync(
                 reg,
@@ -322,13 +325,23 @@ internal static class LatePaymentSupport
             registrations.Update(unpaid);
         }
 
+        if (reg.RequiresTicketClaim && reg.ClaimedAtUtc is null)
+        {
+            var now = DateTime.UtcNow;
+            var expires = TicketClaimPolicy.InvitationExpiry(race, distance, now);
+            if (expires > now)
+                reg.QueueTicketClaim(now, expires);
+            if (!reg.IsProxy)
+                reg.ClaimTicket(reg.UserId, now);
+        }
+
         var autoApproved = await RegistrationAutoApproval.TryConfirmAsync(
             reg, race, distance, registrations, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
 
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        if (autoApproved)
+        if (autoApproved || reg.RequiresTicketClaim)
         {
             return;
         }

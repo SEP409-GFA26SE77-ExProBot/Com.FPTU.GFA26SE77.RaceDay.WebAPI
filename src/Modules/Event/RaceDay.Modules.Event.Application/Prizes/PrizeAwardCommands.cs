@@ -24,7 +24,7 @@ internal static class RunnerPrizeAccess
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var registration = await registrations.GetByIdAsync(registrationId, cancellationToken);
-        if (registration is null || registration.UserId != userId)
+        if (registration is null || registration.RunnerUserId != userId || registration.TicketSuspended)
         {
             throw new DomainException("Không tìm thấy đăng ký.");
         }
@@ -69,7 +69,7 @@ public sealed class SubmitPrizeBankAccountCommandHandler(
         award.SubmitBankAccount(request.BankName, request.AccountNumber, request.AccountHolder,
             clock.GetUtcNow().UtcDateTime);
         await unitOfWork.SaveChangesAsync(cancellationToken);
-        await EventAudit.PublishAsync(eventBus, EventAudit.PrizeBankAccountSubmitted, registration.UserId,
+        await EventAudit.PublishAsync(eventBus, EventAudit.PrizeBankAccountSubmitted, registration.RunnerUserId!.Value,
             "PrizeAward", award.Id,
             new { award.EventId, registrationId = registration.Id, award.BankName }, cancellationToken);
         return PrizeApi.ToRunnerDto(award);
@@ -94,7 +94,7 @@ public sealed class ConfirmPrizeReceivedCommandHandler(
             request.RegistrationId, registrations, prizeAwards, currentUser, cancellationToken);
         award.ConfirmReceived(clock.GetUtcNow().UtcDateTime);
         await unitOfWork.SaveChangesAsync(cancellationToken);
-        await EventAudit.PublishAsync(eventBus, EventAudit.PrizeReceivedConfirmed, registration.UserId,
+        await EventAudit.PublishAsync(eventBus, EventAudit.PrizeReceivedConfirmed, registration.RunnerUserId!.Value,
             "PrizeAward", award.Id, new { award.EventId, registrationId = registration.Id, award.Amount },
             cancellationToken);
         return PrizeApi.ToRunnerDto(award);
@@ -158,20 +158,20 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
         }.Where(x => x.Length > 0));
 
         var report = EventReport.Create(
-            race.Id, registration.UserId, registration.Id, registration.FullName, registration.Email,
+            race.Id, registration.RunnerUserId!.Value, registration.Id, registration.FullName, registration.Email,
             EventReportCategory.Organization, Title, content, request.EvidenceLinks, now);
         var complaint = EventComplaint.Create(
-            race.Id, distance.Id, registration.UserId, Title, content, request.EvidenceLinks, ComplaintCategory.Organization);
+            race.Id, distance.Id, registration.RunnerUserId!.Value, Title, content, request.EvidenceLinks, ComplaintCategory.Organization);
 
         await reports.AddAsync(report, cancellationToken);
         await complaints.AddAsync(complaint, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         await eventBus.PublishAsync(
-            new EventReportSubmittedIntegrationEvent(report.Id, race.Id, race.Name, registration.UserId,
+            new EventReportSubmittedIntegrationEvent(report.Id, race.Id, race.Name, registration.RunnerUserId!.Value,
                 EventReportCategories.ToApi(report.Category)),
             cancellationToken);
-        await EventAudit.PublishAsync(eventBus, EventAudit.PrizeNotReceivedReported, registration.UserId,
+        await EventAudit.PublishAsync(eventBus, EventAudit.PrizeNotReceivedReported, registration.RunnerUserId!.Value,
             "PrizeAward", award.Id,
             new { award.EventId, registrationId = registration.Id, reportId = report.Id, complaintId = complaint.Id },
             cancellationToken);

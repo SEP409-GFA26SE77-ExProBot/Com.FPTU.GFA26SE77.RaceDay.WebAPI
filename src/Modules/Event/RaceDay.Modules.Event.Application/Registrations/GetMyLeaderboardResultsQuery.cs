@@ -42,11 +42,11 @@ public sealed class GetMyLeaderboardResultsQueryHandler(
         var userId = currentUser.UserId.Value;
 
         // 1. Lấy danh sách lượt đăng ký của Runner đang đăng nhập
-        var myRegistrations = await registrations.ListByUserAsync(userId, cancellationToken);
+        var myRegistrations = await registrations.ListByRunnerAsync(userId, cancellationToken);
 
         // 2. Chỉ lấy các lượt đăng ký đã hoàn thành (Finished)
         var finishedRegistrations = myRegistrations
-            .Where(r => r.Status == RegistrationStatus.Finished && r.RaceStatus == RaceStatus.Finished && r.ResultSeconds.HasValue)
+            .Where(r => !r.TicketSuspended && r.Status == RegistrationStatus.Finished && r.RaceStatus == RaceStatus.Finished && r.ResultSeconds.HasValue)
             .Where(r => request.EventId is null || r.EventId == request.EventId)
             .Where(r => request.DistanceId is null || r.DistanceId == request.DistanceId)
             .Where(r => LeaderboardRanking.MatchesGender(r.Gender, request.Gender))

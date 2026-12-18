@@ -125,7 +125,8 @@ public class EventHandlerWorkflowTests
         regs.ExistsForUserDistanceAsync(race.Id, distanceId, UserId, Arg.Any<CancellationToken>()).Returns(false);
         current.UserId.Returns(UserId);
 
-        var result = await new CreateRegistrationCommandHandler(events, regs, current, uow, bus, EmptyConfig())
+        var result = await new CreateRegistrationCommandHandler(events, regs, current, uow, bus, EmptyConfig(),
+            accounts: RegistrationGroupTests.VerifiedAccounts(UserId))
             .Handle(new CreateRegistrationCommand(
                 race.Id, distanceId, "Runner", "r@raceday.vn", "0901111222",
                 new DateOnly(1998, 5, 1), "Male", "001", 170, 60, "A+",

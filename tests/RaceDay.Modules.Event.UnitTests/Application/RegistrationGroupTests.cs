@@ -4,12 +4,14 @@ using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Iam.Application.Abstractions;
+using RaceDay.Modules.Iam.Domain.Users;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.UnitTests.Application;
 
-/// <summary>Đăng ký nhóm: đăng ký hộ không cần tài khoản, 1 CCCD 1 cự ly / giải, giữ chỗ all-or-nothing.</summary>
+/// <summary>Đăng ký nhóm: nhận vé qua email cho mọi giải, 1 CCCD 1 cự ly / giải, giữ chỗ all-or-nothing.</summary>
 public class RegistrationGroupTests
 {
     [Fact]
@@ -48,8 +50,24 @@ public class RegistrationGroupTests
     }
 
     internal static GroupMemberInput Member(Guid distanceId, string idNumber, bool isSelf = false, string name = "Khách") => new(
-        distanceId, isSelf, name, "k@example.com", "0901111222", new DateOnly(1995, 1, 1), "Nam", idNumber,
+        distanceId, isSelf, name, $"member-{Guid.NewGuid():N}@example.com", "0901111222", new DateOnly(1995, 1, 1), "Nam", idNumber,
         170, 60, "O+", "Ba", "0912345678", null, "M", null, ["none"], null, null);
+
+    internal static IConfiguration ClaimConfig()
+        => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Event:TicketClaim:WebOrigin"] = "https://raceday.test",
+            ["Event:TicketClaim:SigningKey"] = "unit-test-claim-key-at-least-32-characters"
+        }).Build();
+
+    internal static IUserRepository VerifiedAccounts(Guid ownerId)
+    {
+        var user = User.Create("owner@example.com", "owner", "hash", "Owner", Guid.NewGuid());
+        user.ConfirmEmailVerification();
+        var users = Substitute.For<IUserRepository>();
+        users.GetByIdAsync(ownerId, Arg.Any<CancellationToken>()).Returns(user);
+        return users;
+    }
 
     private sealed record Ctx(
         RaceEvent Race,
@@ -76,12 +94,12 @@ public class RegistrationGroupTests
         current.UserId.Returns(OwnerId);
         var handler = new CreateRegistrationGroupCommandHandler(
             events, regs, groups, current, uow, Substitute.For<IEventBus>(),
-            new ConfigurationBuilder().Build());
+            ClaimConfig(), accounts: VerifiedAccounts(OwnerId));
         return new Ctx(race, events, regs, groups, uow, handler);
     }
 
     [Fact]
-    public async Task Creates_One_Registration_Per_Member_With_Group_Total()
+    public async Task Creates_Group_Claim_For_Event_Without_Allowlist()
     {
         var ctx = Setup();
         var d10 = ctx.Race.Distances.First(d => d.Name == "10KM").Id;
@@ -103,6 +121,9 @@ public class RegistrationGroupTests
         Assert.Equal([false, true, true], added.Select(r => r.IsProxy));
         Assert.Equal("079000000003", added[2].IdNumberNormalized);
         Assert.All(added, r => Assert.True(r.HasSlotHold));
+        Assert.All(added, r => Assert.True(r.RequiresTicketClaim));
+        Assert.Equal("owner@example.com", added[0].RecipientEmailNormalized);
+        Assert.Empty(ClaimConfig().GetSection("Event:TicketClaim:EventIds").GetChildren());
         await ctx.Groups.Received(1).AddAsync(Arg.Any<RegistrationGroup>(), Arg.Any<CancellationToken>());
         await ctx.Uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }

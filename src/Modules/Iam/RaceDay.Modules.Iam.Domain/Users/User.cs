@@ -21,6 +21,9 @@ public sealed class User : AggregateRoot
     public Gender Gender { get; private set; } = Gender.Unknown;
     public UserStatus Status { get; private set; } = UserStatus.Pending;
     public bool EmailVerified { get; private set; }
+    public bool CreatedFromTicketClaim { get; private set; }
+
+    public void ProtectTicketClaimCredentials() => CreatedFromTicketClaim = true;
     /// <summary>Tài khoản cấp bởi BTC/admin — nhắc đổi mật khẩu sau lần đăng nhập đầu.</summary>
     public bool MustChangePassword { get; private set; }
     public DateTime CreatedAt { get; private set; }

@@ -21,7 +21,10 @@ public sealed record CheckInPreviewDto(
     string? ShirtSize,
     string? ShirtColor,
     Guid? GroupId = null,
-    bool IsProxy = false);
+    bool IsProxy = false,
+    bool RequiresTicketClaim = false,
+    bool CanConfirmPresence = true,
+    DateTime? KitCollectedAtUtc = null);
 
 public sealed record PreviewCheckInQuery(Guid EventId, string? Bib, string? QrPayload, string? IdNumber = null)
     : IRequest<CheckInPreviewDto>;
@@ -51,9 +54,10 @@ public sealed class PreviewCheckInQueryHandler(
         var distance = race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId);
         return new CheckInPreviewDto(
             reg.Id, reg.EventId, reg.BibNumber, reg.FullName, reg.IdNumber,
-            RegistrationDtoMapper.ToApiStatus(reg.Status), reg.CheckedInAtUtc is not null, reg.CheckedInAtUtc,
+            RegistrationDtoMapper.ToApiStatus(reg.Status), reg.AttendanceAtUtc is not null, reg.AttendanceAtUtc,
             distance is null ? null : $"{distance.Type} · {distance.Name}", distance?.DistanceKm,
             reg.ShirtType, reg.ShirtSize, reg.ShirtColor,
-            reg.GroupId, reg.IsProxy);
+            reg.GroupId, reg.IsProxy, reg.RequiresTicketClaim,
+            !reg.RequiresTicketClaim || reg.CanUseClaimedTicket, reg.KitCollectedAtUtc);
     }
 }

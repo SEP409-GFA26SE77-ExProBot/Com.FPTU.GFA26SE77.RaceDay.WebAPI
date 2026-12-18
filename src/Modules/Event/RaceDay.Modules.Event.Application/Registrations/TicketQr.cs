@@ -21,7 +21,13 @@ public static class TicketQr
         _key = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), "raceday-ticket-qr"u8);
     }
 
-    public static object Payload(EventRegistration reg, EventDistance? distance) => new
+    public static object Payload(EventRegistration reg, EventDistance? distance) => reg.RequiresTicketClaim
+        ? new
+        {
+            registration_id = reg.Id, event_id = reg.EventId, bib = reg.BibNumber,
+            revision = reg.TicketRevision, sig = ClaimSignature(reg)
+        }
+        : new
     {
         user_id = reg.UserId,
         bib = reg.BibNumber,
@@ -29,6 +35,16 @@ public static class TicketQr
         distance = distance?.DistanceKm ?? 0,
         sig = Sign(reg.EventId, reg.BibNumber ?? string.Empty, reg.UserId)
     };
+
+    private static string ClaimSignature(EventRegistration reg)
+    {
+        var data = Encoding.UTF8.GetBytes($"v2|{reg.EventId:N}|{reg.Id:N}|{reg.BibNumber}|{reg.TicketRevision:N}|{reg.ParticipantUserId:N}");
+        return Convert.ToHexStringLower(HMACSHA256.HashData(_key, data).AsSpan(0, 16));
+    }
+
+    public static bool IsClaimValid(EventRegistration reg, string? signature)
+        => signature is not null && CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(ClaimSignature(reg)), Encoding.ASCII.GetBytes(signature));
 
     public static string Sign(Guid eventId, string bib, Guid userId)
     {
