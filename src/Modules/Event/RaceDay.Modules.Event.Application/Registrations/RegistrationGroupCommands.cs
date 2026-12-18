@@ -87,7 +87,7 @@ public static class RegistrationGroupMapper
         {
             EventDistance? d = null;
             try { d = race?.GetDistance(m.DistanceId); } catch (DomainException) { /* cự ly đã xoá */ }
-            return RegistrationDtoMapper.ToDto(m, race, d);
+            return RegistrationDtoMapper.ToDto(m, race, d, groupSummary: m.RequiresTicketClaim);
         }).ToList();
 
         var holds = members
@@ -209,7 +209,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IConfiguration configuration,
-    IUserContactQuery? userContacts = null) : IRequestHandler<CreateRegistrationGroupCommand, RegistrationGroupDto>
+    IUserContactQuery? userContacts = null,
+    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null) : IRequestHandler<CreateRegistrationGroupCommand, RegistrationGroupDto>
 {
     public async Task<RegistrationGroupDto> Handle(CreateRegistrationGroupCommand request, CancellationToken cancellationToken)
     {
@@ -218,7 +219,18 @@ public sealed class CreateRegistrationGroupCommandHandler(
             ?? throw new DomainException("Không tìm thấy giải.");
         race.EnsureAcceptsRegistration();
 
+        TicketClaimPolicy.EnsureConfigured(configuration);
         var members = request.Members;
+        if (members.Any(m => m.IsSelf))
+        {
+            var account = accounts is null ? null : await accounts.GetByIdAsync(userId, cancellationToken);
+            if (account is not { EmailVerified: true })
+                throw new DomainException("Bạn cần xác thực email tài khoản trước khi đăng ký.");
+            members = members.Select(m => m.IsSelf ? m with { Email = account.Email } : m).ToList();
+        }
+        var emails = members.Select(m => TicketClaimPolicy.Normalize(m.Email)).ToArray();
+        if (emails.Distinct().Count() != emails.Length)
+            throw new DomainException("Mỗi VĐV trong nhóm cần một email riêng.");
         if (members.Count(m => m.IsSelf) > 1)
         {
             throw new DomainException("Chỉ một người trong nhóm được đánh dấu là chính bạn.");
@@ -297,6 +309,9 @@ public sealed class CreateRegistrationGroupCommandHandler(
 
         // Giữ đủ N chỗ hoặc không giữ chỗ nào.
         // Giữ chỗ TRƯỚC khi nhả đơn cũ: lỗi hết chỗ thì đơn cũ còn nguyên (không trừ RegisteredCount mà không lưu hủy).
+        await TicketClaimPolicy.EnsureAvailableAsync(registrations, race.Id, emails,
+            ownUnpaid.Select(r => r.Id).ToHashSet(), cancellationToken);
+
         var reserved = new List<Guid>();
         foreach (var m in members)
         {
@@ -365,6 +380,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
                 request.LiabilityAccepted,
                 group.Id,
                 isProxy: !m.IsSelf);
+
+            reg.RequireTicketClaim(emails[i]);
 
             var quoted = TicketPricingResolver.Resolve(race.TicketPricingJson, distance.Name, distance.Price);
             reg.LockQuotedPrice(quoted.Price, quoted.PhaseKey, quoted.PhaseName);

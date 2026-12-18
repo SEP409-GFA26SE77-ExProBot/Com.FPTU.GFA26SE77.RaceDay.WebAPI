@@ -80,7 +80,10 @@ public sealed record KitConfirmationDto(
     string? ProxyName);
 
 /// <summary>Staff confirm the kit was handed over, after the check-in scan. Same access as POST /check-in.</summary>
-public sealed record ConfirmKitCollectedCommand(Guid EventId, Guid RegistrationId) : IRequest<KitConfirmationDto>;
+public sealed record KitHandoverRequest(string? ProxyName, string? ProxyIdNumber, string? OutsideWindowReason);
+
+public sealed record ConfirmKitCollectedCommand(Guid EventId, Guid RegistrationId, KitHandoverRequest? Handover = null)
+    : IRequest<KitConfirmationDto>;
 
 public sealed class ConfirmKitCollectedCommandHandler(
     IRaceEventRepository events,
@@ -110,7 +113,19 @@ public sealed class ConfirmKitCollectedCommandHandler(
             throw new DomainException("Đăng ký không thuộc giải này.");
         }
 
-        var firstTime = reg.ConfirmKitCollected(userId, DateTime.UtcNow);
+        var now = DateTime.UtcNow;
+        if (reg.RequiresTicketClaim && (request.Handover is null || race.Status == RaceEventStatus.Cancelled))
+            throw new DomainException("Cần xác nhận phát kit bằng giao diện mới.");
+        var reason = request.Handover?.OutsideWindowReason?.Trim();
+        if (reg.RequiresTicketClaim && !currentUser.IsAdmin && race.OrganizerUserId != userId
+            && !RaceDay.Modules.Event.Application.KitPickup.KitPickupPolicy.Resolve(race).Contains(now)
+            && string.IsNullOrWhiteSpace(reason))
+            throw new DomainException("Nhập lý do phát kit ngoài giờ.",
+                RaceDay.Modules.Event.Application.KitPickup.KitPickupPolicy.OutsideWindowCode);
+        if (reason?.Length > EventRegistration.KitReasonMaxLength)
+            throw new DomainException("Lý do phát ngoài giờ quá dài.");
+        var proxyId = CheckInRegistrationCommandHandler.NormalizeIdNumber(request.Handover?.ProxyIdNumber);
+        var firstTime = reg.ConfirmKitCollected(userId, now, request.Handover?.ProxyName, proxyId, reason);
         if (firstTime)
         {
             registrations.Update(reg);
@@ -146,7 +161,7 @@ public sealed class ReportKitNotReceivedCommandHandler(
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
         var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy đăng ký.");
-        if (reg.UserId != userId)
+        if (reg.RunnerUserId != userId)
         {
             throw new DomainException("Không tìm thấy đăng ký.");
         }

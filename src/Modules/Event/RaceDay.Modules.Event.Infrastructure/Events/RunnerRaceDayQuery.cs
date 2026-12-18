@@ -16,7 +16,7 @@ public sealed class RunnerRaceDayQuery(EventDbContext db) : IRunnerRaceDayQuery
         var row = await (
             from reg in db.Registrations.AsNoTracking()
             join ev in db.RaceEvents.AsNoTracking() on reg.EventId equals ev.Id
-            where reg.UserId == runnerUserId
+            where (reg.RequiresTicketClaim ? reg.ParticipantUserId == runnerUserId && !reg.TicketSuspended : reg.UserId == runnerUserId)
                   && (reg.Status == RegistrationStatus.Confirmed || reg.Status == RegistrationStatus.Finished)
                   && (ev.Status == RaceEventStatus.RegistrationOpen
                       || ev.Status == RaceEventStatus.Closed
@@ -43,7 +43,7 @@ public sealed class RunnerRaceDayQuery(EventDbContext db) : IRunnerRaceDayQuery
         var row = await (
             from reg in db.Registrations.AsNoTracking()
             join ev in db.RaceEvents.AsNoTracking() on reg.EventId equals ev.Id
-            where reg.UserId == runnerUserId
+            where (reg.RequiresTicketClaim ? reg.ParticipantUserId == runnerUserId && !reg.TicketSuspended : reg.UserId == runnerUserId)
                   && reg.EventId == eventId
                   && (reg.Status == RegistrationStatus.Confirmed || reg.Status == RegistrationStatus.Finished)
             select new { reg, ev }

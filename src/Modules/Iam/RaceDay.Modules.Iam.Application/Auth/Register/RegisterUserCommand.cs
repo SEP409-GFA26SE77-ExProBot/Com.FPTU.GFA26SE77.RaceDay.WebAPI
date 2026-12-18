@@ -17,7 +17,11 @@ public sealed record RegisterUserCommand(
     string FullName,
     string? Phone,
     DateOnly? DateOfBirth,
-    GenderDto Gender) : IRequest<RegisterUserResult>;
+    GenderDto Gender) : IRequest<RegisterUserResult>
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool InvitationOnly { get; init; }
+}
 
 public sealed record RegisterUserResult(Guid UserId, string Username, string Message);
 
@@ -54,7 +58,7 @@ public sealed class RegisterUserCommandHandler(
         if (existingEmail is not null)
         {
             // Verified (or locked) → block. Unverified Pending → replace info + gửi OTP mới.
-            if (existingEmail.EmailVerified || existingEmail.Status == UserStatus.Locked)
+            if (request.InvitationOnly || existingEmail.CreatedFromTicketClaim || existingEmail.EmailVerified || existingEmail.Status == UserStatus.Locked)
             {
                 throw new DomainException("Email đã được đăng ký.");
             }
@@ -108,6 +112,7 @@ public sealed class RegisterUserCommandHandler(
             request.Gender.ToDomain(),
             UserStatus.Pending);
 
+        if (request.InvitationOnly) user.ProtectTicketClaimCredentials();
         await users.AddAsync(user, cancellationToken);
         await eventBus.PublishAsync(
             new UserCreatedIntegrationEvent(user.Id, user.Email, user.Username, user.FullName),
