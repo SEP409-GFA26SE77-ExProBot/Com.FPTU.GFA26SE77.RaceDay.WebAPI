@@ -12,6 +12,17 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 /// <summary>Đăng ký nhóm: đăng ký hộ không cần tài khoản, 1 CCCD 1 cự ly / giải, giữ chỗ all-or-nothing.</summary>
 public class RegistrationGroupTests
 {
+    [Fact]
+    public void RefundingAllMembersCancelsPaidGroup()
+    {
+        var group = RegistrationGroup.Create(Guid.NewGuid(), Guid.NewGuid(), 2);
+        group.MarkPaid();
+        group.MarkCancelledAfterRefund();
+        group.MarkCancelledAfterRefund();
+        Assert.Equal(RegistrationGroupStatus.Cancelled, group.Status);
+        Assert.False(group.IsPaidAny);
+    }
+
     private static readonly Guid OrganizerId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     internal static readonly Guid OwnerId = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
 

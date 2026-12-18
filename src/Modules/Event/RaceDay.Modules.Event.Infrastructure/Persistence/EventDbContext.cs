@@ -31,6 +31,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<PackageCapacityOption> PackageCapacityOptions
         => Set<PackageCapacityOption>();
     public DbSet<EventStaffMember> StaffMembers => Set<EventStaffMember>();
+    public DbSet<OrganizerStaff> OrganizerStaffProfiles => Set<OrganizerStaff>();
     public DbSet<EventComplaint> Complaints => Set<EventComplaint>();
     public DbSet<EventSupplyItem> SupplyItems => Set<EventSupplyItem>();
     public DbSet<EventSuspension> Suspensions => Set<EventSuspension>();
@@ -94,6 +95,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.KitPickupClosesAt).HasColumnType("timestamp without time zone");
             entity.Property(x => x.KitPickupLocation).HasMaxLength(RaceEvent.KitPickupLocationMaxLength);
             entity.Property(x => x.RejectionReason).HasMaxLength(1000);
+            entity.Property(x => x.CancellationReason).HasMaxLength(RaceEvent.CancellationReasonMaxLength);
 
             entity.Property(x => x.PackagePurchaseId);
             entity.Property(x => x.PackageExpiresAtUtc);
@@ -602,7 +604,45 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Ignore(x => x.DomainEvents);
         });
 
-        // EventStaffMember
+        // Hồ sơ nhân sự thuộc Organizer (1 email = 1 nhân sự, role cố định)
+        modelBuilder.Entity<OrganizerStaff>(entity =>
+        {
+            entity.ToTable("organizer_staff");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Email)
+                .HasMaxLength(OrganizerStaff.MaxEmailLength)
+                .IsRequired();
+
+            entity.Property(x => x.Role)
+                .HasConversion<string>()
+                .HasMaxLength(40);
+
+            entity.Property(x => x.Status)
+                .HasConversion<string>()
+                .HasMaxLength(40);
+
+            entity.Property(x => x.FullName)
+                .HasMaxLength(OrganizerStaff.MaxFullNameLength)
+                .IsRequired();
+
+            entity.Property(x => x.Phone).HasMaxLength(OrganizerStaff.MaxPhoneLength);
+
+            // Email được giải phóng khi hồ sơ Removed (Organizer khác thêm lại được).
+            entity.HasIndex(x => x.Email)
+                .IsUnique()
+                .HasFilter("\"Status\" <> 'Removed'");
+
+            entity.HasIndex(x => x.UserId)
+                .IsUnique()
+                .HasFilter("\"UserId\" IS NOT NULL AND \"Status\" <> 'Removed'");
+
+            entity.HasIndex(x => new { x.OrganizerUserId, x.Status });
+
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        // Phân công một hồ sơ nhân sự vào một giải
         modelBuilder.Entity<EventStaffMember>(entity =>
         {
             entity.ToTable("event_staff_members");
@@ -616,15 +656,6 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasConversion<string>()
                 .HasMaxLength(40);
 
-            entity.Property(x => x.FullName)
-                .HasMaxLength(100)
-                .IsRequired();
-
-            entity.Property(x => x.Email)
-                .HasMaxLength(100)
-                .IsRequired();
-
-            entity.Property(x => x.Phone).HasMaxLength(30);
             entity.Property(x => x.StationId).HasMaxLength(120);
             entity.Property(x => x.StationLabel).HasMaxLength(300);
             entity.Property(x => x.StationsJson)
@@ -633,15 +664,21 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .IsRequired();
 
             entity.HasIndex(x => x.EventId);
+            entity.HasIndex(x => x.OrganizerStaffId);
+            entity.HasIndex(x => x.UserId);
 
             entity.HasIndex(x => new
             {
                 x.EventId,
-                x.Role,
-                x.Email
+                x.OrganizerStaffId
             })
                 .IsUnique()
                 .HasFilter("\"Status\" <> 'Revoked'");
+
+            entity.HasOne<OrganizerStaff>()
+                .WithMany()
+                .HasForeignKey(x => x.OrganizerStaffId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             entity.Ignore(x => x.DomainEvents);
         });

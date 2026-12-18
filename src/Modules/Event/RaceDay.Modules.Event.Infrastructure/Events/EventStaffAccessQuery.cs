@@ -10,17 +10,20 @@ public sealed class EventStaffAccessQuery(EventDbContext db) : IEventStaffAccess
     public async Task<IReadOnlyList<PositioningStaffAssignment>> ListActiveAsync(
         Guid eventId, Guid? userId, CancellationToken cancellationToken = default)
     {
-        var members = await db.StaffMembers.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.UserId.HasValue
-                && (userId == null || x.UserId == userId) && x.Status == EventStaffStatus.Active)
+        var rows = await (
+                from member in db.StaffMembers.AsNoTracking()
+                join profile in db.OrganizerStaffProfiles.AsNoTracking() on member.OrganizerStaffId equals profile.Id
+                where member.EventId == eventId && member.UserId.HasValue
+                      && (userId == null || member.UserId == userId) && member.Status == EventStaffStatus.Active
+                select new { member, profile.FullName })
             .ToListAsync(cancellationToken);
 
-        return members.Select(member => new PositioningStaffAssignment(
-            member.Id,
-            member.UserId!.Value,
-            member.FullName,
-            member.Role == EventStaffRole.Photographer ? "photographer" : "race-staff",
-            member.GetStations().Select(station => new PositioningStaffStation(station.StationId, station.StationLabel)).ToArray())).ToArray();
+        return rows.Select(row => new PositioningStaffAssignment(
+            row.member.Id,
+            row.member.UserId!.Value,
+            row.FullName,
+            row.member.Role == EventStaffRole.Photographer ? "photographer" : "race-staff",
+            row.member.GetStations().Select(station => new PositioningStaffStation(station.StationId, station.StationLabel)).ToArray())).ToArray();
     }
 
     public Task<bool> IsActivePhotographerAsync(

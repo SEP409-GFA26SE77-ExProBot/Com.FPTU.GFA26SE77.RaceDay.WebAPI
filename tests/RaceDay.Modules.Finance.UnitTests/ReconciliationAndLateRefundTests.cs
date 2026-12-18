@@ -17,7 +17,7 @@ using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Finance.UnitTests;
 
-public sealed class ReconciliationAndLateRefundTests
+public sealed partial class ReconciliationAndLateRefundTests
 {
     [Fact]
     public async Task PayoutConfirmationRetryDoesNotDebitTwice()
@@ -63,6 +63,36 @@ public sealed class ReconciliationAndLateRefundTests
         Assert.Equal(RefundRequestStatus.Requested, created.Status);
         Assert.Equal(450_000m, created.RefundAmount);
         Assert.Equal(100m, created.RefundPercent);
+    }
+
+    [Fact]
+    public async Task EventCancelledRefundHandler_Creates_Full_Refund_Per_Paid_Ticket_For_Manager()
+    {
+        var refunds = new InMemoryRefundRepo();
+        var eventId = Guid.NewGuid();
+        var paidReg = Guid.NewGuid();
+        var freeReg = Guid.NewGuid();
+        var paymentId = Guid.NewGuid();
+        var payments = new FakePaymentFinancePort(
+        [
+            new PaymentReconcileInfo(paymentId, paidReg, Guid.NewGuid(), 1, 500_000m, "VND", "Paid", "PayOS", "gw-1", DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow, true, false)
+        ]);
+        var handler = new EventCancelledRefundHandler(
+            refunds, payments, new StubFinanceUow(), NullLogger<EventCancelledRefundHandler>.Instance);
+        var evt = new RaceEventCancelledIntegrationEvent(
+            eventId, "Giải test", Guid.NewGuid(), "Không được cấp phép", [paidReg, freeReg]);
+
+        await handler.Handle(new IntegrationEventOccurred(evt), default);
+        await handler.Handle(new IntegrationEventOccurred(evt), default);
+
+        var created = Assert.Single(refunds.Items);
+        Assert.Equal(paymentId, created.PaymentId);
+        Assert.Equal(eventId, created.EventId);
+        Assert.Equal(500_000m, created.RefundAmount);
+        Assert.Equal(100m, created.RefundPercent);
+        Assert.Equal(RefundRequestStatus.Requested, created.Status);
+        Assert.False(created.HasBankAccount);
+        Assert.StartsWith(EventCancelledRefundHandler.ReasonPrefix, created.Reason);
     }
 
     [Fact]
@@ -405,7 +435,8 @@ public sealed class ReconciliationAndLateRefundTests
     private sealed class FakeEventFinanceQuery(
         IReadOnlyList<EventFinanceInfo> events,
         IReadOnlyList<EventRegistrationReconcileInfo> regs,
-        RegistrationFinanceInfo? singleReg = null) : IEventFinanceQuery
+        RegistrationFinanceInfo? singleReg = null,
+        IReadOnlyList<RegistrationFinanceInfo>? groupRegs = null) : IEventFinanceQuery
     {
         public Task<EventFinanceInfo?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default)
             => Task.FromResult(events.FirstOrDefault(x => x.EventId == eventId));
@@ -414,22 +445,27 @@ public sealed class ReconciliationAndLateRefundTests
         public Task<IReadOnlyList<EventFinanceInfo>> ListAllEventsAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(events);
         public Task<RegistrationFinanceInfo?> GetRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default)
-            => Task.FromResult(singleReg);
+            => Task.FromResult(groupRegs?.FirstOrDefault(x => x.RegistrationId == registrationId) ?? singleReg);
         public Task<IReadOnlyList<Guid>> ListPaidEligibleRegistrationIdsAsync(Guid eventId, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<Guid>>(regs.Select(r => r.RegistrationId).ToList());
         public Task<IReadOnlyList<EventRegistrationReconcileInfo>> ListEventRegistrationsForReconciliationAsync(Guid eventId, CancellationToken cancellationToken = default)
             => Task.FromResult(regs);
     }
 
-    private sealed class FakePaymentFinancePort(IReadOnlyList<PaymentReconcileInfo> orders) : IPaymentFinancePort
+    private sealed class FakePaymentFinancePort(
+        IReadOnlyList<PaymentReconcileInfo> orders,
+        IReadOnlyList<PaymentFinanceInfo>? groupPayments = null) : IPaymentFinancePort
     {
         public Task<PaymentFinanceInfo?> GetByIdAsync(Guid paymentId, CancellationToken cancellationToken = default)
         {
+            if (groupPayments?.FirstOrDefault(x => x.PaymentId == paymentId) is { } groupPayment)
+                return Task.FromResult<PaymentFinanceInfo?>(groupPayment);
             var o = orders.FirstOrDefault(x => x.PaymentId == paymentId);
             return Task.FromResult(o is null ? null : new PaymentFinanceInfo(o.PaymentId, o.RegistrationId, o.UserId, o.Amount, o.Currency, o.Status, o.PaidAtUtc));
         }
         public Task<PaymentFinanceInfo?> GetPaidByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default)
-            => GetByIdAsync(orders.FirstOrDefault(x => x.RegistrationId == registrationId && x.Status == "Paid")?.PaymentId ?? Guid.Empty, cancellationToken);
+            => GetByIdAsync(groupPayments?.FirstOrDefault(x => x.GroupItems is null && x.RegistrationId == registrationId && x.Status == "Paid")?.PaymentId
+                ?? orders.FirstOrDefault(x => x.RegistrationId == registrationId && x.Status == "Paid")?.PaymentId ?? Guid.Empty, cancellationToken);
         public Task<PaymentFinanceInfo?> GetSettledByRegistrationAsync(Guid registrationId, CancellationToken cancellationToken = default) => Task.FromResult<PaymentFinanceInfo?>(null);
         public int ManualRefundCalls { get; private set; }
         public Task RecordManualRefundAsync(Guid paymentId, Guid refundId, decimal refundAmount, string receiptUrl, CancellationToken cancellationToken = default)

@@ -29,11 +29,14 @@ public sealed class OrganizerDashboardReader(EventDbContext db) : IOrganizerDash
         var displayStatuses = rows.Select(e =>
             (e.Status is RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed)
             && (e.EndDate ?? e.EventDate) < today ? RaceEventStatus.Completed : e.Status).ToArray();
+        var staffCount = await db.OrganizerStaffProfiles.AsNoTracking()
+            .CountAsync(x => x.OrganizerUserId == userId && x.Status != OrganizerStaffStatus.Removed, ct);
         return new(rows.Count,
             Enum.GetValues<RaceEventStatus>().Select(s => new DashboardCount(RaceEventDtoMapper.ToApiStatus(s), displayStatuses.Count(status => status == s))).ToArray(),
             rows.Sum(e => e.PendingRegistrations), rows.Sum(e => e.PendingComplaints),
             work.Where(e => upcomingIds.Contains(e.EventId)).OrderBy(e => e.EventDate).ThenBy(e => e.EventId).Take(5).ToArray(),
-            work.Where(e => e.PendingTasks > 0).OrderByDescending(e => e.PendingTasks).ThenBy(e => e.EventId).ToArray(), DateTime.UtcNow);
+            work.Where(e => e.PendingTasks > 0).OrderByDescending(e => e.PendingTasks).ThenBy(e => e.EventId).ToArray(), DateTime.UtcNow,
+            staffCount);
     }
 
     public async Task<EventDashboardDto?> EventAsync(Guid userId, Guid eventId, CancellationToken ct)

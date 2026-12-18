@@ -72,7 +72,9 @@ public sealed class ConfirmRefundTransferCommandHandler(
         var ledger = await ledgers.GetByEventIdAsync(refund.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy sổ cái của giải.");
         ledger.CompleteRefund(refund.RefundAmount);
-        await capacity.CancelForRefundAsync(refund.RegistrationId, cancellationToken);
+        var payment = await payments.GetByIdAsync(refund.PaymentId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giao dịch.");
+        await RefundPaymentScope.CancelAsync(payment, capacity, cancellationToken);
         // Records an external transfer only: never calls the PayOS payout API.
         await payments.RecordManualRefundAsync(refund.PaymentId, refund.Id, refund.RefundAmount,
             refund.ReceiptUrl!, cancellationToken);

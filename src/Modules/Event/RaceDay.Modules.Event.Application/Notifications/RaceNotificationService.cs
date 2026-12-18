@@ -439,6 +439,55 @@ public sealed class RaceNotificationService(
     }
 
     /// <summary>
+    /// BTC huỷ giải: email từng VĐV đã đăng ký thành công (chờ duyệt / đã xác nhận) kèm link tới vé,
+    /// push + hộp thư cho chủ tài khoản. Chống gửi trùng theo (giải, đơn đăng ký).
+    /// </summary>
+    public async Task NotifyEventCancelledAsync(
+        RaceEvent race,
+        IReadOnlyList<EventRegistration> targets,
+        string userWebBase,
+        DateTime utcNow,
+        CancellationToken ct)
+    {
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        var candidateKeys = targets
+            .Select(r => (Reg: r, Key: $"event-cancelled:{race.Id}:reg-{r.Id:N}"))
+            .ToList();
+        var alreadySent = await dispatchStore.ListSentKeysAsync(candidateKeys.Select(x => x.Key).ToList(), ct);
+        var pushedUsers = new HashSet<Guid>();
+
+        foreach (var (reg, key) in candidateKeys)
+        {
+            if (!alreadySent.Add(key))
+            {
+                continue;
+            }
+
+            var ticketUrl = $"{userWebBase.TrimEnd('/')}/my-registrations/{reg.Id}";
+            if (IsDeliverableEmail(reg.Email))
+            {
+                await TrySendEmailAsync(
+                    EventNotificationTemplates.EventCancelledEmail(race, reg, reg.QuotedAmount ?? race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId)?.Price, ticketUrl),
+                    "event_cancelled",
+                    race.Id,
+                    ct);
+            }
+
+            // Đơn đăng ký hộ dùng chung UserId của chủ nhóm: chỉ push một lần cho mỗi tài khoản.
+            if (pushedUsers.Add(reg.UserId))
+            {
+                await TrySendPushAsync(reg.UserId, EventNotificationTemplates.EventCancelledPush(race, reg), ct);
+            }
+
+            await dispatchStore.RecordSentAsync(key, race.Id, reg.UserId, "event_cancelled", "email+fcm", utcNow, ct);
+        }
+    }
+
+    /// <summary>
     /// Người nhận trong khóa chống gửi trùng: đơn chính chủ giữ khóa theo UserId (như cũ);
     /// đơn đăng ký hộ dùng chung UserId của chủ nhóm nên phải khóa theo từng đơn.
     /// </summary>

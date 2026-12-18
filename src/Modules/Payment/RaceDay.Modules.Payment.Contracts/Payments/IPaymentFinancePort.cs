@@ -30,7 +30,9 @@ public sealed record PaymentFinanceInfo(
     decimal Amount,
     string Currency,
     string Status,
-    DateTime? PaidAtUtc);
+    DateTime? PaidAtUtc,
+    Guid? ParentPaymentId = null,
+    IReadOnlyList<PaymentFinanceInfo>? GroupItems = null);
 
 public sealed record PaymentReconcileInfo(
     Guid PaymentId,

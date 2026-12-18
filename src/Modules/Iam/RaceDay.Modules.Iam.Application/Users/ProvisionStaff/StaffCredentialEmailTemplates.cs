@@ -153,6 +153,199 @@ public static class StaffCredentialEmailTemplates
         return new EmailMessage(notifyEmail, subject, html, plain);
     }
 
+    /// <summary>Organizer khác thêm lại tài khoản đã được giải phóng. Không kèm mật khẩu.</summary>
+    public static EmailMessage AddedToOrganizer(
+        string notifyEmail,
+        string fullName,
+        string roleName,
+        string username,
+        string? organizerName,
+        string loginUrl)
+    {
+        var roleLabel = FormatRoleLabel(roleName);
+        var team = string.IsNullOrWhiteSpace(organizerName) ? "một ban tổ chức mới" : $"ban tổ chức {organizerName.Trim()}";
+        var subject = "[RaceDay] Bạn đã được thêm vào ban tổ chức";
+        var safeUrl = SafeUrl(loginUrl);
+        var plain =
+            $"""
+            RaceDay — Bạn đã được thêm vào {team}
+
+            Xin chào {fullName},
+
+            Tài khoản nhân sự {roleLabel} của bạn đã được thêm vào {team}. Bạn tiếp tục dùng tài khoản và mật khẩu hiện có.
+
+            Tên đăng nhập: {username}
+            Cổng đăng nhập: {safeUrl}
+
+            Nếu quên mật khẩu, hãy nhờ ban tổ chức đặt lại.
+
+            — Đội ngũ RaceDay
+            """;
+        var rows = new List<string>
+        {
+            Row("Vai trò", roleLabel),
+            Row("Tên đăng nhập", username),
+            Row("Cổng đăng nhập", safeUrl)
+        };
+        var html = Wrap(
+            subject: subject,
+            eyebrow: "NHÂN SỰ · RACE DAY",
+            headline: "Bạn đã được thêm vào ban tổ chức",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(fullName)}</strong>, tài khoản nhân sự của bạn đã được thêm vào <strong style=\"color:#ea580c;\">{Esc(team)}</strong>. Bạn tiếp tục dùng tài khoản và mật khẩu hiện có.",
+            bodyHtml:
+            $"""
+            {InfoTable(rows)}
+
+            {LoginCtaButton(safeUrl, "Đăng nhập")}
+            """);
+        return new EmailMessage(notifyEmail, subject, html, plain);
+    }
+
+    /// <summary>Được phân công vào giải. Không kèm mật khẩu.</summary>
+    public static EmailMessage EventAssigned(
+        string notifyEmail,
+        string fullName,
+        string eventName,
+        string eventDates,
+        string? startTime,
+        string stationLabel,
+        string? username,
+        string loginUrl)
+    {
+        var subject = $"[RaceDay] Phân công nhân sự: {eventName}";
+        var safeUrl = SafeUrl(loginUrl);
+        var rows = new List<string>
+        {
+            Row("Giải đấu", eventName),
+            Row("Ngày diễn ra", eventDates)
+        };
+        if (!string.IsNullOrWhiteSpace(startTime))
+        {
+            rows.Add(Row("Giờ xuất phát", startTime));
+        }
+        rows.Add(Row("Vị trí", stationLabel));
+        if (!string.IsNullOrWhiteSpace(username))
+        {
+            rows.Add(Row("Tên đăng nhập", username));
+        }
+        rows.Add(Row("Cổng đăng nhập", safeUrl));
+
+        var plain =
+            $"""
+            RaceDay — Phân công nhân sự
+
+            Xin chào {fullName},
+
+            Bạn được phân công làm nhân sự cho giải {eventName}.
+            Ngày diễn ra: {eventDates}
+            {(string.IsNullOrWhiteSpace(startTime) ? "" : $"Giờ xuất phát: {startTime}\n")}Vị trí: {stationLabel}
+            {(string.IsNullOrWhiteSpace(username) ? "" : $"Tên đăng nhập: {username}\n")}Cổng đăng nhập: {safeUrl}
+
+            — Đội ngũ RaceDay
+            """;
+        var html = Wrap(
+            subject: subject,
+            eyebrow: "PHÂN CÔNG · RACE DAY",
+            headline: "Bạn được phân công vào giải",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(fullName)}</strong>, ban tổ chức đã phân công bạn cho giải <strong style=\"color:#ea580c;\">{Esc(eventName)}</strong>.",
+            bodyHtml:
+            $"""
+            {InfoTable(rows)}
+
+            {LoginCtaButton(safeUrl, "Đăng nhập")}
+            """);
+        return new EmailMessage(notifyEmail, subject, html, plain);
+    }
+
+    /// <summary>Đổi vị trí trong giải.</summary>
+    public static EmailMessage EventStationChanged(
+        string notifyEmail,
+        string fullName,
+        string eventName,
+        string eventDates,
+        string oldStationLabel,
+        string newStationLabel,
+        string? username)
+    {
+        var subject = $"[RaceDay] Đổi vị trí: {eventName}";
+        var rows = new List<string>
+        {
+            Row("Giải đấu", eventName),
+            Row("Ngày diễn ra", eventDates),
+            Row("Vị trí cũ", oldStationLabel),
+            Row("Vị trí mới", newStationLabel)
+        };
+        if (!string.IsNullOrWhiteSpace(username))
+        {
+            rows.Add(Row("Tên đăng nhập", username));
+        }
+
+        var plain =
+            $"""
+            RaceDay — Đổi vị trí
+
+            Xin chào {fullName},
+
+            Ban tổ chức đã đổi vị trí của bạn ở giải {eventName} ({eventDates}).
+            Vị trí cũ: {oldStationLabel}
+            Vị trí mới: {newStationLabel}
+            {(string.IsNullOrWhiteSpace(username) ? "" : $"Tên đăng nhập: {username}\n")}
+            — Đội ngũ RaceDay
+            """;
+        var html = Wrap(
+            subject: subject,
+            eyebrow: "PHÂN CÔNG · RACE DAY",
+            headline: "Vị trí của bạn đã thay đổi",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(fullName)}</strong>, ban tổ chức đã đổi vị trí của bạn ở giải <strong style=\"color:#ea580c;\">{Esc(eventName)}</strong>.",
+            bodyHtml: InfoTable(rows));
+        return new EmailMessage(notifyEmail, subject, html, plain);
+    }
+
+    /// <summary>Bị gỡ khỏi giải (ban tổ chức gỡ, hoặc giải đổi ngày nên trùng lịch).</summary>
+    public static EmailMessage RemovedFromEvent(
+        string notifyEmail,
+        string fullName,
+        string eventName,
+        string eventDates,
+        string reason)
+    {
+        var subject = $"[RaceDay] Gỡ phân công: {eventName}";
+        var rows = new List<string>
+        {
+            Row("Giải đấu", eventName),
+            Row("Ngày diễn ra", eventDates),
+            Row("Lý do", reason)
+        };
+        var plain =
+            $"""
+            RaceDay — Gỡ phân công
+
+            Xin chào {fullName},
+
+            Bạn không còn là nhân sự của giải {eventName} ({eventDates}).
+            Lý do: {reason}
+
+            — Đội ngũ RaceDay
+            """;
+        var html = Wrap(
+            subject: subject,
+            eyebrow: "PHÂN CÔNG · RACE DAY",
+            headline: "Bạn đã được gỡ khỏi giải",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(fullName)}</strong>, bạn không còn là nhân sự của giải <strong style=\"color:#ea580c;\">{Esc(eventName)}</strong>.",
+            bodyHtml: InfoTable(rows));
+        return new EmailMessage(notifyEmail, subject, html, plain);
+    }
+
+    private static string SafeUrl(string? loginUrl)
+        => string.IsNullOrWhiteSpace(loginUrl) ? "http://localhost:3001" : loginUrl.TrimEnd('/');
+
+    private static string InfoTable(IEnumerable<string> rows) =>
+        $"""
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
+          {string.Join("\n", rows)}
+        </table>
+        """;
+
     private static string FormatRoleLabel(string roleName) => roleName.Trim() switch
     {
         var r when r.Equals("Photographer", StringComparison.OrdinalIgnoreCase) => "Photographer (Nhiếp ảnh sự kiện)",

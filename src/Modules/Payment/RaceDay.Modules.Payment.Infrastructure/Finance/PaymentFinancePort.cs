@@ -21,7 +21,18 @@ public sealed class PaymentFinancePort(
     {
         var p = await db.PaymentOrders.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == paymentId, cancellationToken);
-        return p is null ? null : Map(p);
+        if (p is null) return null;
+        var payment = Map(p);
+        if (p.Purpose != PaymentPurpose.RegistrationGroup) return payment;
+
+        var children = await db.PaymentOrders.AsNoTracking()
+            .Where(x => x.ParentPaymentId == p.Id).OrderBy(x => x.OrderCode).ToListAsync(cancellationToken);
+        // The parent identifies the whole refund; keep one member as the registration/event anchor.
+        return payment with
+        {
+            RegistrationId = children.FirstOrDefault()?.RegistrationId ?? Guid.Empty,
+            GroupItems = children.Select(Map).ToList()
+        };
     }
 
     public async Task<PaymentFinanceInfo?> GetPaidByRegistrationAsync(
@@ -55,25 +66,42 @@ public sealed class PaymentFinancePort(
             .FirstOrDefaultAsync(x => x.Id == paymentId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy payment.");
         var reference = $"manual-refund-{refundId:N}";
-        if (p.Status == PaymentStatus.Refunded)
+        var orders = new List<PaymentOrder> { p };
+        if (p.Purpose == PaymentPurpose.RegistrationGroup)
         {
-            var previous = p.Transactions.SingleOrDefault(x => x.TransactionType == "refund"
-                && x.Status == PaymentTransactionStatus.Succeeded);
-            if (previous?.GatewayTransactionId != reference || previous.Amount != refundAmount)
-                throw new DomainException("Giao dịch đã được hoàn bằng một lệnh khác. Cần đối soát.");
-            using var raw = System.Text.Json.JsonDocument.Parse(previous.RawResponseJson!);
-            if (raw.RootElement.GetProperty("receiptUrl").GetString() != receiptUrl)
-                throw new DomainException("Biên nhận không khớp với lần xác nhận trước. Cần đối soát.");
-            return;
+            var children = await db.PaymentOrders.Include(x => x.Transactions)
+                .Where(x => x.ParentPaymentId == p.Id).ToListAsync(cancellationToken);
+            if (children.Count == 0 || children.Sum(x => x.Amount) != refundAmount || refundAmount != p.Amount)
+                throw new DomainException("Số tiền hoàn không khớp với toàn bộ nhóm.");
+            orders.AddRange(children);
         }
-        var tx = p.MarkRefunded(refundAmount, reference, System.Text.Json.JsonSerializer.Serialize(new
+        foreach (var order in orders)
         {
-            method = "manual_bank_transfer", refundId, receiptUrl,
-            data = new { description = $"Hoàn tiền vé {p.OrderCode}" }
-        }));
-        db.PaymentTransactions.Add(tx);
-        // Unique TransactionCode (ref-orderCode) prevents concurrent duplicate refunds.
+            Record(order, order == p ? refundAmount : order.Amount);
+        }
+        // Parent and member transactions are recorded together, including on retries.
         await db.SaveChangesAsync(cancellationToken);
+
+        void Record(PaymentOrder order, decimal amount)
+        {
+            if (order.Status == PaymentStatus.Refunded)
+            {
+                var previous = order.Transactions.SingleOrDefault(x => x.TransactionType == "refund"
+                    && x.Status == PaymentTransactionStatus.Succeeded);
+                if (previous?.GatewayTransactionId != reference || previous.Amount != amount)
+                    throw new DomainException("Giao dịch đã được hoàn bằng một lệnh khác. Cần đối soát.");
+                using var raw = System.Text.Json.JsonDocument.Parse(previous.RawResponseJson!);
+                if (raw.RootElement.GetProperty("receiptUrl").GetString() != receiptUrl)
+                    throw new DomainException("Biên nhận không khớp với lần xác nhận trước. Cần đối soát.");
+                return;
+            }
+            var tx = order.MarkRefunded(amount, reference, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                method = "manual_bank_transfer", refundId, receiptUrl,
+                data = new { description = $"Hoàn tiền vé {order.OrderCode}" }
+            }));
+            db.PaymentTransactions.Add(tx);
+        }
     }
 
     public async Task<IReadOnlyList<PaymentReconcileInfo>> ListByRegistrationsAsync(
@@ -240,5 +268,6 @@ public sealed class PaymentFinancePort(
         p.Amount,
         p.Currency,
         p.Status.ToString(),
-        p.PaidAtUtc);
+        p.PaidAtUtc,
+        p.ParentPaymentId);
 }

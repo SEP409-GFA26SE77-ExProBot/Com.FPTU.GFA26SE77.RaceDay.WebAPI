@@ -73,6 +73,8 @@ public static class DependencyInjection
             AddPartitionedWindowPolicy(options, "authenticated", configuration.GetValue("RateLimiting:AuthenticatedPermitPerMinute", 10000), queueLimit: 100);
             AddPartitionedWindowPolicy(options, "device-code", configuration.GetValue("RateLimiting:DeviceCodePermitPerMinute", 120), queueLimit: 0);
             AddPartitionedWindowPolicy(options, "device-token", configuration.GetValue("RateLimiting:DeviceTokenPermitPerMinute", 300), queueLimit: 0);
+            // Organizer tìm nhân sự theo email (GET /event/organizer/staff/lookup): hạn chế dò email.
+            AddPartitionedWindowPolicy(options, "staff-lookup", configuration.GetValue("RateLimiting:StaffLookupPermitPerMinute", 30), queueLimit: 0);
         });
 
         return services;
