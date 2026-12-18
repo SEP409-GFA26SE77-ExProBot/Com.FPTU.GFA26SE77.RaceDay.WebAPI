@@ -89,7 +89,7 @@ public sealed class ActiveRaceStaffCheckpointMatcherTests
     [Fact]
     public void Missing_station_is_omitted()
     {
-        var member = EventStaffMember.AddDirect(EventId, EventStaffRole.RaceStaff, "Staff", null, null, null, null);
+        var member = TestStaff.Member(EventId, EventStaffRole.RaceStaff);
         member.LinkUser(UserId);
         var grants = Match(FromMember(member), Course(EventId, DistanceId, ("cp1", "cp")), Row(EventId, DistanceId, "cp1", Cp1CheckpointId));
 
@@ -99,8 +99,8 @@ public sealed class ActiveRaceStaffCheckpointMatcherTests
     [Fact]
     public void Legacy_station_column_is_used_when_the_json_list_is_empty()
     {
-        var member = EventStaffMember.AddDirect(
-            EventId, EventStaffRole.RaceStaff, "Staff", null, null, $"map:{DistanceId}:start-point", "Start");
+        var member = TestStaff.Member(
+            EventId, EventStaffRole.RaceStaff, stationId: $"map:{DistanceId}:start-point", stationLabel: "Start");
         member.LinkUser(UserId);
         SetStationsJson(member, "[]");
 
