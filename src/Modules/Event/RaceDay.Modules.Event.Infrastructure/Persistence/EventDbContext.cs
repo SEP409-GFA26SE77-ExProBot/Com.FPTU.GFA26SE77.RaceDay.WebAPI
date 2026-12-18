@@ -340,7 +340,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
         {
             entity.ToTable("event_registrations");
             entity.HasKey(x => x.Id);
-            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(40);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(40).IsConcurrencyToken();
             entity.Property(x => x.RaceStatus).HasConversion<string>().HasMaxLength(20).IsConcurrencyToken();
             entity.Property(x => x.FullName).HasMaxLength(100).IsRequired();
             entity.Property(x => x.Email).HasMaxLength(100).IsRequired();
@@ -395,6 +395,20 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .HasFilter("\"Status\" NOT IN ('Rejected', 'Cancelled') AND \"IsProxy\" = false");
 
             entity.HasIndex(x => new { x.EventId, x.IdNumberNormalized });
+            entity.Property(x => x.RecipientEmailNormalized).HasMaxLength(100);
+            entity.Property(x => x.TicketRevision).IsConcurrencyToken();
+            entity.Property(x => x.ParticipantUserId).IsConcurrencyToken();
+            entity.Property(x => x.PresentAtUtc).IsConcurrencyToken();
+            entity.Property(x => x.KitCollectedAtUtc).IsConcurrencyToken();
+            const string active = "\"Status\" NOT IN ('Rejected', 'Cancelled')";
+            entity.HasIndex(x => new { x.EventId, x.RecipientEmailNormalized }).IsUnique()
+                .HasFilter(active + " AND \"RecipientEmailNormalized\" IS NOT NULL");
+            entity.HasIndex(x => new { x.EventId, x.ParticipantUserId }).IsUnique()
+                .HasFilter(active + " AND \"ParticipantUserId\" IS NOT NULL");
+            entity.HasIndex(x => new { x.EventId, x.IdNumberNormalized }, "UX_event_registrations_claim_id").IsUnique()
+                .HasFilter(active + " AND \"RecipientEmailNormalized\" IS NOT NULL AND \"IdNumberNormalized\" IS NOT NULL");
+            entity.HasIndex(x => x.ClaimQueuedAtUtc)
+                .HasFilter("\"ClaimQueuedAtUtc\" IS NOT NULL AND \"ClaimSentAtUtc\" IS NULL");
             entity.HasIndex(x => x.GroupId);
             entity.HasOne<RegistrationGroup>().WithMany().HasForeignKey(x => x.GroupId)
                 .OnDelete(DeleteBehavior.Restrict);

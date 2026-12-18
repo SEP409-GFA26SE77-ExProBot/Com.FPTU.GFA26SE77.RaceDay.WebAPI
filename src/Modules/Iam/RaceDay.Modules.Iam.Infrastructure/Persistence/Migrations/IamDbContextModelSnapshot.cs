@@ -200,6 +200,10 @@ namespace RaceDay.Modules.Iam.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<bool>("CreatedFromTicketClaim")
+                        .HasColumnType("boolean")
+                        .HasColumnName("created_from_ticket_claim");
+
                     b.Property<DateOnly?>("DateOfBirth")
                         .HasColumnType("date")
                         .HasColumnName("date_of_birth");

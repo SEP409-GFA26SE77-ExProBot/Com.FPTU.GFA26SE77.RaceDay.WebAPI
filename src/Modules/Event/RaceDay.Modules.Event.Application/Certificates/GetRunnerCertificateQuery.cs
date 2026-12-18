@@ -34,7 +34,7 @@ public sealed class GetRunnerCertificateQueryHandler(
         var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy đăng ký.");
 
-        if (reg.UserId != userId)
+        if (reg.RunnerUserId != userId || reg.TicketSuspended)
         {
             throw new DomainException("Bạn không có quyền xem chứng nhận của đăng ký này.");
         }

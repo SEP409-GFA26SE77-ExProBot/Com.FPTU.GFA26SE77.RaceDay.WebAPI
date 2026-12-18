@@ -54,6 +54,8 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<PackagePricingService>();
         services.AddScoped<IEventUnitOfWork, EventUnitOfWork>();
+        services.AddScoped<Registrations.TicketClaims>();
+        services.AddHostedService<Registrations.TicketClaimEmailWorker>();
         services.AddScoped<INotificationDispatchStore, EfNotificationDispatchStore>();
         services.AddScoped<IUserNotificationRepository, EfUserNotificationRepository>();
         services.AddScoped<RaceNotificationService>();

@@ -26,6 +26,98 @@ public sealed class EventRegistration : AggregateRoot
     /// định danh bằng CCCD). UserId vẫn là tài khoản chủ nhóm — người quản lý vé.
     /// </summary>
     public bool IsProxy { get; private set; }
+    public bool RequiresTicketClaim { get; private set; }
+    public Guid? ParticipantUserId { get; private set; }
+    public DateTime? ClaimedAtUtc { get; private set; }
+    public string? RecipientEmailNormalized { get; private set; }
+    public Guid? TicketRevision { get; private set; }
+    public DateTime? ClaimExpiresAtUtc { get; private set; }
+    public DateTime? ClaimQueuedAtUtc { get; private set; }
+    public DateTime? ClaimSentAtUtc { get; private set; }
+    public DateTime? ClaimRetryAtUtc { get; private set; }
+    public bool TicketSuspended { get; private set; }
+    public DateTime? PresentAtUtc { get; private set; }
+    public Guid? PresentByUserId { get; private set; }
+
+    public Guid? RunnerUserId => RequiresTicketClaim ? ParticipantUserId : UserId;
+    public DateTime? AttendanceAtUtc => RequiresTicketClaim ? PresentAtUtc : CheckedInAtUtc;
+    public Guid? AttendanceByUserId => RequiresTicketClaim ? PresentByUserId : CheckedInByUserId;
+    public bool CanReceiveTicket => Status is RegistrationStatus.PendingApproval or RegistrationStatus.Confirmed;
+    public bool CanUseClaimedTicket => !TicketSuspended && ParticipantUserId.HasValue;
+
+    public void SetRecipientEmail(string email)
+    {
+        RecipientEmailNormalized = email.Trim().ToLowerInvariant();
+        if (RequiresTicketClaim) Email = RecipientEmailNormalized;
+    }
+
+    public void RequireTicketClaim(string email)
+    {
+        RequiresTicketClaim = true;
+        SetRecipientEmail(email);
+        TicketRevision = Guid.NewGuid();
+    }
+
+    public void QueueTicketClaim(DateTime now, DateTime expiresAt)
+    {
+        if (!RequiresTicketClaim || !CanReceiveTicket || ClaimedAtUtc.HasValue || TicketSuspended || expiresAt <= now)
+            throw new DomainException("Không thể gửi lời mời cho vé này.");
+        TicketRevision = Guid.NewGuid();
+        ClaimQueuedAtUtc = now;
+        ClaimExpiresAtUtc = expiresAt;
+        ClaimSentAtUtc = null;
+        ClaimRetryAtUtc = null;
+    }
+
+    public void ClaimTicket(Guid userId, DateTime now)
+    {
+        if (!RequiresTicketClaim || !CanReceiveTicket || TicketSuspended || ParticipantUserId.HasValue)
+            throw new DomainException("Vé không còn khả dụng.");
+        ParticipantUserId = userId;
+        ClaimedAtUtc = now;
+        // Preserve the revision for idempotent acceptance and bind the QR to its owner.
+    }
+
+    public void SuspendTicket(Guid actorId, string reason, DateTime now)
+    {
+        if (!RequiresTicketClaim || !ClaimedAtUtc.HasValue || TicketSuspended)
+            throw new DomainException("Chỉ vé đã nhận mới có thể tạm khóa.");
+        TicketSuspended = true;
+        TicketRevision = Guid.NewGuid();
+        Record("ticket_suspended", now, actorId, reason);
+    }
+
+    public void ReissueTicket(Guid actorId, string email, string reason, DateTime now, DateTime expiresAt)
+    {
+        if (!TicketSuspended)
+            throw new DomainException("Cần tạm khóa vé và đối chiếu hồ sơ trước khi cấp lại.");
+        if (PresentAtUtc is DateTime previousPresence)
+        {
+            Record("ticket_presence_revoked", now, actorId, previousPresence.ToString("O"));
+            PresentAtUtc = null;
+            PresentByUserId = null;
+        }
+        ParticipantUserId = null;
+        ClaimedAtUtc = null;
+        TicketSuspended = false;
+        SetRecipientEmail(email);
+        QueueTicketClaim(now, expiresAt);
+        Record("ticket_reissued", now, actorId, reason);
+    }
+
+    public bool ConfirmPresence(Guid staffId, DateTime now)
+    {
+        if (Status != RegistrationStatus.Confirmed || !CanUseClaimedTicket || string.IsNullOrWhiteSpace(BibNumber))
+            throw new DomainException("VĐV cần nhận vé hợp lệ và có BIB trước khi check-in.");
+        if (PresentAtUtc.HasValue) return false;
+        PresentAtUtc = now;
+        PresentByUserId = staffId;
+        Record(RegistrationTimelineSteps.CheckedIn, now, staffId);
+        return true;
+    }
+
+    public void RecordTicketEmailCorrection(Guid actorId, string reason, DateTime now)
+        => Record("ticket_email_corrected", now, actorId, reason);
     public int? HeightCm { get; private set; }
     public int? WeightKg { get; private set; }
     public string? BloodType { get; private set; }
@@ -528,14 +620,15 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>
     /// Staff confirm the kit was handed over (after the check-in scan). Recorded once; a second call returns false.
     /// </summary>
-    public bool ConfirmKitCollected(Guid staffUserId, DateTime atUtc)
+    public bool ConfirmKitCollected(Guid staffUserId, DateTime atUtc, string? proxyName = null,
+        string? proxyIdNumber = null, string? outsideWindowReason = null)
     {
         if (Status != RegistrationStatus.Confirmed)
         {
             throw new DomainException("Chỉ VĐV đã được duyệt (confirmed) mới nhận kit được.");
         }
 
-        if (CheckedInAtUtc is null)
+        if (!RequiresTicketClaim && CheckedInAtUtc is null)
         {
             throw new DomainException("VĐV chưa check-in. Quét QR hoặc tra CCCD trước khi xác nhận nhận kit.");
         }
@@ -548,6 +641,17 @@ public sealed class EventRegistration : AggregateRoot
         if (KitCollectedAtUtc is not null)
         {
             return false;
+        }
+
+        if (RequiresTicketClaim)
+        {
+            if (TicketSuspended) throw new DomainException("Vé đang tạm khóa.");
+            proxyName = string.IsNullOrWhiteSpace(proxyName) ? null : proxyName.Trim();
+            if ((proxyName is null) != (proxyIdNumber is null) || proxyName?.Length > KitProxyNameMaxLength)
+                throw new DomainException("Nhận hộ cần đủ họ tên và số CCCD của người nhận.");
+            KitProxyName = proxyName;
+            KitProxyIdNumber = proxyIdNumber;
+            KitOutsideWindowReason = outsideWindowReason;
         }
 
         KitCollectedAtUtc = atUtc.Kind == DateTimeKind.Utc ? atUtc : DateTime.SpecifyKind(atUtc, DateTimeKind.Utc);
@@ -567,7 +671,7 @@ public sealed class EventRegistration : AggregateRoot
 
     public void ReportKitNotReceived(Guid runnerUserId, string? note, DateTime atUtc)
     {
-        if (runnerUserId != UserId)
+        if (runnerUserId != RunnerUserId)
         {
             throw new DomainException("Chỉ VĐV của đăng ký này mới được báo chưa nhận kit.");
         }
@@ -603,6 +707,7 @@ public sealed class EventRegistration : AggregateRoot
         if (Status != RegistrationStatus.Confirmed
             || RaceStatus != RaceStatus.NotStarted
             || KitCollectedAtUtc is null
+            || RequiresTicketClaim
             || StartedAtUtc is not null)
         {
             return false;

@@ -61,6 +61,8 @@ internal static class RegistrationAutoApproval
         await EventAudit.PublishAsync(eventBus, EventAudit.BibAssigned, null, "Registration", reg.Id,
             new { reg.EventId, reg.DistanceId, reg.BibNumber, mode = "auto-approval" }, cancellationToken);
 
+        if (reg.RequiresTicketClaim) return true;
+
         try
         {
             await emailSender.SendAsync(

@@ -54,7 +54,8 @@ public class AccountIdNumberGuardTests
         current.UserId.Returns(OwnerId);
         var handler = new CreateRegistrationGroupCommandHandler(
             events, regs, Substitute.For<IRegistrationGroupRepository>(), current, Substitute.For<IEventUnitOfWork>(),
-            Substitute.For<IEventBus>(), new ConfigurationBuilder().Build(), Profile(profileId));
+            Substitute.For<IEventBus>(), RegistrationGroupTests.ClaimConfig(), Profile(profileId),
+            RegistrationGroupTests.VerifiedAccounts(OwnerId));
         return (handler, race.Id, race.Distances.First().Id);
     }
 
