@@ -138,7 +138,7 @@ Trong DTO, `checkedInAtUtc` của vé mới được chiếu từ `PresentAtUtc`
 
 `POST /api/v1/event/check-in/{registrationId}/kit?eventId={eventId}` ghi nhận kit riêng. Với vé mới phải có JSON body: `{}` khi phát trực tiếp trong giờ, hoặc thêm `outsideWindowReason` khi cần giải trình ngoài giờ. Vé phải `confirmed` và chưa bị tạm khóa; nhận kit không bắt buộc đã claim/check-in trước. Nếu staff phát ngoài khung giờ và không có lý do, server trả mã `KIT_OUTSIDE_WINDOW`.
 
-**StaffMobile hiện chỉ có “Phát kit cho VĐV”, đã bỏ lựa chọn nhận kit hộ và không gửi `proxyName`/`proxyIdNumber`.** Người dùng phải đối chiếu VĐV khi trao kit. Việc bỏ nhận hộ trên mobile là thay đổi client; WebAPI vẫn giữ khả năng nhận kit hộ qua `KitHandoverRequest` cho các luồng web hiện có. Không hiểu đây là đã cấm nhận hộ trên toàn hệ thống.
+**StaffMobile và AdminWeb đã bỏ thao tác nhận kit hộ và không gửi `proxyName`/`proxyIdNumber` khi phát kit.** Người dùng phải đối chiếu và trao kit trực tiếp cho VĐV, tách riêng với xác nhận có mặt. Đây là thay đổi client; WebAPI vẫn giữ khả năng nhận kit hộ qua `KitHandoverRequest`, chưa thay đổi hợp đồng API backend.
 
 Nhận kit không tự ghi có mặt. Vé legacy vẫn giữ điều kiện phải check-in trước khi xác nhận kit.
 
@@ -268,6 +268,7 @@ Tạm khóa dùng `{ "reason": "Đang đối chiếu quyền sở hữu vé." }`
 | RunnerMobile | Có “Nhận vé từ email” để dán link và làm luồng trong app, OTP 6 ô; có “Nhóm tôi quản lý”. Nhận trên web xong thì đăng nhập cùng tài khoản trong app sẽ thấy vé, không phải claim lại. |
 | Android App Links | App đã có phần nhận link. Mở thẳng app từ email còn phụ thuộc domain được cấu hình và xác minh liên kết Android; không giả định mọi URL web/local sẽ tự mở app. |
 | StaffMobile | Tra cứu/đối chiếu, xác nhận có mặt từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
+| AdminWeb | Tra cứu/đối chiếu, xác nhận có mặt và phát kit riêng; form phát kit đã bỏ thông tin người nhận hộ, giữ lý do phát ngoài giờ. |
 
 Hai cấu hình nhận vé của WebAPI:
 
@@ -307,7 +308,7 @@ Tài liệu này chỉ mô tả cấu hình; không yêu cầu tự sửa `.env`
 8. Vé đã nhận nhưng pending_approval chưa có QR; bị từ chối, khóa, hủy giải hoặc QR sai chữ ký/phiên bản không được check-in.
 9. Nhóm 5 người, 3 người đến: chỉ 3 thao tác ghi có mặt. Nhận kit và giờ súng không tự tạo 2 lượt còn lại.
 10. Staff sai giải bị từ chối; preview không ghi có mặt; quét lặp giữ mốc đầu tiên; StaffMobile vé mới mất mạng không xếp hàng xác nhận.
-11. StaffMobile không có lựa chọn nhận hộ, body xác nhận kit không chứa `proxyName`/`proxyIdNumber`; phát kit không ghi có mặt. Ngoài giờ phải gửi lý do khi server yêu cầu.
+11. StaffMobile và AdminWeb không có lựa chọn nhận hộ, body xác nhận kit không chứa `proxyName`/`proxyIdNumber`; phát kit không ghi có mặt. Ngoài giờ phải gửi lý do khi server yêu cầu.
 12. Sửa email/cấp lại đồng thời với accept, resend hoặc quét QR: không phục hồi link/QR cũ hay ghi đè chủ vé hiện tại.
 
 Khi email không tới: xác định đang chờ **OTP** hay **link nhận vé**, kiểm tra đúng email đích, trạng thái đăng ký, thời hạn, các mốc hàng đợi/đã gửi, log worker và email sender, rồi kiểm tra SMTP và spam. Không đưa token, OTP hoặc thông tin SMTP bí mật vào log/chụp màn hình báo lỗi.
