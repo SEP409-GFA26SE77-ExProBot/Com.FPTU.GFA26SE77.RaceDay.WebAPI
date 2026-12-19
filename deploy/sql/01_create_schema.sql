@@ -2,7 +2,8 @@
 -- RaceDay — tạo toàn bộ schema + bảng (PostgreSQL)
 -- Sinh tự động từ EF Core migrations của 9 DbContext (2026-12-14):
 --   iam, audit, device, map, event, payment, finance, photo, race_monitoring
--- Bao gồm migration mới nhất: event 20261215090000_AddOrganizerStaff
+-- Bao gồm migration mới nhất: event 20261218120702_AddStaffDistance
+--   (event_staff_members."DistanceId": cự ly nhân sự phụ trách; trước đó 20261215090000_AddOrganizerStaff).
 --   (nhân sự thuộc Organizer: bảng event.organizer_staff; event_staff_members chỉ còn là phân công).
 -- Cập nhật 2026-12-15: bỏ bảng event_cancel_refunds của bản nháp 20261214112307_AddEventCancellation,
 --   lịch sử migration dùng 20261214155315_AddEventCancellation như trong code.
@@ -500,7 +501,8 @@ CREATE TABLE event.event_staff_members (
     "CreatedAtUtc" timestamp with time zone NOT NULL,
     "UpdatedAtUtc" timestamp with time zone NOT NULL,
     "StationsJson" jsonb DEFAULT '[]'::jsonb NOT NULL,
-    "OrganizerStaffId" uuid NOT NULL
+    "OrganizerStaffId" uuid NOT NULL,
+    "DistanceId" uuid
 );
 
 
@@ -2550,6 +2552,13 @@ CREATE INDEX "IX_event_staff_members_EventId" ON event.event_staff_members USING
 
 
 --
+-- Name: IX_event_staff_members_EventId_DistanceId; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_event_staff_members_EventId_DistanceId" ON event.event_staff_members USING btree ("EventId", "DistanceId");
+
+
+--
 -- Name: IX_event_staff_members_EventId_OrganizerStaffId; Type: INDEX; Schema: event; Owner: -
 --
 
@@ -3610,6 +3619,7 @@ INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALU
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261213212224_AddRegistrationBibName', '10.0.12');
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261214155315_AddEventCancellation', '10.0.12');
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261215090000_AddOrganizerStaff', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261218120702_AddStaffDistance', '10.0.12');
 INSERT INTO finance."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261011114027_InitialFinance', '10.0.12');
 INSERT INTO finance."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261110133512_AddRefundSystemErrorClaim', '10.0.12');
 INSERT INTO finance."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261208081220_AddManualRefundTransfers', '10.0.12');

@@ -2,6 +2,7 @@ using FluentValidation;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Notifications;
+using RaceDay.Modules.Event.Application.Staff;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Application.Abstractions;
@@ -57,20 +58,10 @@ public sealed class SubmitRaceEventCommandHandler(
         if (staff is not null)
         {
             var members = await staff.ListByEventAsync(race.Id, cancellationToken: cancellationToken);
-            var activeMembers = members.Where(m => m.Status != EventStaffStatus.Revoked).ToList();
-            var hasRaceStaff = activeMembers.Any(m => m.Role == EventStaffRole.RaceStaff);
-            var hasPhotographer = activeMembers.Any(m => m.Role == EventStaffRole.Photographer);
-            if (!hasRaceStaff && !hasPhotographer)
+            var missing = StaffCoverage.MissingByDistance(race.Distances, members);
+            if (missing.Count > 0)
             {
-                throw new DomainException("Cần thêm tối thiểu 1 Race Staff và 1 Photographer trước khi gửi duyệt giải.");
-            }
-            if (!hasRaceStaff)
-            {
-                throw new DomainException("Cần thêm tối thiểu 1 Race Staff trước khi gửi duyệt giải.");
-            }
-            if (!hasPhotographer)
-            {
-                throw new DomainException("Cần thêm tối thiểu 1 Photographer trước khi gửi duyệt giải.");
+                throw new DomainException(StaffCoverage.Message(missing), StaffCoverage.ErrorCode);
             }
         }
 

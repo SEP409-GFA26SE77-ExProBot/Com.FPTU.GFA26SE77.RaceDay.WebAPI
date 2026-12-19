@@ -664,6 +664,47 @@ public sealed class RaceEvent : AggregateRoot
                 throw new DomainException($"Cự ly «{distance.Name}» – {gender} có hai dòng Top {prize.Rank}.");
             }
         }
+
+        foreach (var byDistance in prizes.GroupBy(p => p.DistanceId))
+        {
+            var distanceName = GetDistance(byDistance.Key).Name;
+
+            // Đã có một hạng có tiền thì mọi hạng của cự ly + giới tính đó đều phải có tiền.
+            foreach (var byGender in byDistance.GroupBy(p => p.Gender))
+            {
+                if (!byGender.Any(p => p.Amount > 0))
+                {
+                    continue;
+                }
+
+                var missing = byGender.Where(p => p.Amount <= 0).Select(p => p.Rank).Order().ToList();
+                if (missing.Count > 0)
+                {
+                    var gender = byGender.Key == PrizeGender.Male ? "Nam" : "Nữ";
+                    var ranks = string.Join(", ", missing.Select(r => $"Top {r}"));
+                    throw new DomainException(
+                        $"Cự ly «{distanceName}» – {gender}: {ranks} chưa có tiền thưởng. Đã có hạng có tiền thì mọi hạng đều phải có tiền.");
+                }
+            }
+
+            // Nam và Nữ cùng số hạng, cùng số tiền ở mỗi hạng.
+            var male = byDistance.Where(p => p.Gender == PrizeGender.Male).ToDictionary(p => p.Rank, p => p.Amount);
+            var female = byDistance.Where(p => p.Gender == PrizeGender.Female).ToDictionary(p => p.Rank, p => p.Amount);
+            foreach (var rank in male.Keys.Union(female.Keys).Order())
+            {
+                if (!male.TryGetValue(rank, out var maleAmount) || !female.TryGetValue(rank, out var femaleAmount))
+                {
+                    throw new DomainException(
+                        $"Cự ly «{distanceName}»: Top {rank} phải có giải cho cả Nam và Nữ.");
+                }
+
+                if (maleAmount != femaleAmount)
+                {
+                    throw new DomainException(
+                        $"Cự ly «{distanceName}»: tiền thưởng Top {rank} của Nam và Nữ phải bằng nhau.");
+                }
+            }
+        }
     }
 
     public void EnsureAcceptsRegistration()

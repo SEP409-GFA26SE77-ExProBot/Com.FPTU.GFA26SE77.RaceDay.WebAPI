@@ -114,7 +114,7 @@ public sealed class PositioningTests
     }
 
     [Fact]
-    public async Task ListLivePositions_ReturnsBothRolesAndOnlyFreshSamplesToEventMembers()
+    public async Task ListLivePositions_ReturnsOnlyGpsSharersWithFreshSamplesToEventMembers()
     {
         var fixture = new Fixture(["duty:float"], minutesUntilStart: 300);
         var otherStaffId = Guid.NewGuid();
@@ -138,9 +138,9 @@ public sealed class PositioningTests
         var result = await query.Handle(new(EventId, StaffId, 0), CancellationToken.None);
         Assert.NotNull(result);
         Assert.Null(result.NextOffset);
-        Assert.Equal(2, result.Items.Count);
-        Assert.Contains(result.Items, item => item.UserId == StaffId && item.Roles.Single() == "photographer" && item.Latitude == 21);
-        Assert.Contains(result.Items, item => item.UserId == otherStaffId && item.Stations.Single().Label == "Checkpoint 2");
+        // otherStaffId is race-staff at a checkpoint: not shown even with a fresh sample.
+        var only = Assert.Single(result.Items);
+        Assert.True(only.UserId == StaffId && only.Roles.Single() == "photographer" && only.Latitude == 21);
     }
 
     [Fact]
@@ -190,6 +190,21 @@ public sealed class PositioningTests
         // The live map viewer does not get StaffId's alert, only its own.
         Assert.True(await live.MoveNextAsync());
         Assert.Equal(otherAlert, live.Current?.Alert);
+    }
+
+    [Fact]
+    public async Task Report_RaceStaffAtCheckpointsSendNoGps_BroomWagonDoesWithoutZoneAlerts()
+    {
+        var staff = new Fixture([$"map:{DistanceId}:checkpoint"], role: "race-staff");
+        Assert.Null(await staff.Handle(new ReportPositionBody(0.005, 0, 5, Now)));
+        await staff.Tracker.DidNotReceiveWithAnyArgs().RecordAsync(default, default, default!, default, default);
+
+        var broom = new Fixture(["duty:broom"], role: "race-staff");
+        var result = await broom.Handle(new ReportPositionBody(0.005, 0, 5, Now));
+        Assert.Equal(PositionReceipt.NotZoneChecked, result?.ZoneStatus);
+        broom.Alerts.Received(1).Publish(EventId, Arg.Is<LiveStaffPosition>(position => position.UserId == StaffId));
+        broom.Alerts.DidNotReceive().Publish(Arg.Any<PositionAlert>());
+        await broom.Incidents.DidNotReceiveWithAnyArgs().RecordLeftZoneAsync(default!, default!, default, default);
     }
 
     [Fact]
@@ -432,11 +447,11 @@ public sealed class PositioningTests
         public PositioningAccess Access { get; }
         private readonly ReportPositionCommandHandler _handler;
 
-        public Fixture(string[] stations, int? minutesUntilStart = 60)
+        public Fixture(string[] stations, int? minutesUntilStart = 60, string role = "photographer")
         {
             Staff.ListActiveAsync(EventId, Arg.Any<Guid?>(), Arg.Any<CancellationToken>()).Returns(
                 call => call.ArgAt<Guid?>(1) == StaffId
-                    ? new[] { new PositioningStaffAssignment(Guid.NewGuid(), StaffId, "Staff", "photographer",
+                    ? new[] { new PositioningStaffAssignment(Guid.NewGuid(), StaffId, "Staff", role,
                         stations.Select(id => new PositioningStaffStation(id, null)).ToArray()) }
                     : Array.Empty<PositioningStaffAssignment>());
             var organizers = Substitute.For<IEventOrganizerAccessQuery>();

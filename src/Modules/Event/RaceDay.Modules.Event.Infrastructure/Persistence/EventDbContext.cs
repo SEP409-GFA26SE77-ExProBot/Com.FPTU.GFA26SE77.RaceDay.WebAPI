@@ -666,6 +666,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.HasIndex(x => x.EventId);
             entity.HasIndex(x => x.OrganizerStaffId);
             entity.HasIndex(x => x.UserId);
+            entity.HasIndex(x => new { x.EventId, x.DistanceId });
 
             entity.HasIndex(x => new
             {

@@ -1398,6 +1398,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("DistanceId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
@@ -1441,6 +1444,8 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasIndex("OrganizerStaffId");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("EventId", "DistanceId");
 
                     b.HasIndex("EventId", "OrganizerStaffId")
                         .IsUnique()

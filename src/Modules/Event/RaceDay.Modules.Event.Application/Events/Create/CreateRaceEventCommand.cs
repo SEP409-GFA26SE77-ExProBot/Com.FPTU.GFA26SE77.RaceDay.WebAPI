@@ -106,6 +106,8 @@ public sealed class CreateRaceEventCommandHandler(
         var organizerUserId = currentUser.UserId
             ?? throw new DomainException("Cần đăng nhập để tạo giải.");
 
+        await RaceEventNames.EnsureAvailableAsync(events, request.Name, excludeEventId: null, cancellationToken);
+
         var bank = request.Organizer.BeneficiaryAccount;
         var organizer = OrganizerInfo.Create(
             request.Organizer.Name,
