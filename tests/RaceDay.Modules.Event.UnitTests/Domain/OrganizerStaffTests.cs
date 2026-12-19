@@ -157,18 +157,94 @@ public class OrganizerStaffTests
         Assert.Throws<DomainException>(() => EventStaffMember.Assign(Guid.NewGuid(), profile));
     }
 
-    [Theory]
-    [InlineData(EventStaffRole.RaceStaff)]
-    [InlineData(EventStaffRole.Photographer)]
-    public void Assign_AllowsAtMostOneStation(EventStaffRole role)
+    [Fact]
+    public void Assign_RaceStaff_AllowsAtMostOneStation()
     {
-        var profile = TestStaff.Profile(role);
+        var profile = TestStaff.Profile(EventStaffRole.RaceStaff);
+        var d = Guid.NewGuid();
 
         Assert.Throws<DomainException>(() => EventStaffMember.Assign(Guid.NewGuid(), profile,
-            [new StaffStationAssignment("map:a:cp1", "CP1"), new StaffStationAssignment("map:a:cp2", "CP2")]));
+            [new StaffStationAssignment($"map:{d}:cp1", "CP1"), new StaffStationAssignment($"map:{d}:cp2", "CP2")]));
 
-        var member = EventStaffMember.Assign(Guid.NewGuid(), profile, [new StaffStationAssignment("map:a:cp1", "CP1")]);
-        Assert.Equal("map:a:cp1", member.StationId);
+        var member = EventStaffMember.Assign(Guid.NewGuid(), profile, [new StaffStationAssignment($"map:{d}:cp1", "CP1")]);
+        Assert.Equal($"map:{d}:cp1", member.StationId);
+        Assert.Equal(d, member.DistanceId);
+    }
+
+    [Fact]
+    public void Assign_Photographer_PrimaryPlusSecondaryCheckpointsInOneDistance()
+    {
+        var profile = TestStaff.Profile(EventStaffRole.Photographer);
+        var d = Guid.NewGuid();
+
+        var member = EventStaffMember.Assign(Guid.NewGuid(), profile,
+        [
+            new StaffStationAssignment("duty:float", "Di động"),
+            new StaffStationAssignment($"map:{d}:cp1", "CP1"),
+            new StaffStationAssignment($"map:{d}:cp2", "CP2")
+        ], d);
+
+        Assert.Equal("duty:float", member.StationId);
+        Assert.Equal(3, member.GetStations().Count);
+        Assert.Equal(d, member.DistanceId);
+    }
+
+    [Fact]
+    public void Assign_Photographer_RejectsCheckpointsFromTwoDistances()
+    {
+        var profile = TestStaff.Profile(EventStaffRole.Photographer);
+
+        var ex = Assert.Throws<DomainException>(() => EventStaffMember.Assign(Guid.NewGuid(), profile,
+        [
+            new StaffStationAssignment($"map:{Guid.NewGuid()}:cp1", "CP1"),
+            new StaffStationAssignment($"map:{Guid.NewGuid()}:cp2", "CP2")
+        ]));
+        Assert.Contains("1 cự ly", ex.Message);
+    }
+
+    [Fact]
+    public void Assign_RejectsCheckpointOutsideGivenDistance()
+    {
+        var profile = TestStaff.Profile(EventStaffRole.RaceStaff);
+
+        Assert.Throws<DomainException>(() => EventStaffMember.Assign(Guid.NewGuid(), profile,
+            [new StaffStationAssignment($"map:{Guid.NewGuid()}:cp1", "CP1")], Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void Assign_Photographer_SecondaryMustBeCheckpoint_AndCapped()
+    {
+        var profile = TestStaff.Profile(EventStaffRole.Photographer);
+        var d = Guid.NewGuid();
+
+        Assert.Throws<DomainException>(() => EventStaffMember.Assign(Guid.NewGuid(), profile,
+            [new StaffStationAssignment($"map:{d}:cp1", "CP1"), new StaffStationAssignment("duty:float", null)]));
+
+        var tooMany = Enumerable.Range(1, EventStaffMember.MaxPhotographerStations + 1)
+            .Select(i => new StaffStationAssignment($"map:{d}:cp{i}", null))
+            .ToList();
+        Assert.Throws<DomainException>(() => EventStaffMember.Assign(Guid.NewGuid(), profile, tooMany));
+    }
+
+    [Fact]
+    public void ChangingDistance_KeepsDuty_AndRemovingDistanceClearsAssignment()
+    {
+        var profile = TestStaff.Profile(EventStaffRole.RaceStaff);
+        var d1 = Guid.NewGuid();
+        var d2 = Guid.NewGuid();
+        var member = EventStaffMember.Assign(Guid.NewGuid(), profile, [new StaffStationAssignment("duty:broom", null)], d1);
+        Assert.Equal(d1, member.DistanceId);
+
+        // Chỉ đổi vị trí (không gửi cự ly): giữ cự ly hiện tại.
+        member.AssignStations([]);
+        Assert.Equal(d1, member.DistanceId);
+
+        member.AssignStations([new StaffStationAssignment($"map:{d2}:cp1", "CP1")]);
+        Assert.Equal(d2, member.DistanceId);
+
+        Assert.True(member.RemoveStationsForDistance(d2));
+        Assert.Null(member.DistanceId);
+        Assert.Empty(member.GetStations());
     }
 
     [Theory]

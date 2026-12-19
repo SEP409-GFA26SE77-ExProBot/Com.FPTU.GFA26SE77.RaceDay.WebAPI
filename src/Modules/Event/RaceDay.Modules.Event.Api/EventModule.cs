@@ -186,6 +186,28 @@ public static class EventModule
         .Accepts<CreateRaceEventCommand>("application/json")
         .Produces<RaceEventDto>(StatusCodes.Status201Created);
 
+        organizerApi.MapGet("/name-availability", async (
+            [FromQuery] string? name,
+            [FromQuery] Guid? excludeEventId,
+            IRaceEventRepository events,
+            CancellationToken ct) =>
+        {
+            var trimmed = (name ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return Results.Ok(new { available = false, message = "Tên giải không được để trống." });
+            }
+
+            var taken = await events.NameExistsAsync(trimmed, excludeEventId, ct);
+            return Results.Ok(new
+            {
+                available = !taken,
+                message = taken ? RaceEventNames.TakenMessage(trimmed) : null
+            });
+        })
+        .WithSummary("Kiểm tra tên giải còn trống (duy nhất toàn hệ thống)")
+        .WithDescription("excludeEventId = giải đang sửa (không tính trùng với chính nó). So sánh không phân biệt hoa thường.");
+
         organizerApi.MapPut("/{eventId:guid}/profile", async (Guid eventId, UpdateDraftProfileRequest body, IMediator mediator, CancellationToken ct) =>
         {
             var result = await mediator.Send(new UpdateDraftRaceEventCommand(
@@ -1307,6 +1329,12 @@ public static class EventModule
             Guid eventId, string? role, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListEventStaffQuery(eventId, role), ct)))
             .WithSummary("Nhân sự được phân công vào giải (race-staff|photographer)");
+
+        staffApi.MapGet("/{eventId:guid}/staff/lock", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetEventStaffLockQuery(eventId), ct)))
+            .WithSummary("Giải đã bắt đầu chưa (khoá thêm / đổi vị trí / gỡ nhân sự)")
+            .WithDescription("{ locked, startsAtUtc, reason }. Khoá từ giờ xuất phát sớm nhất (giờ Việt Nam) của ngày thi đấu "
+                + "hoặc khi giải Completed. Khi khoá, các thao tác phân công trả 400 code=STAFF_EVENT_STARTED.");
 
         staffApi.MapPost("/{eventId:guid}/staff", async (
             Guid eventId, AssignEventStaffRequest body, IMediator mediator, CancellationToken ct) =>

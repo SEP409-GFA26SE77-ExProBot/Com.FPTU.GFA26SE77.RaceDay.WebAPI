@@ -39,7 +39,9 @@ public sealed record OrganizerStaffDto(
     DateTime? RemovedAt,
     DateTime CreatedAt,
     int UpcomingEventCount,
-    OrganizerStaffEventRefDto? NextEvent);
+    OrganizerStaffEventRefDto? NextEvent,
+    /// <summary>Tên giải đã bắt đầu, chưa kết thúc mà nhân sự đang làm: khoá sửa thông tin / xoá khỏi Organizer.</summary>
+    string? OnDutyEventName = null);
 
 public sealed record OrganizerStaffAssignmentDto(
     Guid MemberId,
@@ -51,7 +53,9 @@ public sealed record OrganizerStaffAssignmentDto(
     string Status,
     string? StationId,
     string? StationLabel,
-    bool Upcoming);
+    bool Upcoming,
+    /// <summary>Giải đã bắt đầu: không đổi vị trí / gỡ được nữa.</summary>
+    bool Started = false);
 
 public sealed record OrganizerStaffDetailDto(
     OrganizerStaffDto Staff,
@@ -143,6 +147,8 @@ internal static class OrganizerStaffMapper
             .OrderBy(a => a.EventDate)
             .ToList();
         var next = upcoming.FirstOrDefault();
+        var utcNow = DateTime.UtcNow;
+        var onDuty = openAssignments.FirstOrDefault(a => a.Member.OrganizerStaffId == p.Id && StaffEditLock.IsOnDuty(a, utcNow));
         return new OrganizerStaffDto(
             p.Id,
             p.Email,
@@ -159,7 +165,8 @@ internal static class OrganizerStaffMapper
             p.RemovedAtUtc,
             p.CreatedAtUtc,
             upcoming.Count,
-            next is null ? null : new OrganizerStaffEventRefDto(next.Member.EventId, next.EventName, next.EventDate, next.EndDate));
+            next is null ? null : new OrganizerStaffEventRefDto(next.Member.EventId, next.EventName, next.EventDate, next.EndDate),
+            onDuty?.EventName);
     }
 
     public static async Task<OrganizerStaffDto> ToDtoAsync(
@@ -244,7 +251,8 @@ public sealed class GetOrganizerStaffQueryHandler(
     {
         var profile = await OrganizerStaffMapper.GetOwnAsync(profiles, currentUser, request.StaffId, cancellationToken);
         var dto = await OrganizerStaffMapper.ToDtoAsync(profile, staff, mediator, cancellationToken);
-        var today = RaceLocalTime.Today(DateTime.UtcNow);
+        var utcNow = DateTime.UtcNow;
+        var today = RaceLocalTime.Today(utcNow);
         var assignments = (await staff.ListByProfileWithEventsAsync(profile.Id, cancellationToken))
             .Select(a =>
             {
@@ -259,7 +267,8 @@ public sealed class GetOrganizerStaffQueryHandler(
                     EventStaffMapper.ToStatusApi(a.Member.Status),
                     a.Member.StationId,
                     a.Member.StationLabel,
-                    upcoming);
+                    upcoming,
+                    StaffEditLock.HasStarted(a.EventStatus, a.EventDate, a.StartTime, utcNow));
             })
             .ToList();
 
@@ -563,6 +572,9 @@ public sealed class UpdateOrganizerStaffCommandHandler(
     public async Task<OrganizerStaffDto> Handle(UpdateOrganizerStaffCommand request, CancellationToken cancellationToken)
     {
         var profile = await OrganizerStaffMapper.GetOwnAsync(profiles, currentUser, request.StaffId, cancellationToken);
+        StaffEditLock.EnsureNotOnDuty(
+            await staff.ListOpenByProfilesWithEventsAsync([profile.Id], cancellationToken),
+            DateTime.UtcNow);
         var nextEmail = string.IsNullOrWhiteSpace(request.Body.Email) ? null : OrganizerStaff.NormalizeEmail(request.Body.Email);
         if (nextEmail is not null && nextEmail != profile.Email)
         {
@@ -737,7 +749,9 @@ public sealed class RemoveOrganizerStaffCommandHandler(
 
         var today = RaceLocalTime.Today(DateTime.UtcNow);
         var revoked = 0;
-        foreach (var assignment in await staff.ListByProfileWithEventsAsync(profile.Id, cancellationToken))
+        var assignments = await staff.ListByProfileWithEventsAsync(profile.Id, cancellationToken);
+        StaffEditLock.EnsureNotOnDuty(assignments, DateTime.UtcNow);
+        foreach (var assignment in assignments)
         {
             if (assignment.Member.Status != EventStaffStatus.Revoked
                 && StaffSchedule.NotEnded(assignment.EventDate, assignment.EndDate, today))
