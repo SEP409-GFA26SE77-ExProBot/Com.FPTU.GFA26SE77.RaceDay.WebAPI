@@ -33,6 +33,27 @@ public sealed class RaceEventLogRepository(RaceMonitoringDbContext db) : IRaceEv
         return (items, total);
     }
 
+    public async Task<IReadOnlyList<RaceEventLog>> ListForCheckpointAsync(
+        Guid eventId,
+        Guid checkpointId,
+        long? afterSequence,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var limit = take is < 1 or > 100 ? 50 : take;
+        var query = db.RaceEventLogs.AsNoTracking()
+            .Where(log => log.EventId == eventId && log.CheckpointId == checkpointId);
+        if (afterSequence is long after)
+        {
+            query = query.Where(log => log.Sequence > after);
+        }
+
+        return await query
+            .OrderBy(log => log.Sequence)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+
     public IAsyncEnumerable<RaceEventLog> ReplayAsync(
         Guid eventId,
         long afterSequence,

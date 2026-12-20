@@ -15,6 +15,14 @@ public interface IRaceEventLogRepository
         RaceEventLogFilter filter,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Checkpoint-scoped page. The shared event list is unchanged.</summary>
+    Task<IReadOnlyList<RaceEventLog>> ListForCheckpointAsync(
+        Guid eventId,
+        Guid checkpointId,
+        long? afterSequence,
+        int take,
+        CancellationToken cancellationToken = default);
+
     IAsyncEnumerable<RaceEventLog> ReplayAsync(
         Guid eventId,
         long afterSequence,
