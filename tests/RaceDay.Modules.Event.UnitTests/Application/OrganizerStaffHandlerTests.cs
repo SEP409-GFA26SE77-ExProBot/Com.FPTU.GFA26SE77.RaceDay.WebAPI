@@ -277,7 +277,8 @@ public sealed class OrganizerStaffHandlerTests
         _staff.ListByProfileWithEventsAsync(profile.Id, Arg.Any<CancellationToken>()).Returns(new[]
         {
             new StaffAssignmentWithEvent(past, "Cũ", RaceEventStatus.Completed, today.AddDays(-3), today.AddDays(-1), null),
-            new StaffAssignmentWithEvent(todayEvent, "Hôm nay", RaceEventStatus.Closed, today.AddDays(-1), today, null),
+            // Giải đã bắt đầu thì chặn xoá (StaffEditLock), nên giải gần nhất ở đây là ngày mai.
+            new StaffAssignmentWithEvent(todayEvent, "Ngày mai", RaceEventStatus.Closed, today.AddDays(1), today.AddDays(2), null),
             new StaffAssignmentWithEvent(future, "Sắp tới", RaceEventStatus.RegistrationOpen, today.AddDays(10), null, null)
         });
 

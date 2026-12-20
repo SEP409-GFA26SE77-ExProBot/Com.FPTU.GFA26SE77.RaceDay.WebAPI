@@ -354,6 +354,20 @@ public sealed class RfidReadRequestBoard
         }
     }
 
+    /// <summary>
+    /// Arms checkpoint scan for a staff session when no assign request is open.
+    /// Does not clear organizer hold. Staff reads the reader on its own connection.
+    /// </summary>
+    public bool TryBeginStaffScan(string readerId)
+    {
+        lock (_gate)
+        {
+            var key = ReaderKey(readerId);
+            ExpireActive(key);
+            return !_activeByReader.ContainsKey(key);
+        }
+    }
+
     private RfidGatewayPollDto Poll(string command, Request request, IReadOnlyList<string> release) =>
         new(
             command,

@@ -33,6 +33,7 @@ public sealed class PaymentCompletedLedgerHandler(
             }
 
             var ledger = await ledgers.GetByEventIdAsync(reg.EventId, cancellationToken);
+            var isNew = ledger is null;
             if (ledger is null)
             {
                 ledger = EventLedger.Create(reg.EventId, reg.OrganizerUserId, reg.EventName, paid.Currency);
@@ -44,7 +45,10 @@ public sealed class PaymentCompletedLedgerHandler(
             }
 
             ledger.CreditTicketSale(paid.Amount);
-            ledgers.Update(ledger);
+            if (!isNew)
+            {
+                ledgers.Update(ledger);
+            }
             await uow.SaveChangesAsync(cancellationToken);
 
             logger.LogInformation(

@@ -23,7 +23,8 @@ public sealed record CheckInRequestDto(
     string? ProxyName = null,
     string? ProxyIdNumber = null,
     string? OutsideWindowReason = null,
-    DateTime? CapturedAtUtc = null);
+    DateTime? CapturedAtUtc = null,
+    bool ConfirmPresence = false);
 
 public sealed record CheckInResultDto(
     Guid RegistrationId,
@@ -46,7 +47,8 @@ public sealed record CheckInResultDto(
     /// <summary>Set once staff press «Xác nhận đã nhận kit» (POST /check-in/{registrationId}/kit).</summary>
     DateTime? KitCollectedAtUtc = null,
     Guid? GroupId = null,
-    bool IsProxy = false);
+    bool IsProxy = false,
+    bool RequiresTicketClaim = false);
 
 public sealed record CheckInRegistrationCommand(
     Guid EventId,
@@ -56,7 +58,8 @@ public sealed record CheckInRegistrationCommand(
     string? ProxyName = null,
     string? ProxyIdNumber = null,
     string? OutsideWindowReason = null,
-    DateTime? CapturedAtUtc = null) : IRequest<CheckInResultDto>;
+    DateTime? CapturedAtUtc = null,
+    bool ConfirmPresence = false) : IRequest<CheckInResultDto>;
 
 public sealed class CheckInRegistrationCommandHandler(
     IRaceEventRepository events,
@@ -104,6 +107,22 @@ public sealed class CheckInRegistrationCommandHandler(
                  && captured.ToUniversalTime() >= now - MaxCapturedAge
             ? DateTime.SpecifyKind(captured.ToUniversalTime(), DateTimeKind.Utc)
             : now;
+        if (reg.RequiresTicketClaim)
+        {
+            if (!request.ConfirmPresence || request.ProxyName is not null || request.ProxyIdNumber is not null)
+                throw new DomainException("Cần xác nhận VĐV có mặt bằng giao diện check-in mới.");
+            if (race.Status == RaceEventStatus.Cancelled)
+                throw new DomainException("Giải đã hủy.");
+            var marked = reg.ConfirmPresence(userId, at);
+            if (marked)
+                await unitOfWork.SaveChangesAsync(cancellationToken);
+            var course = race.GetDistance(reg.DistanceId);
+            return new CheckInResultDto(reg.Id, reg.EventId, reg.BibNumber!, reg.FullName,
+                RegistrationDtoMapper.ToApiStatus(reg.Status), reg.PresentAtUtc!.Value, !marked,
+                course.Name, course.DistanceKm, reg.ShirtType, reg.ShirtSize, reg.ShirtColor,
+                KitCollectedAtUtc: reg.KitCollectedAtUtc, GroupId: reg.GroupId, IsProxy: reg.IsProxy, RequiresTicketClaim: true);
+        }
+
         var window = KitPickupPolicy.Resolve(race);
         var outside = !window.Contains(at);
         var reason = string.IsNullOrWhiteSpace(request.OutsideWindowReason) ? null : request.OutsideWindowReason.Trim();
@@ -198,13 +217,15 @@ public sealed class CheckInRegistrationCommandHandler(
             throw new DomainException("Cần BIB, số CCCD hoặc qrPayload.");
         }
 
-        Guid qrEvent, qrUser;
+        Guid qrEvent, qrUser, qrRegistration, qrRevision;
         string? qrBib, sig;
         try
         {
             using var doc = JsonDocument.Parse(qrPayload);
             var root = doc.RootElement;
             qrEvent = ReadGuid(root, "event_id");
+            qrRegistration = ReadGuid(root, "registration_id");
+            qrRevision = ReadGuid(root, "revision");
             qrUser = ReadGuid(root, "user_id");
             qrBib = ReadString(root, "bib");
             sig = ReadString(root, "sig");
@@ -219,6 +240,16 @@ public sealed class CheckInRegistrationCommandHandler(
             throw new DomainException("QR không thuộc giải đang check-in.");
         }
 
+        if (qrRegistration != Guid.Empty)
+        {
+            var ticket = await registrations.GetByIdAsync(qrRegistration, cancellationToken);
+            if (ticket is null || !ticket.RequiresTicketClaim || !ticket.CanUseClaimedTicket
+                || ticket.EventId != eventId || qrEvent != eventId || ticket.TicketRevision != qrRevision
+                || ticket.BibNumber != qrBib || !TicketQr.IsClaimValid(ticket, sig))
+                throw new DomainException(InvalidTicketQr);
+            return ticket;
+        }
+
         // QR vé phải có chữ ký HMAC (TicketQr) — chặn QR tự tạo từ số BIB.
         if (qrEvent == Guid.Empty || qrUser == Guid.Empty || string.IsNullOrWhiteSpace(qrBib)
             || !TicketQr.IsValid(qrEvent, qrBib, qrUser, sig))
@@ -228,7 +259,7 @@ public sealed class CheckInRegistrationCommandHandler(
 
         var reg = await registrations.GetByEventAndBibAsync(eventId, qrBib, cancellationToken)
             ?? throw new DomainException($"Không tìm thấy BIB {qrBib} trên giải này.");
-        if (reg.UserId != qrUser)
+        if (reg.RequiresTicketClaim || reg.UserId != qrUser)
         {
             throw new DomainException(InvalidTicketQr);
         }
@@ -306,7 +337,8 @@ public sealed record CheckInListItemDto(
     /// <summary>Runner pressed «Chưa nhận kit».</summary>
     DateTime? KitNotReceivedReportedAtUtc = null,
     Guid? GroupId = null,
-    bool IsProxy = false);
+    bool IsProxy = false,
+    bool RequiresTicketClaim = false);
 
 public sealed record ListEventCheckInsQuery(Guid EventId, Guid? GroupId = null)
     : IRequest<IReadOnlyList<CheckInListItemDto>>;
@@ -363,15 +395,15 @@ public sealed class ListEventCheckInsQueryHandler(
                     r.BibNumber ?? string.Empty,
                     r.FullName,
                     RegistrationDtoMapper.ToApiStatus(r.Status),
-                    CheckedIn: r.CheckedInAtUtc is not null,
-                    r.CheckedInAtUtc,
+                    CheckedIn: r.AttendanceAtUtc is not null,
+                    r.AttendanceAtUtc,
                     distanceLabel,
                     distanceKm,
                     RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
                     r.KitCollectedAtUtc,
                     r.KitNotReceivedReportedAtUtc,
                     r.GroupId,
-                    r.IsProxy);
+                    r.IsProxy, r.RequiresTicketClaim);
             })
             .OrderByDescending(x => x.CheckedInAtUtc.HasValue)
             .ThenByDescending(x => x.CheckedInAtUtc)

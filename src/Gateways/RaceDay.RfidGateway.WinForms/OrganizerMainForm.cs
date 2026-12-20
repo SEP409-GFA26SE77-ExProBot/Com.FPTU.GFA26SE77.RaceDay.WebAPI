@@ -66,6 +66,7 @@ public sealed partial class OrganizerMainForm : Form
     };
 
     private readonly Button _login = new() { Text = "Đăng nhập", AutoSize = true };
+    private readonly Button _openStaff = new() { Text = "Race-staff", AutoSize = true };
     private readonly Button _logout = new() { Text = "Đăng xuất", AutoSize = true };
     private readonly Button _setOfflinePin = new() { Text = "Thiết lập PIN offline", AutoSize = true };
     private readonly Button _probeApi = new() { Text = "Kiểm tra RaceDay", AutoSize = true };
@@ -246,6 +247,7 @@ public sealed partial class OrganizerMainForm : Form
         Controls.Add(_status);
 
         _login.Click += async (_, _) => await RunAction(LoginAsync);
+        _openStaff.Click += (_, _) => OpenStaffMode();
         _logout.Click += (_, _) => SignOut(clearMessage: true);
         _setOfflinePin.Click += (_, _) => SetOfflinePin();
         _probeApi.Click += async (_, _) => await RunAction(ProbeRaceDayAsync);
@@ -330,6 +332,58 @@ public sealed partial class OrganizerMainForm : Form
             ShowTimingBoard();
         };
         UpdateButtons();
+    }
+
+    private int _surfaceGeneration;
+    private bool _staffCovering;
+
+    internal static bool StaffSwitchRequiresSignOut(string? token, Guid unlockedOrganizerId)
+        => !string.IsNullOrEmpty(token) || unlockedOrganizerId != Guid.Empty;
+
+    internal void UseSessionForTests(string? token, Guid unlockedOrganizerId)
+    {
+        _token = token;
+        _unlockedOrganizerId = unlockedOrganizerId;
+    }
+
+    internal string StatusTextForTests() => _status.Text;
+
+    internal bool StaffCoveringForTests() => _staffCovering;
+
+    internal void OpenStaffMode()
+    {
+        if (_gatewayRunning || _gatewayTask is { IsCompleted: false })
+        {
+            ShowStatus("Dừng Gateway Organizer trước khi chuyển sang Race-staff.", false);
+            return;
+        }
+
+        if (StaffSwitchRequiresSignOut(_token, _unlockedOrganizerId))
+        {
+            ShowStatus("Đăng xuất khỏi phiên Organizer, kể cả PIN offline, trước khi chuyển sang Race-staff.", false);
+            return;
+        }
+
+        _surfaceGeneration++;
+        _staffCovering = true;
+        _pollTimer.Stop();
+        _timelineTimer.Stop();
+        _timingTimer.Stop();
+        Hide();
+        try
+        {
+            using var staff = new StaffMainForm();
+            staff.ShowDialog();
+        }
+        finally
+        {
+            _staffCovering = false;
+            Show();
+            if (string.IsNullOrEmpty(_token) && _unlockedOrganizerId == Guid.Empty)
+            {
+                _timingTimer.Start();
+            }
+        }
     }
 
     protected override async void OnFormClosing(FormClosingEventArgs e)

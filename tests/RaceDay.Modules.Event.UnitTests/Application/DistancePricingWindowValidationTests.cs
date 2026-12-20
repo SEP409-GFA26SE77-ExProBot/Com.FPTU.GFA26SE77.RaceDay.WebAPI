@@ -2,6 +2,7 @@ using NSubstitute;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.Events.Update;
+using RaceDay.Modules.Event.Application.Staff;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Application.Abstractions;
@@ -262,8 +263,11 @@ public sealed class DistancePricingWindowValidationTests
         current.UserId.Returns(OrganizerId);
         repo.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
 
+        var distanceId = race.Distances.Single().Id;
         var raceStaff = TestStaff.Member(race.Id, EventStaffRole.RaceStaff, "NV A", "a@test.vn");
+        raceStaff.AssignStations([], distanceId);
         var photographer = TestStaff.Member(race.Id, EventStaffRole.Photographer, "Photo A", "p@test.vn", active: false);
+        photographer.AssignStations([new StaffStationAssignment("duty:float", null)], distanceId);
         staffRepo.ListByEventAsync(race.Id, null, Arg.Any<CancellationToken>())
             .Returns([raceStaff, photographer]);
 
@@ -273,5 +277,45 @@ public sealed class DistancePricingWindowValidationTests
         var result = await handler.Handle(new SubmitRaceEventCommand(race.Id), CancellationToken.None);
         Assert.Equal("pending", result.Status);
         await uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SubmitRaceEventCommand_Requires_Staff_And_Photographer_In_Every_Distance()
+    {
+        var race = CreateDraftEvent(withWindow: true);
+        var d10 = EventDistance.Create(race.Id, "10K", 10, 100, 500_000m);
+        d10.SetBibConfig("10", 1, 100);
+        var d21 = EventDistance.Create(race.Id, "21K", 21, 100, 700_000m);
+        d21.SetBibConfig("21", 1, 100);
+        race.ReplaceDistances([d10, d21]);
+        race.ReplaceDocuments([
+            EventDocument.Create(race.Id, "official-letter", "Official letter", "a.pdf", "/a.pdf", true),
+            EventDocument.Create(race.Id, "security", "Security", "b.pdf", "/b.pdf", true)
+        ]);
+        var repo = Substitute.For<IRaceEventRepository>();
+        var current = Substitute.For<ICurrentUserAccessor>();
+        var staffRepo = Substitute.For<IEventStaffMemberRepository>();
+        current.UserId.Returns(OrganizerId);
+        repo.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
+
+        // 10K đủ; 21K chỉ có Race staff; một Photographer chưa gán cự ly không được tính.
+        var s10 = TestStaff.Member(race.Id, EventStaffRole.RaceStaff, "NV 10", "s10@test.vn");
+        s10.AssignStations([], d10.Id);
+        var p10 = TestStaff.Member(race.Id, EventStaffRole.Photographer, "Photo 10", "p10@test.vn");
+        p10.AssignStations([], d10.Id);
+        var s21 = TestStaff.Member(race.Id, EventStaffRole.RaceStaff, "NV 21", "s21@test.vn");
+        s21.AssignStations([], d21.Id);
+        var floating = TestStaff.Member(race.Id, EventStaffRole.Photographer, "Photo X", "px@test.vn");
+        staffRepo.ListByEventAsync(race.Id, null, Arg.Any<CancellationToken>())
+            .Returns([s10, p10, s21, floating]);
+
+        var handler = new SubmitRaceEventCommandHandler(
+            repo, current, Substitute.For<IEventUnitOfWork>(), Substitute.For<IEventBus>(), staffRepo);
+
+        var ex = await Assert.ThrowsAsync<DomainException>(() =>
+            handler.Handle(new SubmitRaceEventCommand(race.Id), CancellationToken.None));
+        Assert.Equal(StaffCoverage.ErrorCode, ex.Code);
+        Assert.Contains("21K: cần 1 Photographer", ex.Message);
+        Assert.DoesNotContain("10K", ex.Message);
     }
 }

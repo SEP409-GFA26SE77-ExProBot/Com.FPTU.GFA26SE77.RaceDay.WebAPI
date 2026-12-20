@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.RaceMonitoring.Application;
 using RaceDay.Modules.RaceMonitoring.Application.CheckpointScans;
@@ -34,7 +35,11 @@ public static class RaceMonitoringModule
             ?? new RfidGatewayOptions();
         services.AddSingleton(gateway);
         services.AddSingleton<RfidReadRequestBoard>();
+        services.AddSingleton<StaffGatewaySessionStore>();
+        services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<ITimingReadResolver, TimingReadResolver>();
+        services.AddScoped<IStaffTimingIngest, MediatorStaffTimingIngest>();
+        services.AddScoped<StaffRfidService>();
         services.AddScoped<RfidGatewayAccess>();
         return services;
     }

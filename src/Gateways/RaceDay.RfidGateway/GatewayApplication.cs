@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using RaceDay.RfidGateway.Setup;
+using RaceDay.RfidGateway.Staff;
 using RaceDay.RfidGateway.Timing;
 
 namespace RaceDay.RfidGateway;
@@ -67,6 +68,11 @@ public static class GatewayApplication
             return 0;
         }
 
+        if (TryRejectStaffProfile(arguments.ConfigPath, context, out var staffCode))
+        {
+            return staffCode;
+        }
+
         if (arguments.Setup)
         {
             return await RunSetupAsync(arguments, context, cancellationToken);
@@ -113,6 +119,48 @@ public static class GatewayApplication
         }
 
         return await RunGatewayAsync(arguments, options, context, cancellationToken);
+    }
+
+    private static bool TryRejectStaffProfile(string? configPath, GatewayApplicationContext context, out int code)
+    {
+        code = 0;
+        if (string.IsNullOrWhiteSpace(configPath))
+        {
+            return false;
+        }
+
+        string path;
+        try
+        {
+            path = GatewayConfigLoader.Resolve(
+                configPath,
+                context.BaseDirectory,
+                context.WorkingDirectory,
+                requireExists: true);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        JsonObject document;
+        try
+        {
+            document = GatewayConfigLoader.ReadObject(path);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        if (!StaffProfileDocument.IsStaff(document))
+        {
+            return false;
+        }
+
+        context.Error.WriteLine("CLI không chạy hồ sơ Staff. Hãy dùng ứng dụng Race-staff.");
+        code = 2;
+        return true;
     }
 
     private static async Task<int> RunSetupAsync(
