@@ -27,6 +27,7 @@ public sealed partial class OrganizerMainForm
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = true };
         buttons.Controls.Add(_login);
         buttons.Controls.Add(_logout);
+        buttons.Controls.Add(_openStaff);
         buttons.Controls.Add(_setOfflinePin);
         grid.Controls.Add(buttons, 4, 1);
         grid.SetColumnSpan(buttons, 2);

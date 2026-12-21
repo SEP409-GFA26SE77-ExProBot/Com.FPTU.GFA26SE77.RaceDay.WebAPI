@@ -19,7 +19,8 @@ public sealed class ListLiveStaffPositionsQueryHandler(
     {
         if (!await access.CanWatchAsync(request.EventId, request.UserId, cancellationToken)) return null;
 
-        var assignments = await staff.ListActiveAsync(request.EventId, null, cancellationToken);
+        // Only photographers and the broom wagon share GPS.
+        var assignments = (await staff.ListActiveAsync(request.EventId, null, cancellationToken)).Where(PositioningAccess.SharesPosition);
         var people = assignments.GroupBy(assignment => assignment.UserId).OrderBy(group => group.Key);
         var window = request.Offset is { } offset ? people.Skip(offset).Take(PageSize + 1).ToArray() : people.ToArray();
         var cutoff = clock.GetUtcNow() - LiveSampleAge;

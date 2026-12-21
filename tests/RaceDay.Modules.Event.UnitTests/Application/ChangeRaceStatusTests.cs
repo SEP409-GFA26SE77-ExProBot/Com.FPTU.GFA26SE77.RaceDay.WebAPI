@@ -141,7 +141,7 @@ public class ChangeRaceStatusTests
         _reg.Start(Now.AddHours(-1));
         _reg.Finish(Now, 3600);
         _registrations.ListByEventAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
-        _registrations.ListByUserAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        _registrations.ListByRunnerAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
         await Handler().Handle(Command(), default);
 
         Assert.Null(await new GetRunnerCertificateQueryHandler(_registrations, _events, _user).Handle(new(_reg.Id), default));
@@ -157,7 +157,7 @@ public class ChangeRaceStatusTests
         _reg.Start(Now.AddHours(-1));
         _reg.Finish(Now, 3600);
         _registrations.ListByEventAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
-        _registrations.ListByUserAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        _registrations.ListByRunnerAsync(_userId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
         var handler = new GetMyLeaderboardResultsQueryHandler(_user, _registrations, _events);
 
         Assert.Empty(await handler.Handle(new(), default));

@@ -14,6 +14,7 @@ internal static class RfidEndpoints
     {
         api.MapRfidGatewayEndpoints();
         api.MapRfidOrganizerEndpoints();
+        api.MapStaffRfidEndpoints();
     }
 
     internal static void MapTimingReadEndpoint(this RouteGroupBuilder api)

@@ -25,6 +25,13 @@ public interface IRaceEventRepository
         CancellationToken cancellationToken = default);
     Task AddAsync(RaceEvent raceEvent, CancellationToken cancellationToken = default);
     void Update(RaceEvent raceEvent);
+
+    /// <summary>
+    /// Tên giải đã có ở giải khác trên toàn hệ thống (mọi trạng thái, mọi BTC).
+    /// So sánh sau khi bỏ khoảng trắng đầu/cuối, không phân biệt hoa thường.
+    /// </summary>
+    Task<bool> NameExistsAsync(string name, Guid? excludeEventId, CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
     /// <summary>
     /// Upsert cự ly theo Id (có Id thuộc event → update; không Id → insert;
     /// Id cũ không còn trong list → xóa nếu chưa có registration).
@@ -66,6 +73,8 @@ public interface IEventRegistrationRepository
     Task<EventRegistration?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventRegistration>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventRegistration>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EventRegistration>> ListByRunnerAsync(Guid userId, CancellationToken cancellationToken = default)
+        => ListByUserAsync(userId, cancellationToken);
     Task<bool> ExistsForUserDistanceAsync(Guid eventId, Guid distanceId, Guid userId, CancellationToken cancellationToken = default);
     /// <summary>Đơn còn hiệu lực (không Rejected/Cancelled) của CHÍNH chủ tài khoản trên giải — bỏ qua đơn đăng ký hộ.</summary>
     Task<IReadOnlyList<EventRegistration>> ListActiveByUserEventAsync(Guid eventId, Guid userId, CancellationToken cancellationToken = default);
@@ -241,7 +250,10 @@ public interface IEventStaffMemberRepository
         CancellationToken cancellationToken = default);
 }
 
-/// <summary>Một phân công kèm thông tin giải (tên, trạng thái, ngày).</summary>
+/// <summary>
+/// Một phân công kèm thông tin giải (tên, trạng thái, ngày). <c>StartTime</c> = giờ xuất phát sớm nhất của các cự ly
+/// (không có thì của giải).
+/// </summary>
 public sealed record StaffAssignmentWithEvent(
     EventStaffMember Member,
     string EventName,

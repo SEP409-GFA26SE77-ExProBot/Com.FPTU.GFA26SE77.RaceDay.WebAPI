@@ -76,7 +76,10 @@ public sealed record RegistrationDto(
     string? BibName = null, // tên in trên BIB (khác số BIB)
     /// <summary>Giải của vé này đã bị BTC huỷ (hoàn tiền qua yêu cầu hoàn của Finance, Manager duyệt).</summary>
     bool EventCancelled = false,
-    string? EventCancellationReason = null);
+    string? EventCancellationReason = null,
+    bool RequiresTicketClaim = false,
+    DateTime? ClaimedAtUtc = null,
+    bool TicketSuspended = false);
 
 public static class RegistrationDtoMapper
 {
@@ -99,7 +102,9 @@ public static class RegistrationDtoMapper
         RaceEvent? race = null,
         EventDistance? distance = null,
         IReadOnlyList<RegistrationTimelineItemDto>? timeline = null,
-        RegistrationPrizeDto? prize = null)
+        RegistrationPrizeDto? prize = null,
+        bool groupSummary = false,
+        bool viewerIsParticipant = false)
     {
         JsonElement? medical = null;
         if (!string.IsNullOrWhiteSpace(r.MedicalCodesJson) && r.MedicalCodesJson is not "[]")
@@ -110,15 +115,17 @@ public static class RegistrationDtoMapper
 
         string? ticketCode = null;
         object? qr = null;
-        if (!string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed)
+        if (!string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed
+            && race?.Status != RaceEventStatus.Cancelled
+            && (!r.RequiresTicketClaim || (viewerIsParticipant && r.CanUseClaimedTicket)))
         {
             ticketCode = $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}"[..Math.Min(80, $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}".Length)];
             qr = TicketQr.Payload(r, distance);
         }
 
-        return new RegistrationDto(
+        var dto = new RegistrationDto(
             r.Id, r.EventId, r.DistanceId, r.UserId, ToApiStatus(r.Status),
-            r.FullName, r.Email, r.Phone, r.DateOfBirth, r.Gender, r.IdNumber,
+            r.FullName, r.RequiresTicketClaim ? r.RecipientEmailNormalized ?? r.Email : r.Email, r.Phone, r.DateOfBirth, r.Gender, r.IdNumber,
             r.HeightCm, r.WeightKg, r.BloodType, r.EmergencyName, r.EmergencyPhone,
             r.ShirtType, r.ShirtSize, r.ShirtColor, medical, r.HealthCertFileName, r.HealthCertUrl,
             r.BibNumber, r.RejectionReason, ticketCode, qr,
@@ -130,8 +137,8 @@ public static class RegistrationDtoMapper
             r.QuotedPhaseKey,
             r.QuotedPhaseName,
             r.CreatedAtUtc,
-            r.CheckedInAtUtc,
-            r.CheckedInByUserId,
+            r.AttendanceAtUtc,
+            r.AttendanceByUserId,
             r.FinishedAtUtc,
             r.ResultSeconds,
             ToApiRaceStatus(r.RaceStatus),
@@ -145,10 +152,18 @@ public static class RegistrationDtoMapper
             timeline,
             prize,
             r.GroupId,
-            r.IsProxy,
+            r.IsProxy && !viewerIsParticipant,
             r.BibName,
             race?.Status == RaceEventStatus.Cancelled,
-            race?.Status == RaceEventStatus.Cancelled ? race.CancellationReason : null);
+            race?.Status == RaceEventStatus.Cancelled ? race.CancellationReason : null,
+            r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended);
+        return groupSummary ? dto with
+        {
+            Email = r.RecipientEmailNormalized ?? r.Email,
+            Phone = "", DateOfBirth = null, Gender = null, IdNumber = null, HeightCm = null,
+            WeightKg = null, BloodType = null, EmergencyName = null, EmergencyPhone = null,
+            MedicalCodes = null, HealthCertFileName = null, HealthCertUrl = null, Prize = null
+        } : dto;
     }
 }
 
@@ -211,7 +226,8 @@ public sealed class CreateRegistrationCommandHandler(
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
     IConfiguration configuration,
-    IUserContactQuery? userContacts = null) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
+    IUserContactQuery? userContacts = null,
+    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(CreateRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -308,6 +324,14 @@ public sealed class CreateRegistrationCommandHandler(
             registrations.Update(unpaid);
         }
 
+        var account = accounts is null ? null : await accounts.GetByIdAsync(userId, cancellationToken);
+        if (account is not { EmailVerified: true })
+            throw new DomainException("Bạn cần xác thực email tài khoản trước khi đăng ký.");
+        var recipient = TicketClaimPolicy.Normalize(account.Email);
+        await TicketClaimPolicy.EnsureAvailableAsync(registrations, request.EventId, [recipient],
+            mine.Where(r => r.EventId == request.EventId && !r.IsProxy && r.Status == RegistrationStatus.PendingPayment)
+                .Select(r => r.Id).ToHashSet(), cancellationToken);
+
         if (!await events.TryReserveDistanceSlotAsync(request.DistanceId, cancellationToken))
         {
             throw new DomainException("Cự ly đã hết slot.");
@@ -349,6 +373,7 @@ public sealed class CreateRegistrationCommandHandler(
             distance.Name,
             distance.Price);
         reg.LockQuotedPrice(quoted.Price, quoted.PhaseKey, quoted.PhaseName);
+        reg.SetRecipientEmail(recipient);
         reg.ReserveSlotHold(RegistrationSlotHold.HoldUntilUtc(configuration, now));
 
         await registrations.AddAsync(reg, cancellationToken);
@@ -372,7 +397,7 @@ public sealed class ListMyRegistrationsQueryHandler(
     public async Task<IReadOnlyList<RegistrationDto>> Handle(ListMyRegistrationsQuery request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
-        var items = await registrations.ListByUserAsync(userId, cancellationToken);
+        var items = await registrations.ListByRunnerAsync(userId, cancellationToken);
         var timelines = timelineQuery is null || items.Count == 0
             ? null
             : await timelineQuery.ListAsync(items.Select(x => x.Id).ToArray(), cancellationToken);
@@ -396,7 +421,8 @@ public sealed class ListMyRegistrationsQueryHandler(
 
             result.Add(RegistrationDtoMapper.ToDto(r, race, distance,
                 timelines is not null && timelines.TryGetValue(r.Id, out var steps) ? steps : [],
-                PrizeApi.ForRegistration(r, distance, awards.GetValueOrDefault(r.Id))));
+                r.TicketSuspended ? null : PrizeApi.ForRegistration(r, distance, awards.GetValueOrDefault(r.Id)),
+                groupSummary: r.TicketSuspended, viewerIsParticipant: r.RequiresTicketClaim));
         }
 
         return result;
@@ -417,7 +443,7 @@ public sealed class GetMyRegistrationByIdQueryHandler(
         var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy đăng ký.");
 
-        if (reg.UserId != userId && !currentUser.IsAdmin)
+        if (reg.RunnerUserId != userId && !currentUser.IsAdmin)
         {
             throw new DomainException("Không có quyền xem đăng ký này.");
         }
@@ -435,7 +461,9 @@ public sealed class GetMyRegistrationByIdQueryHandler(
 
         var award = await prizeAwards.GetByRegistrationIdAsync(reg.Id, cancellationToken);
         return RegistrationDtoMapper.ToDto(reg, race, distance,
-            prize: reg.UserId == userId ? PrizeApi.ForRegistration(reg, distance, award) : null);
+            prize: reg.RunnerUserId == userId && !reg.TicketSuspended ? PrizeApi.ForRegistration(reg, distance, award) : null,
+            groupSummary: reg.TicketSuspended && !currentUser.IsAdmin,
+            viewerIsParticipant: reg.RequiresTicketClaim && reg.RunnerUserId == userId);
     }
 }
 
@@ -476,7 +504,7 @@ public sealed class ListEventRegistrationsQueryHandler(
                 DistanceLabel = d is null ? null : $"{d.Type} · {d.Name}",
                 Status = RegistrationDtoMapper.ToApiStatus(r.Status),
                 RaceStatus = RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
-                r.CheckedInAtUtc, r.KitCollectedAtUtc, r.StartedAtUtc, r.FinishedAtUtc,
+                CheckedInAtUtc = r.AttendanceAtUtc, r.KitCollectedAtUtc, r.StartedAtUtc, r.FinishedAtUtc,
                 r.Phone, r.DateOfBirth, r.Gender, r.HeightCm, r.WeightKg, r.BloodType,
                 MedicalCodes = string.IsNullOrWhiteSpace(r.MedicalCodesJson)
                     ? null : JsonSerializer.Deserialize<string[]>(r.MedicalCodesJson),
@@ -559,6 +587,9 @@ public sealed class ApproveRegistrationCommandHandler(
         await EventAudit.PublishAsync(eventBus, EventAudit.BibAssigned, userId, "Registration", reg.Id,
             new { reg.EventId, reg.DistanceId, reg.BibNumber, mode = string.IsNullOrWhiteSpace(request.BibNumber) ? "auto" : "manual" },
             cancellationToken);
+
+        if (reg.RequiresTicketClaim)
+            return RegistrationDtoMapper.ToDto(reg, race, distance, groupSummary: true);
 
         try
         {
@@ -739,7 +770,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
         var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy đăng ký.");
 
-        if (reg.UserId != userId && !currentUser.IsAdmin)
+        if ((reg.RunnerUserId != userId || reg.TicketSuspended) && !currentUser.IsAdmin)
         {
             throw new DomainException("Không thể sửa đăng ký của người khác.");
         }
@@ -749,7 +780,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
 
         race.EnsureAcceptsRegistration();
 
-        if (!reg.IsProxy && reg.UserId == userId)
+        if (reg.RunnerUserId == userId && (!reg.IsProxy || reg.RequiresTicketClaim))
         {
             await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
         }

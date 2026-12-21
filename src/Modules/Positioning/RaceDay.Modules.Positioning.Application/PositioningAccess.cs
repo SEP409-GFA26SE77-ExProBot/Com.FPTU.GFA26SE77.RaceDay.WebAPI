@@ -22,6 +22,17 @@ public sealed class PositioningAccess(IEventOrganizerAccessQuery organizers, IEv
         return null;
     }
 
+    /// <summary>Only photographers get out-of-zone alerts; race-staff (broom wagon included) do not.</summary>
+    public static bool HasZoneAlerts(PositioningStaffAssignment assignment)
+        => string.Equals(assignment.Role, "photographer", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Who shares GPS: photographers and the broom wagon (Race-staff on duty "Xe chốt đoàn"). Other race-staff
+    /// (checkpoints, mobile duty) do not send their position.
+    /// </summary>
+    public static bool SharesPosition(PositioningStaffAssignment assignment)
+        => HasZoneAlerts(assignment) || assignment.Stations.Any(station => station.Id == ReportPositionCommandHandler.BroomStationId);
+
     public Task<EventOrganizerAccessInfo?> GetRaceAsync(Guid eventId, CancellationToken ct) => organizers.GetAsync(eventId, ct);
 
     /// <summary>

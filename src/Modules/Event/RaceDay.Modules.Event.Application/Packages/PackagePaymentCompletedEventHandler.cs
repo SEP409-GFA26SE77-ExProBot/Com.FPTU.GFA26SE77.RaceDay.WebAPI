@@ -1,6 +1,7 @@
 using MediatR;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Payment.Contracts.Events;
@@ -59,9 +60,12 @@ public sealed class PackagePaymentCompletedEventHandler(
 
         // OrgIntro giữ trên package_purchases (metadata BTC) — không copy sang
         // event.description (mô tả giải public; BTC tự điền ở Hồ sơ giải).
+        // Tên giải phải duy nhất toàn hệ thống — tên tạm theo tên BTC, thêm « (2)»… nếu đã có.
+        var draftName = await RaceEventNames.MakeUniqueAsync(events, purchase.OrgName, cancellationToken);
+
         var race = RaceEvent.CreateDraft(
             paid.UserId,
-            purchase.OrgName,
+            draftName,
             location,
             DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(purchase.DurationMonths)),
             new GeoPoint(0, 0),

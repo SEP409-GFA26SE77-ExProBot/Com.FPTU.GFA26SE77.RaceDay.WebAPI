@@ -28,19 +28,25 @@ public sealed record EventStaffMemberDto(
     Guid? UserId,
     bool AccountLocked,
     string? Username = null,
-    Guid? OrganizerStaffId = null);
+    Guid? OrganizerStaffId = null,
+    Guid? DistanceId = null);
 
-/// <summary>Phân công hồ sơ có sẵn vào giải, kèm (tuỳ chọn) một vị trí.</summary>
+/// <summary>
+/// Phân công hồ sơ có sẵn vào giải, kèm cự ly và (tuỳ chọn) vị trí. Stations[0] là vị trí chính,
+/// các phần tử sau là vị trí phụ của Photographer (checkpoint cùng cự ly).
+/// </summary>
 public sealed record AssignEventStaffRequest(
     Guid OrganizerStaffId,
     string? StationId,
     string? StationLabel,
-    IReadOnlyList<StaffStationItemDto>? Stations = null);
+    IReadOnlyList<StaffStationItemDto>? Stations = null,
+    Guid? DistanceId = null);
 
 public sealed record AssignEventStaffStationRequest(
     string? StationId,
     string? StationLabel,
-    IReadOnlyList<StaffStationItemDto>? Stations = null);
+    IReadOnlyList<StaffStationItemDto>? Stations = null,
+    Guid? DistanceId = null);
 
 public sealed record ListEventStaffQuery(Guid EventId, string? Role) : IRequest<IReadOnlyList<EventStaffMemberDto>>;
 public sealed record ListManagerEventStaffQuery(Guid EventId, string? Role = null) : IRequest<IReadOnlyList<EventStaffMemberDto>>;
@@ -48,6 +54,7 @@ public sealed record AssignEventStaffCommand(Guid EventId, AssignEventStaffReque
 public sealed record AssignEventStaffStationCommand(Guid EventId, Guid MemberId, AssignEventStaffStationRequest Body)
     : IRequest<EventStaffMemberDto>;
 public sealed record RevokeEventStaffCommand(Guid EventId, Guid MemberId) : IRequest;
+public sealed record GetEventStaffLockQuery(Guid EventId) : IRequest<EventStaffLockDto>;
 
 internal static class EventStaffMapper
 {
@@ -75,7 +82,8 @@ internal static class EventStaffMapper
             m.UserId,
             accountLocked,
             username,
-            m.OrganizerStaffId);
+            m.OrganizerStaffId,
+            m.DistanceId);
     }
 
     public static IReadOnlyList<StaffStationAssignment> ResolveStations(
@@ -254,6 +262,7 @@ public sealed class AssignEventStaffCommandHandler(
     public async Task<EventStaffMemberDto> Handle(AssignEventStaffCommand request, CancellationToken cancellationToken)
     {
         var race = await ListEventStaffQueryHandler.EnsureOrganizerAsync(events, currentUser, request.EventId, cancellationToken);
+        await StaffEditLock.EnsureNotStartedAsync(events, race, DateTime.UtcNow, cancellationToken);
         var profile = await profiles.GetByIdAsync(request.Body.OrganizerStaffId, cancellationToken);
         if (profile is null || profile.OrganizerUserId != race.OrganizerUserId)
         {
@@ -282,9 +291,10 @@ public sealed class AssignEventStaffCommandHandler(
         }
 
         var stations = EventStaffMapper.ResolveStations(request.Body.Stations, request.Body.StationId, request.Body.StationLabel);
+        await StaffStationValidation.EnsureEventDistanceAsync(events, race.Id, request.Body.DistanceId, cancellationToken);
         await StaffStationValidation.ValidateAsync(courses, race.Id, profile.Role, stations, cancellationToken);
 
-        var member = EventStaffMember.Assign(race.Id, profile, stations);
+        var member = EventStaffMember.Assign(race.Id, profile, stations, request.Body.DistanceId);
         await staff.AddAsync(member, cancellationToken);
         try
         {
@@ -320,11 +330,13 @@ public sealed class AssignEventStaffStationCommandHandler(
             throw new DomainException("Nhân sự không thuộc giải này.");
         }
 
+        await StaffEditLock.EnsureNotStartedAsync(events, race, DateTime.UtcNow, cancellationToken);
         var stations = EventStaffMapper.ResolveStations(request.Body.Stations, request.Body.StationId, request.Body.StationLabel);
+        await StaffStationValidation.EnsureEventDistanceAsync(events, request.EventId, request.Body.DistanceId, cancellationToken);
         await StaffStationValidation.ValidateAsync(courses, request.EventId, member.Role, stations, cancellationToken);
         var oldStationId = member.StationId;
         var oldStation = StaffNotifier.StationText(member.StationLabel, member.StationId);
-        member.AssignStations(stations);
+        member.AssignStations(stations, request.Body.DistanceId);
         staff.Update(member);
         await uow.SaveChangesAsync(cancellationToken);
 
@@ -369,6 +381,7 @@ public sealed class RevokeEventStaffCommandHandler(
             return;
         }
 
+        await StaffEditLock.EnsureNotStartedAsync(events, race, DateTime.UtcNow, cancellationToken);
         member.Revoke();
         staff.Update(member);
         await uow.SaveChangesAsync(cancellationToken);
@@ -387,6 +400,18 @@ public sealed class RevokeEventStaffCommandHandler(
     }
 }
 
+/// <summary>Giải đã bắt đầu thì khoá thay đổi nhân sự (UI dùng để tắt nút).</summary>
+public sealed class GetEventStaffLockQueryHandler(
+    IRaceEventRepository events,
+    ICurrentUserAccessor currentUser) : IRequestHandler<GetEventStaffLockQuery, EventStaffLockDto>
+{
+    public async Task<EventStaffLockDto> Handle(GetEventStaffLockQuery request, CancellationToken cancellationToken)
+    {
+        var race = await ListEventStaffQueryHandler.EnsureOrganizerAsync(events, currentUser, request.EventId, cancellationToken);
+        return await StaffEditLock.ForAsync(events, race, DateTime.UtcNow, cancellationToken);
+    }
+}
+
 internal static class StaffScheduleText
 {
     public static string Conflict(StaffScheduleConflict conflict)
@@ -395,12 +420,33 @@ internal static class StaffScheduleText
 
 internal static class StaffStationValidation
 {
+    /// <summary>Cự ly gửi lên phải thuộc giải.</summary>
+    public static async Task EnsureEventDistanceAsync(
+        IRaceEventRepository events, Guid eventId, Guid? distanceId, CancellationToken ct)
+    {
+        if (distanceId is not { } id || id == Guid.Empty)
+        {
+            return;
+        }
+
+        var race = await events.GetByIdWithDetailsAsync(eventId, ct);
+        if (race is null || race.Distances.All(d => d.Id != id))
+        {
+            throw new DomainException("Cự ly không thuộc giải này.");
+        }
+    }
+
     public static async Task ValidateAsync(IRaceCourseReadQuery courses, Guid eventId, EventStaffRole role,
         IReadOnlyList<StaffStationAssignment> stations, CancellationToken ct)
     {
-        if (stations.Count > 1)
+        var max = role == EventStaffRole.Photographer
+            ? EventStaffMember.MaxPhotographerStations
+            : EventStaffMember.MaxRaceStaffStations;
+        if (stations.Count > max)
         {
-            throw new DomainException("Mỗi nhân sự chỉ được gán 1 vị trí trong một giải.");
+            throw new DomainException(role == EventStaffRole.Photographer
+                ? $"Photographer tối đa 1 vị trí chính và {max - 1} vị trí phụ."
+                : "Mỗi nhân sự chỉ được gán 1 vị trí trong một giải.");
         }
 
         var coursesByDistance = new Dictionary<Guid, RaceCourseSnapshot?>();

@@ -32,7 +32,7 @@ public class EventReportTests
         _reg = EventRegistration.Create(_race.Id, d.Id, _runnerId, "Nguyễn Văn A", "a@test.vn", "0900000000",
             null, null, null, null, null, null, null, null, null, null, null, "[]", null, null, true);
         _events.GetByIdAsync(_race.Id, Arg.Any<CancellationToken>()).Returns(_race);
-        _registrations.ListByUserAsync(_runnerId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
+        _registrations.ListByRunnerAsync(_runnerId, Arg.Any<CancellationToken>()).Returns(new[] { _reg });
         _user.UserId.Returns(_runnerId);
     }
 

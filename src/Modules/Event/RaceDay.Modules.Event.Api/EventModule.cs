@@ -1,5 +1,9 @@
 using FluentValidation;
 using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using RaceDay.Modules.Event.Infrastructure.Persistence;
+using RaceDay.Modules.Event.Infrastructure.Registrations;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -181,6 +185,28 @@ public static class EventModule
             + "coordinates optional (mặc định 0,0). Không nhận weather/permitDocument/ticketPricing/merchandise/rewards/route.")
         .Accepts<CreateRaceEventCommand>("application/json")
         .Produces<RaceEventDto>(StatusCodes.Status201Created);
+
+        organizerApi.MapGet("/name-availability", async (
+            [FromQuery] string? name,
+            [FromQuery] Guid? excludeEventId,
+            IRaceEventRepository events,
+            CancellationToken ct) =>
+        {
+            var trimmed = (name ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return Results.Ok(new { available = false, message = "Tên giải không được để trống." });
+            }
+
+            var taken = await events.NameExistsAsync(trimmed, excludeEventId, ct);
+            return Results.Ok(new
+            {
+                available = !taken,
+                message = taken ? RaceEventNames.TakenMessage(trimmed) : null
+            });
+        })
+        .WithSummary("Kiểm tra tên giải còn trống (duy nhất toàn hệ thống)")
+        .WithDescription("excludeEventId = giải đang sửa (không tính trùng với chính nó). So sánh không phân biệt hoa thường.");
 
         organizerApi.MapPut("/{eventId:guid}/profile", async (Guid eventId, UpdateDraftProfileRequest body, IMediator mediator, CancellationToken ct) =>
         {
@@ -728,10 +754,10 @@ public static class EventModule
             .WithSummary("Tra cứu BIB, CCCD và thông tin VĐV trước khi staff xác nhận check-in")
             .Produces<CheckInPreviewDto>();
 
-        userApi.MapPost("/check-in", async (CheckInRequestDto body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(
+        userApi.MapPost("/check-in", async (CheckInRequestDto body, IMediator mediator, [FromServices] EventDbContext db, CancellationToken ct) =>
+            Results.Ok(await RetryTicketWriteAsync(db, () => mediator.Send(
                 new CheckInRegistrationCommand(body.EventId, body.Bib, body.QrPayload, body.IdNumber,
-                    body.ProxyName, body.ProxyIdNumber, body.OutsideWindowReason, body.CapturedAtUtc), ct)))
+                    body.ProxyName, body.ProxyIdNumber, body.OutsideWindowReason, body.CapturedAtUtc, body.ConfirmPresence), ct))))
             .WithSummary("Staff/organizer check-in VĐV bằng BIB, số CCCD hoặc QR payload")
             .WithDescription(
                 "Body: { eventId, bib?, idNumber?, qrPayload? } — gửi một trong ba; thứ tự ưu tiên bib → idNumber → qrPayload. "
@@ -742,8 +768,8 @@ public static class EventModule
                 + "Quyền: Admin, chủ giải, hoặc staff Active đã LinkUser.");
 
         userApi.MapPost("/check-in/{registrationId:guid}/kit", async (
-                Guid registrationId, Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ConfirmKitCollectedCommand(eventId, registrationId), ct)))
+                Guid registrationId, Guid eventId, [FromBody] KitHandoverRequest? handover, IMediator mediator, [FromServices] EventDbContext db, CancellationToken ct) =>
+            Results.Ok(await RetryTicketWriteAsync(db, () => mediator.Send(new ConfirmKitCollectedCommand(eventId, registrationId, handover), ct))))
             .WithSummary("Staff xác nhận VĐV đã nhận kit (sau khi check-in)")
             .WithDescription(
                 "Query: eventId. VĐV phải đã check-in (POST /check-in). Ghi một lần; gọi lại trả alreadyConfirmed = true. "
@@ -810,9 +836,9 @@ public static class EventModule
             .WithSummary("Đánh dấu tất cả thông báo đã đọc");
 
         userApi.MapPost("/{eventId:guid}/registrations", async (
-            Guid eventId, CreateRegistrationRequest body, IMediator mediator, CancellationToken ct) =>
+            Guid eventId, CreateRegistrationRequest body, IMediator mediator, [FromServices] EventDbContext db, CancellationToken ct) =>
         {
-            var result = await mediator.Send(body.ToCommand(eventId), ct);
+            var result = await CreateWithTicketGuardAsync(db, eventId, () => mediator.Send(body.ToCommand(eventId), ct), ct);
             return Results.Created($"/api/v1/event/registrations/{result.Id}", result);
         })
         .WithSummary("VĐV tạo đăng ký → pending_payment")
@@ -829,10 +855,10 @@ public static class EventModule
             .Produces<GroupMemberCheckDto>();
 
         userApi.MapPost("/{eventId:guid}/registration-groups", async (
-            Guid eventId, CreateRegistrationGroupRequest body, IMediator mediator, CancellationToken ct) =>
+            Guid eventId, CreateRegistrationGroupRequest body, IMediator mediator, [FromServices] EventDbContext db, CancellationToken ct) =>
         {
-            var result = await mediator.Send(
-                new CreateRegistrationGroupCommand(eventId, body.Members ?? [], body.LiabilityAccepted), ct);
+            var result = await CreateWithTicketGuardAsync(db, eventId, () => mediator.Send(
+                new CreateRegistrationGroupCommand(eventId, body.Members ?? [], body.LiabilityAccepted), ct), ct);
             return Results.Created($"/api/v1/event/registration-groups/{result.Id}", result);
         })
         .WithSummary("Đăng ký nhóm → N đơn pending_payment, giữ chỗ cả nhóm")
@@ -852,6 +878,43 @@ public static class EventModule
             Results.Ok(await mediator.Send(new CancelRegistrationGroupCommand(groupId), ct)))
             .WithSummary("Chủ nhóm hủy nhóm chưa thanh toán (nhả chỗ cả nhóm)")
             .Produces<RegistrationGroupDto>();
+
+        publicApi.MapPost("/ticket-claims/context", async (TicketToken body, [FromServices] TicketClaims claims, CancellationToken ct) =>
+            Results.Ok(await claims.ContextAsync(body.Token ?? "", ct)));
+        publicApi.MapPost("/ticket-claims/register", async (TicketSignup body, [FromServices] TicketClaims claims, CancellationToken ct) =>
+        {
+            await claims.RegisterAsync(body.Token ?? "", body.Username ?? "", body.Password ?? "", ct);
+            return Results.NoContent();
+        });
+        userApi.MapPost("/ticket-claims/accept", async (TicketToken body, [FromServices] TicketClaims claims, CancellationToken ct) =>
+            Results.Ok(new { registrationId = await claims.AcceptAsync(body.Token ?? "", ct) }));
+        userApi.MapGet("/registration-groups/mine", async ([FromServices] TicketClaims claims, CancellationToken ct) =>
+            Results.Ok(await claims.MyGroupsAsync(ct)));
+        userApi.MapPost("/registration-groups/{groupId:guid}/members/{registrationId:guid}/resend", async (
+            Guid groupId, Guid registrationId, [FromServices] TicketClaims claims, CancellationToken ct) =>
+        {
+            await claims.ResendAsync(groupId, registrationId, ct);
+            return Results.NoContent();
+        });
+        organizerApi.MapPatch("/registrations/{registrationId:guid}/recipient-email", async (
+            Guid registrationId, TicketCorrection body, [FromServices] TicketClaims claims, CancellationToken ct) =>
+        {
+            await claims.CorrectAsync(registrationId, body.Email ?? "", body.Reason ?? "", body.Reissue, ct);
+            return Results.NoContent();
+        });
+        organizerApi.MapGet("/{eventId:guid}/distances/{distanceId:guid}/ticket-claim-cutover", async (
+            Guid eventId, Guid distanceId, [FromServices] TicketClaims claims, CancellationToken ct) =>
+            Results.Ok(await claims.ReviewCutoverAsync(eventId, distanceId, false, ct)));
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/ticket-claim-cutover", async (
+            Guid eventId, Guid distanceId, [FromBody] IReadOnlyList<LegacyTicketEmail>? corrections,
+            [FromServices] TicketClaims claims, CancellationToken ct) =>
+            Results.Ok(await claims.ReviewCutoverAsync(eventId, distanceId, true, ct, corrections)));
+        organizerApi.MapPost("/registrations/{registrationId:guid}/suspend-ticket", async (
+            Guid registrationId, TicketCorrection body, [FromServices] TicketClaims claims, CancellationToken ct) =>
+        {
+            await claims.SuspendAsync(registrationId, body.Reason ?? "", ct);
+            return Results.NoContent();
+        });
 
         // ── Endpoint Khiếu Nại cho VĐV ──
         userApi.MapPost("/complaints", async (
@@ -1108,6 +1171,41 @@ public static class EventModule
         return app;
     }
 
+    private sealed record TicketToken(string? Token);
+    private sealed record TicketSignup(string? Token, string? Username, string? Password);
+    private sealed record TicketCorrection(string? Email, string? Reason, bool Reissue = false);
+
+    private static async Task<T> RetryTicketWriteAsync<T>(EventDbContext db, Func<Task<T>> action)
+    {
+        try { return await action(); }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return await action();
+        }
+    }
+
+    private static async Task<T> CreateWithTicketGuardAsync<T>(EventDbContext db,
+        Guid eventId, Func<Task<T>> create, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql())
+            return await create();
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({eventId.ToString("N")}, 0))", ct);
+        try
+        {
+            var result = await create();
+            await transaction.CommitAsync(ct);
+            return result;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            throw new RaceDay.Shared.Domain.Exceptions.DomainException("Email, tài khoản hoặc giấy tờ đã có suất trên giải.");
+        }
+    }
+
     /// <summary>Maps upload purpose → storage folder prefix (same bucket, different keys).</summary>
     private static string? ResolveOrganizerUploadFolder(string? purpose) =>
         (purpose ?? "document").Trim().ToLowerInvariant() switch
@@ -1231,6 +1329,12 @@ public static class EventModule
             Guid eventId, string? role, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListEventStaffQuery(eventId, role), ct)))
             .WithSummary("Nhân sự được phân công vào giải (race-staff|photographer)");
+
+        staffApi.MapGet("/{eventId:guid}/staff/lock", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetEventStaffLockQuery(eventId), ct)))
+            .WithSummary("Giải đã bắt đầu chưa (khoá thêm / đổi vị trí / gỡ nhân sự)")
+            .WithDescription("{ locked, startsAtUtc, reason }. Khoá từ giờ xuất phát sớm nhất (giờ Việt Nam) của ngày thi đấu "
+                + "hoặc khi giải Completed. Khi khoá, các thao tác phân công trả 400 code=STAFF_EVENT_STARTED.");
 
         staffApi.MapPost("/{eventId:guid}/staff", async (
             Guid eventId, AssignEventStaffRequest body, IMediator mediator, CancellationToken ct) =>

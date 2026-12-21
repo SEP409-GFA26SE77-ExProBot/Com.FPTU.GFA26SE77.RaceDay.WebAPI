@@ -19,7 +19,8 @@ public sealed record StaffAssignmentDto(
     DateOnly? EventDate,
     DateOnly? EndDate = null,
     TimeOnly? StartTime = null,
-    string Phase = StaffAssignmentPhase.Upcoming);
+    string Phase = StaffAssignmentPhase.Upcoming,
+    Guid? DistanceId = null);
 
 /// <summary>
 /// Giai đoạn của giải so với hôm nay (giờ Việt Nam): ongoing (đang diễn ra), upcoming (sắp tới),
@@ -104,7 +105,8 @@ public sealed class ListMyStaffAssignmentsQueryHandler(
                 race.EventDate,
                 race.EndDate,
                 race.StartTime,
-                StaffAssignmentPhase.Of(race.EventDate, race.EndDate, race.Status, today)));
+                StaffAssignmentPhase.Of(race.EventDate, race.EndDate, race.Status, today),
+                m.DistanceId));
         }
 
         return StaffAssignmentPhase.Sort(result);

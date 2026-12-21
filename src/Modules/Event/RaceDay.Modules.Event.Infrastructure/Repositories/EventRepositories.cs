@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Registrations;
@@ -89,6 +90,19 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
 
     public async Task AddAsync(RaceEvent raceEvent, CancellationToken cancellationToken = default)
         => await db.RaceEvents.AddAsync(raceEvent, cancellationToken);
+
+    public Task<bool> NameExistsAsync(string name, Guid? excludeEventId, CancellationToken cancellationToken = default)
+    {
+        var normalized = RaceEventNames.Normalize(name);
+        if (normalized.Length == 0)
+        {
+            return Task.FromResult(false);
+        }
+
+        return db.RaceEvents.AsNoTracking()
+            .Where(x => excludeEventId == null || x.Id != excludeEventId)
+            .AnyAsync(x => x.Name.Trim().ToLower() == normalized, cancellationToken);
+    }
 
     /// <summary>
     /// Chỉ attach khi entity detached. Entity đã tracked (Include) thì bỏ qua —
@@ -300,6 +314,10 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
             .OrderByDescending(x => x.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<EventRegistration>> ListByRunnerAsync(Guid userId, CancellationToken cancellationToken = default)
+        => await db.Registrations.Where(x => x.RequiresTicketClaim ? x.ParticipantUserId == userId : x.UserId == userId)
+            .OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
+
     public Task<EventRegistration?> GetByEventDistanceAndUserAsync(
         Guid eventId,
         Guid distanceId,
@@ -307,7 +325,8 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         CancellationToken cancellationToken = default)
         // Chỉ đơn chính chủ (đơn đăng ký hộ dùng chung UserId của chủ nhóm); ưu tiên đơn còn hiệu lực.
         => db.Registrations
-            .Where(x => x.EventId == eventId && x.DistanceId == distanceId && x.UserId == userId && !x.IsProxy)
+            .Where(x => x.EventId == eventId && x.DistanceId == distanceId
+                && (x.RequiresTicketClaim ? x.ParticipantUserId == userId && !x.TicketSuspended : x.UserId == userId && !x.IsProxy))
             .OrderBy(x => x.Status == RegistrationStatus.Cancelled || x.Status == RegistrationStatus.Rejected)
             .ThenByDescending(x => x.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
@@ -494,8 +513,7 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         CancellationToken cancellationToken = default)
         => await db.Registrations.FirstOrDefaultAsync(
             x => x.EventId == eventId
-                 && x.UserId == userId
-                 && !x.IsProxy
+                 && (x.RequiresTicketClaim ? x.ParticipantUserId == userId && !x.TicketSuspended : x.UserId == userId && !x.IsProxy)
                  && (x.Status == RegistrationStatus.Confirmed || x.Status == RegistrationStatus.Finished),
             cancellationToken);
 
@@ -507,7 +525,8 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
         Guid userId,
         CancellationToken cancellationToken = default)
         => db.Registrations.AsNoTracking()
-            .Where(x => x.EventId == eventId && x.UserId == userId && !x.IsProxy
+            .Where(x => x.EventId == eventId
+                && (x.RequiresTicketClaim ? x.ParticipantUserId == userId && !x.TicketSuspended : x.UserId == userId && !x.IsProxy)
                 && x.Status == RegistrationStatus.Finished && x.RaceStatus == RaceStatus.Finished && x.FinishedAtUtc != null)
             .OrderByDescending(x => x.FinishedAtUtc)
             .ThenByDescending(x => x.Id)
@@ -621,7 +640,16 @@ public sealed class EventStaffMemberRepository(EventDbContext db) : IEventStaffM
                 join race in db.RaceEvents on member.EventId equals race.Id
                 where member.OrganizerStaffId == organizerStaffId
                 orderby race.EventDate descending, member.CreatedAtUtc descending
-                select new { member, race.Name, race.Status, race.EventDate, race.EndDate, race.StartTime })
+                select new
+                {
+                    member,
+                    race.Name,
+                    race.Status,
+                    race.EventDate,
+                    race.EndDate,
+                    // Giờ xuất phát sớm nhất của các cự ly, không có thì StartTime của giải (như RaceEvent.EarliestStartTime).
+                    StartTime = db.Distances.Where(d => d.EventId == race.Id).Min(d => d.StartAt) ?? race.StartTime
+                })
             .ToListAsync(cancellationToken);
         return rows
             .Select(x => new StaffAssignmentWithEvent(x.member, x.Name, x.Status, x.EventDate, x.EndDate, x.StartTime))
@@ -642,7 +670,16 @@ public sealed class EventStaffMemberRepository(EventDbContext db) : IEventStaffM
                 from member in db.StaffMembers.AsNoTracking()
                 join race in db.RaceEvents.AsNoTracking() on member.EventId equals race.Id
                 where ids.Contains(member.OrganizerStaffId) && member.Status != EventStaffStatus.Revoked
-                select new { member, race.Name, race.Status, race.EventDate, race.EndDate, race.StartTime })
+                select new
+                {
+                    member,
+                    race.Name,
+                    race.Status,
+                    race.EventDate,
+                    race.EndDate,
+                    // Giờ xuất phát sớm nhất của các cự ly, không có thì StartTime của giải (như RaceEvent.EarliestStartTime).
+                    StartTime = db.Distances.Where(d => d.EventId == race.Id).Min(d => d.StartAt) ?? race.StartTime
+                })
             .ToListAsync(cancellationToken);
         return rows
             .Select(x => new StaffAssignmentWithEvent(x.member, x.Name, x.Status, x.EventDate, x.EndDate, x.StartTime))
