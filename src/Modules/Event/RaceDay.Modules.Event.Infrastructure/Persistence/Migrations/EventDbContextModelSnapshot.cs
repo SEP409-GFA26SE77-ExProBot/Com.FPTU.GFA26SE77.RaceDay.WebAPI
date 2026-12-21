@@ -986,6 +986,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("FileUrl")
+                        .HasColumnType("text");
+
                     b.Property<string>("Purpose")
                         .IsRequired()
                         .HasColumnType("text");
@@ -997,6 +1000,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("FileUrl")
+                        .IsUnique();
 
                     b.HasIndex("AwardId", "Attempt");
 

@@ -35,7 +35,7 @@ internal static class PrizeEvidenceEndpoints
     }
 
     public static RouteHandlerBuilder WithPrizeEvidence(this RouteHandlerBuilder route) =>
-        route.Produces(400).Produces(401).Produces(403).Produces(404).Produces(409)
+        route.Produces(400).Produces(401).Produces(403).Produces(404).Produces(409).Produces(503)
             .AddEndpointFilter(async (context, next) =>
             {
                 try
@@ -50,11 +50,15 @@ internal static class PrizeEvidenceEndpoints
                         IPrizeEvidenceLinks single => [single],
                         _ => []
                     };
-                    var tickets = Tickets(context.HttpContext);
+                    ITimeLimitedDataProtector? tickets = null;
                     foreach (var item in items)
                     foreach (var links in new[] { item.PaymentEvidenceLinks, item.ReceiptEvidenceLinks, item.DisputeEvidenceLinks })
                     for (var i = 0; i < links.Length; i++)
-                        links[i] += "?ticket=" + tickets.Protect(links[i], TimeSpan.FromMinutes(5));
+                        if (links[i].StartsWith(PrizeEvidenceService.Prefix, StringComparison.Ordinal))
+                        {
+                            tickets ??= Tickets(context.HttpContext);
+                            links[i] += "?ticket=" + tickets.Protect(links[i], TimeSpan.FromMinutes(5));
+                        }
                     return result;
                 }
                 catch (DomainException ex) when (ex.Code != null)
@@ -63,6 +67,7 @@ internal static class PrizeEvidenceEndpoints
                     {
                         "PRIZE_ACCESS_DENIED" or "EVIDENCE_ACCESS_DENIED" => 403,
                         "PRIZE_AWARD_NOT_FOUND" => 404,
+                        "EVIDENCE_STORAGE_UNAVAILABLE" => 503,
                         "INVALID_PRIZE_STATUS" or "CONCURRENT_PRIZE_UPDATE" => 409,
                         _ => 400
                     };

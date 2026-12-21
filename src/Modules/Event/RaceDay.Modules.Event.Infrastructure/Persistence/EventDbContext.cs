@@ -853,6 +853,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.AttachedAtUtc).IsConcurrencyToken();
             entity.HasOne<EventPrizeAward>().WithMany(x => x.Evidence).HasForeignKey(x => x.AwardId);
             entity.HasIndex(x => new { x.AwardId, x.Attempt });
+            entity.HasIndex(x => x.FileUrl).IsUnique();
             entity.HasOne<PrizeEvidenceContent>().WithOne().HasForeignKey<PrizeEvidenceContent>(x => x.Id);
         });
         modelBuilder.Entity<PrizeEvidenceContent>().ToTable("prize_evidence_content");

@@ -168,7 +168,7 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
             $"Tài khoản nhận: {award.BankName} · {award.BankAccountNumber} · {award.BankAccountHolder}",
             string.IsNullOrWhiteSpace(note) ? string.Empty : $"Ghi chú: {note}",
             $"Mã đăng ký: {registration.Id}",
-            files.Count == 0 ? string.Empty : $"Minh chứng riêng tư: {award.Id}, lần {award.CurrentAttempt}"
+            files.Count == 0 ? string.Empty : $"Minh chứng: {award.Id}, lần {award.CurrentAttempt}"
         }.Where(x => x.Length > 0));
 
         var report = EventReport.Create(

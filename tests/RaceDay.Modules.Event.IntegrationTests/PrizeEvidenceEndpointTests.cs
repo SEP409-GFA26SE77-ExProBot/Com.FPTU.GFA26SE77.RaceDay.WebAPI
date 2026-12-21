@@ -59,12 +59,32 @@ public class PrizeEvidenceEndpointTests
     }
 
     [Fact]
+    public async Task Expired_ticket_is_rejected_before_storage_access()
+    {
+        await using var app = BuildApp(Substitute.For<IMediator>());
+        using var scope = app.Services.CreateScope();
+        var endpoint = RaceStatusEndpointTests.Endpoint(app, "GET", "/api/v1/event/prize-evidence/{id:guid}");
+        var id = Guid.NewGuid();
+        var protector = app.Services.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector("Event.PrizeEvidence.v1").ToTimeLimitedDataProtector();
+        var ticket = protector.Protect(PrizeEvidenceService.Prefix + id, DateTimeOffset.UtcNow.AddMinutes(-1));
+        var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        context.Request.Method = "GET";
+        context.Request.RouteValues["id"] = id.ToString();
+        context.Request.QueryString = QueryString.Create("ticket", ticket);
+        context.Response.Body = new MemoryStream();
+        await endpoint.RequestDelegate!(context);
+        Assert.Equal(403, context.Response.StatusCode);
+        Assert.Empty(app.Services.GetRequiredService<IPrizeEvidenceStore>().ReceivedCalls());
+    }
+
+    [Fact]
     public async Task Prize_response_includes_protected_five_minute_ticket()
     {
         var mediator = Substitute.For<IMediator>();
         var link = PrizeEvidenceService.Prefix + Guid.NewGuid();
         mediator.Send(Arg.Any<ConfirmPrizeReceivedCommand>(), Arg.Any<CancellationToken>())
-            .Returns(new RegistrationPrizeDto("received") { ReceiptEvidenceLinks = [link] });
+            .Returns(new RegistrationPrizeDto("received") { ReceiptEvidenceLinks = [link, "https://cdn.example/prize-evidence/image.png"] });
         await using var app = BuildApp(mediator);
         var endpoint = RaceStatusEndpointTests.Endpoint(app, "POST", "/api/v1/event/registrations/{registrationId:guid}/prize/received");
         var context = new DefaultHttpContext { RequestServices = app.Services };
@@ -80,6 +100,8 @@ public class PrizeEvidenceEndpointTests
         context.Response.Body.Position = 0;
         using var json = await JsonDocument.ParseAsync(context.Response.Body);
         var url = json.RootElement.GetProperty("receiptEvidenceLinks")[0].GetString()!;
+        Assert.Equal("https://cdn.example/prize-evidence/image.png",
+            json.RootElement.GetProperty("receiptEvidenceLinks")[1].GetString());
         var ticket = url.Split("?ticket=")[1];
         var protector = app.Services.GetRequiredService<IDataProtectionProvider>()
             .CreateProtector("Event.PrizeEvidence.v1").ToTimeLimitedDataProtector();

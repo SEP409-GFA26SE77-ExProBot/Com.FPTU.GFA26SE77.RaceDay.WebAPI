@@ -15,9 +15,10 @@ public interface IPrizeEvidenceLinks
 
 public interface IPrizeEvidenceStore
 {
-    Task StoreAsync(PrizeEvidence file, byte[] bytes, CancellationToken ct);
-    Task<List<PrizeEvidence>> FindAsync(Guid[] ids, CancellationToken ct);
-    Task<byte[]> ReadAsync(Guid id, CancellationToken ct);
+    Task<StoredFile> StoreAsync(PrizeEvidence file, byte[] bytes, string name, CancellationToken ct);
+    Task<List<PrizeEvidence>> FindByUrlsAsync(string[] urls, CancellationToken ct);
+    Task<PrizeEvidence?> FindLegacyAsync(Guid id, CancellationToken ct);
+    Task<byte[]> ReadLegacyAsync(Guid id, CancellationToken ct);
 }
 
 public sealed record ConfirmPrizeEvidenceRequest(
@@ -35,7 +36,7 @@ public sealed class PrizeEvidenceService(
 
     public static string[] Links(EventPrizeAward award, string purpose) =>
         award.Evidence.Where(f => f.Purpose == purpose && f.Attempt == award.CurrentAttempt && f.AttachedAtUtc != null)
-            .OrderBy(f => f.UploadedAtUtc).Select(f => Prefix + f.Id).ToArray();
+            .OrderBy(f => f.UploadedAtUtc).Select(f => f.FileUrl ?? Prefix + f.Id).ToArray();
 
     public async Task<StoredFile> UploadAsync(Guid? target, string purpose, Stream stream, long length,
         string name, string mime, CancellationToken ct)
@@ -55,8 +56,7 @@ public sealed class PrizeEvidenceService(
         var bytes = await ReadImageAsync(stream, length, name, mime, ct);
         var file = PrizeEvidence.Upload(award, user.UserId!.Value, purpose, mime,
             Convert.ToHexString(SHA256.HashData(bytes)), clock.GetUtcNow().UtcDateTime);
-        await store.StoreAsync(file, bytes, ct);
-        return new StoredFile(file.Id + Path.GetExtension(name).ToLowerInvariant(), Prefix + file.Id, mime, length);
+        return await store.StoreAsync(file, bytes, Path.GetFileName(name), ct);
     }
 
     public static async Task<byte[]> ReadImageAsync(Stream stream, long length, string name, string mime, CancellationToken ct)
@@ -94,16 +94,15 @@ public sealed class PrizeEvidenceService(
                 purpose == PrizeEvidence.Payment ? "PAYMENT_EVIDENCE_REQUIRED" : "RECEIPT_EVIDENCE_REQUIRED");
         }
         if (links.Count > 5) throw new DomainException("Tối đa 5 ảnh.", "EVIDENCE_LIMIT_EXCEEDED");
-        var ids = new HashSet<Guid>();
+        var urls = new HashSet<string>(StringComparer.Ordinal);
         foreach (var link in links)
         {
-            if (string.IsNullOrWhiteSpace(link) || !link.StartsWith(Prefix, StringComparison.Ordinal)
-                || !Guid.TryParseExact(link[Prefix.Length..], "D", out var id) || !ids.Add(id))
+            if (string.IsNullOrWhiteSpace(link) || !urls.Add(link))
                 throw Invalid();
         }
 
-        var files = await store.FindAsync(ids.ToArray(), ct);
-        if (files.Count != ids.Count) throw Invalid();
+        var files = await store.FindByUrlsAsync(urls.ToArray(), ct);
+        if (files.Count != urls.Count || !urls.SetEquals(files.Select(f => f.FileUrl))) throw Invalid();
         if (files.Any(f => f.UploaderId != user.UserId || f.AwardId != award.Id)) throw Denied();
         if (files.Any(f => f.Purpose != purpose || f.AttachedAtUtc != null)) throw Invalid();
         if (files.Any(f => f.Attempt != award.NotReceivedCount + 1))
@@ -118,13 +117,13 @@ public sealed class PrizeEvidenceService(
 
     public async Task<(byte[] Bytes, string Mime)> ReadAsync(Guid id, CancellationToken ct)
     {
-        var file = (await store.FindAsync([id], ct)).SingleOrDefault() ?? throw Missing();
+        var file = await store.FindLegacyAsync(id, ct) ?? throw Missing();
         var award = await awards.GetByIdAsync(file.AwardId, ct) ?? throw Missing();
         if (file.AttachedAtUtc == null && file.UploaderId != user.UserId) throw Denied();
         if (user.UserId == award.RunnerUserId && (file.AttachedAtUtc != null || file.Purpose != PrizeEvidence.Payment))
             await RunnerPrizeAccess.LoadAsync(award.RegistrationId, registrations, awards, user, ct);
         else
             await OrganizerPrizeAccess.LoadEventAsync(award.EventId, events, user, ct);
-        return (await store.ReadAsync(id, ct), file.ContentType);
+        return (await store.ReadLegacyAsync(id, ct), file.ContentType);
     }
 }

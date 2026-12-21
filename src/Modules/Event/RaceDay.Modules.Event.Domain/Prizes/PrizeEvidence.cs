@@ -15,6 +15,7 @@ public sealed class PrizeEvidence
     public int Attempt { get; private set; }
     public string Purpose { get; private set; } = null!;
     public string ContentType { get; private set; } = null!;
+    public string? FileUrl { get; private set; }
     public string Digest { get; private set; } = null!;
     public DateTime UploadedAtUtc { get; private set; }
     public DateTime? AttachedAtUtc { get; private set; }
@@ -35,6 +36,13 @@ public sealed class PrizeEvidence
             AwardId = award.Id, UploaderId = actor, Attempt = award.NotReceivedCount + 1,
             Purpose = purpose, ContentType = contentType, Digest = digest, UploadedAtUtc = now
         };
+    }
+
+    public void RegisterUpload(string url)
+    {
+        if (FileUrl != null || AttachedAtUtc != null || string.IsNullOrWhiteSpace(url))
+            throw new DomainException("Minh chứng không hợp lệ.", "INVALID_EVIDENCE");
+        FileUrl = url;
     }
 
     internal static DomainException InvalidStatus() =>

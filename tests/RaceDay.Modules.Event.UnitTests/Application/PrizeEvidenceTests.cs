@@ -32,19 +32,20 @@ public sealed class PrizeEvidenceTests
     [Fact]
     public async Task Rejects_missing_duplicate_external_unknown_and_unauthorized_references()
     {
-        var link = PrizeEvidenceService.Prefix + Guid.NewGuid();
+        _store.FindByUrlsAsync(Arg.Any<string[]>(), default).Returns(new List<PrizeEvidence>());
+        var link = "https://cdn.example/prize-evidence/unregistered.png";
         foreach (var purpose in new[] { PrizeEvidence.Payment, PrizeEvidence.Receipt })
         {
             foreach (var links in new string[]?[] { null, [], [""], [null!], [link, link],
                 ["https://example.org/test.png"], Enumerable.Repeat(link, 6).ToArray() })
                 await Assert.ThrowsAsync<DomainException>(() => _service.ResolveAsync(_award, purpose, links, default));
         }
-        _store.FindAsync(Arg.Any<Guid[]>(), default).Returns(new List<PrizeEvidence>());
         await Assert.ThrowsAsync<DomainException>(() => _service.ResolveAsync(_award, PrizeEvidence.Payment, [link], default));
         var other = PrizeEvidence.Upload(_award, Guid.NewGuid(), PrizeEvidence.Payment, "image/png", "other", _now);
-        _store.FindAsync(Arg.Any<Guid[]>(), default).Returns(new List<PrizeEvidence> { other });
+        other.RegisterUpload(link);
+        _store.FindByUrlsAsync(Arg.Any<string[]>(), default).Returns(new List<PrizeEvidence> { other });
         await Assert.ThrowsAsync<DomainException>(() => _service.ResolveAsync(_award, PrizeEvidence.Payment,
-            [PrizeEvidenceService.Prefix + other.Id], default));
+            [link], default));
         Assert.Equal(PrizeAwardStatus.Notified, _award.Status);
         Assert.Empty(_award.Evidence);
         var foreign = new PrizeEvidenceTests().Payment();

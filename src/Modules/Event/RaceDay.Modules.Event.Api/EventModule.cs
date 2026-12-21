@@ -621,7 +621,7 @@ public static class EventModule
         userApi.MapGet("/prize-evidence/{id:guid}", PrizeEvidenceEndpoints.Read)
             .WithPrizeEvidence()
             .Produces(200, contentType: "image/jpeg", additionalContentTypes: ["image/png", "image/webp"])
-            .WithSummary("Xem ảnh riêng tư với ticket 5 phút và quyền trên giải thưởng");
+            .WithSummary("Xem ảnh cũ trong PostgreSQL với ticket 5 phút và quyền trên giải thưởng");
 
         userApi.MapGet("/registrations/mine", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListMyRegistrationsQuery(), ct)))
