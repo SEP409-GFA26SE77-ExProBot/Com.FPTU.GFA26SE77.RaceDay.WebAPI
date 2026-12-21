@@ -1,3 +1,4 @@
+using Amazon;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Configuration;
@@ -84,6 +85,8 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
         var secretKey = _configuration["Storage:R2:SecretAccessKey"]
             ?? throw new InvalidOperationException("Storage:R2:SecretAccessKey missing.");
 
+        // R2 chỉ nhận chữ ký SigV4 (kể cả presigned URL).
+        AWSConfigsS3.UseSignatureVersion4 = true;
         var config = new AmazonS3Config
         {
             ServiceURL = $"https://{accountId}.r2.cloudflarestorage.com",
@@ -124,6 +127,33 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
         var url = $"{_publicBase}/{key}";
         _logger.LogInformation("Uploaded R2 object {Key}", key);
         return new StoredFile(Path.GetFileName(fileName), url, contentType, content.CanSeek ? content.Length : 0);
+    }
+
+    public Task<PresignedUpload> CreatePresignedUploadAsync(
+        string fileName,
+        string contentType,
+        string folder,
+        TimeSpan expiresIn,
+        CancellationToken cancellationToken = default)
+    {
+        var safeFolder = string.IsNullOrWhiteSpace(folder) ? "misc" : folder.Trim().Trim('/').ToLowerInvariant();
+        var extension = Path.GetExtension(fileName)?.ToLowerInvariant() ?? string.Empty;
+        var key = $"{safeFolder}/{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}{extension}";
+        var expiresAt = DateTimeOffset.UtcNow.Add(expiresIn);
+
+        // Trình duyệt PUT thẳng lên R2; Content-Type nằm trong chữ ký nên phải gửi đúng giá trị này.
+        var url = _client.Value.GetPreSignedURL(new GetPreSignedUrlRequest
+        {
+            BucketName = _bucket,
+            Key = key,
+            Verb = HttpVerb.PUT,
+            ContentType = contentType,
+            Protocol = Protocol.HTTPS,
+            Expires = expiresAt.UtcDateTime
+        });
+
+        _logger.LogInformation("Issued R2 presigned upload for {Key}", key);
+        return Task.FromResult(new PresignedUpload(url, $"{_publicBase}/{key}", key, contentType, expiresAt));
     }
 
     public void Dispose()
