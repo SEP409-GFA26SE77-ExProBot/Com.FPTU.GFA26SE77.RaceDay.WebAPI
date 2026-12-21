@@ -421,20 +421,32 @@ public static class EventModule
             Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib), ct)))
             .WithSummary("Thay thế cấu hình mẫu áo, size áo và mẫu BIB")
             .WithDescription("Body gồm shirt (name, description, imageUrl = ảnh áo 2 mặt, sizeChartImageUrl = ảnh bảng size) "
-                + "và bib (name, description, imageUrl). Ảnh tải thẳng lên R2 qua POST /organizer/{eventId}/apparel/upload-url; DB chỉ lưu URL.")
+                + "và bib (name, description, imageUrl). Ảnh tải lên R2 qua POST /organizer/{eventId}/apparel/images; DB chỉ lưu URL.")
             .Accepts<ReplaceEventApparelRequest>("application/json")
             .Produces<EventApparelDto>();
 
-        organizerApi.MapPost("/{eventId:guid}/apparel/upload-url", async (
-            Guid eventId, ApparelUploadUrlRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new CreateApparelUploadUrlCommand(
-                eventId, body.Kind, body.FileName, body.ContentType, body.SizeBytes), ct)))
-            .WithSummary("Cấp presigned URL để tải ảnh race-kit thẳng lên Cloudflare R2")
-            .WithDescription("kind = shirt | size-chart | bib; contentType = image/jpeg|png|webp; sizeBytes ≤ 10 MB. "
-                + "Client PUT file vào uploadUrl với header Content-Type đúng contentType (hết hạn sau 10 phút), "
-                + "rồi gửi fileUrl trong PUT /organizer/{eventId}/apparel. File không đi qua API.")
-            .Accepts<ApparelUploadUrlRequest>("application/json")
-            .Produces<PresignedUpload>();
+        organizerApi.MapPost("/{eventId:guid}/apparel/images", async (
+            Guid eventId,
+            IFormFile file,
+            [FromForm] string kind,
+            IMediator mediator,
+            CancellationToken ct) =>
+        {
+            await using var stream = file.OpenReadStream();
+            var stored = await mediator.Send(new UploadApparelImageCommand(
+                eventId,
+                kind,
+                stream,
+                file.FileName,
+                string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                file.Length), ct);
+            return Results.Ok(stored);
+        })
+            .DisableAntiforgery()
+            .WithSummary("Tải ảnh race-kit (ảnh áo 2 mặt, ảnh bảng size, ảnh BIB) lên R2 qua API")
+            .WithDescription("Multipart: file (JPG/PNG/WEBP ≤ 10 MB) + kind = shirt | size-chart | bib. Chỉ chủ giải hoặc Admin. "
+                + "API đẩy file lên storage (R2) và trả fileUrl; gửi fileUrl trong PUT /organizer/{eventId}/apparel để lưu vào DB.")
+            .Produces<StoredFile>();
 
         organizerApi.MapPut("/{eventId:guid}/bib-configs", async (
             Guid eventId, ReplaceDistanceBibConfigsRequest body, IMediator mediator, CancellationToken ct) =>
@@ -1449,12 +1461,6 @@ public static class EventModule
     private sealed record ReplaceEventApparelRequest(
         EventShirtDesignDto? Shirt,
         EventBibDesignDto? Bib);
-
-    private sealed record ApparelUploadUrlRequest(
-        string Kind,
-        string FileName,
-        string ContentType,
-        long SizeBytes);
 
     private sealed record CreateRegistrationRequest(
         Guid DistanceId,

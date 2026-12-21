@@ -50,10 +50,10 @@ public sealed class ApparelCommandValidatorTests
     [InlineData("shirt", "application/pdf", 1024, false)]
     [InlineData("shirt", "image/png", 10 * 1024 * 1024 + 1, false)]
     [InlineData("shirt", "image/png", 0, false)]
-    public void Upload_url_validator_limits_kind_type_and_size(string kind, string type, long size, bool valid)
+    public void Upload_image_validator_limits_kind_type_and_size(string kind, string type, long size, bool valid)
     {
-        var result = new CreateApparelUploadUrlCommandValidator().Validate(
-            new CreateApparelUploadUrlCommand(Guid.NewGuid(), kind, "anh.png", type, size));
+        var result = new UploadApparelImageCommandValidator().Validate(
+            new UploadApparelImageCommand(Guid.NewGuid(), kind, Stream.Null, "anh.png", type, size));
 
         Assert.Equal(valid, result.IsValid);
     }

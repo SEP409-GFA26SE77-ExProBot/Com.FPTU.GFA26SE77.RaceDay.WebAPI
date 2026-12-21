@@ -169,16 +169,20 @@ public sealed class ReplaceEventApparelCommandHandler(
     }
 }
 
-/// <summary>Loại ảnh race-kit: shirt (ảnh áo 2 mặt), size-chart (ảnh bảng size), bib (mẫu BIB).</summary>
-public sealed record CreateApparelUploadUrlCommand(
+/// <summary>
+/// Tải một ảnh race-kit qua API (giống luồng ảnh Photographer): API nhận file rồi đẩy lên storage (R2).
+/// Kind: shirt (ảnh áo 2 mặt), size-chart (ảnh bảng size), bib (mẫu BIB). DB chỉ lưu FileUrl trả về.
+/// </summary>
+public sealed record UploadApparelImageCommand(
     Guid EventId,
     string Kind,
+    Stream Content,
     string FileName,
     string ContentType,
-    long SizeBytes) : IRequest<PresignedUpload>;
+    long SizeBytes) : IRequest<StoredFile>;
 
-public sealed class CreateApparelUploadUrlCommandValidator
-    : AbstractValidator<CreateApparelUploadUrlCommand>
+public sealed class UploadApparelImageCommandValidator
+    : AbstractValidator<UploadApparelImageCommand>
 {
     public const long MaxBytes = 10 * 1024 * 1024;
 
@@ -188,12 +192,11 @@ public sealed class CreateApparelUploadUrlCommandValidator
     public static readonly IReadOnlySet<string> ImageTypes =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "image/jpeg", "image/png", "image/webp" };
 
-    public CreateApparelUploadUrlCommandValidator()
+    public UploadApparelImageCommandValidator()
     {
         RuleFor(x => x.EventId).NotEmpty();
         RuleFor(x => x.Kind).Must(kind => Kinds.Contains(kind ?? string.Empty))
-            .WithMessage("kind không hợp lệ. Dùng: shirt | size-chart | bib.");
-        RuleFor(x => x.FileName).NotEmpty().MaximumLength(255);
+            .WithMessage("Loại ảnh không hợp lệ. Dùng: shirt | size-chart | bib.");
         RuleFor(x => x.ContentType).Must(type => ImageTypes.Contains(type ?? string.Empty))
             .WithMessage("Chỉ nhận ảnh JPG, PNG hoặc WEBP.");
         RuleFor(x => x.SizeBytes).InclusiveBetween(1, MaxBytes)
@@ -201,16 +204,14 @@ public sealed class CreateApparelUploadUrlCommandValidator
     }
 }
 
-public sealed class CreateApparelUploadUrlCommandHandler(
+public sealed class UploadApparelImageCommandHandler(
     IRaceEventRepository events,
     ICurrentUserAccessor currentUser,
     IFileStorage storage)
-    : IRequestHandler<CreateApparelUploadUrlCommand, PresignedUpload>
+    : IRequestHandler<UploadApparelImageCommand, StoredFile>
 {
-    private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(10);
-
-    public async Task<PresignedUpload> Handle(
-        CreateApparelUploadUrlCommand request,
+    public async Task<StoredFile> Handle(
+        UploadApparelImageCommand request,
         CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
@@ -222,7 +223,8 @@ public sealed class CreateApparelUploadUrlCommandHandler(
             throw new DomainException("Bạn không phải chủ giải này.");
         }
 
-        var extension = request.ContentType.ToLowerInvariant() switch
+        var contentType = request.ContentType.ToLowerInvariant();
+        var extension = contentType switch
         {
             "image/png" => ".png",
             "image/webp" => ".webp",
@@ -230,15 +232,7 @@ public sealed class CreateApparelUploadUrlCommandHandler(
         };
         var folder = $"event-apparel/{race.Id:N}/{request.Kind.ToLowerInvariant()}";
 
-        try
-        {
-            return await storage.CreatePresignedUploadAsync(
-                "image" + extension, request.ContentType.ToLowerInvariant(), folder, Ttl, cancellationToken);
-        }
-        catch (NotSupportedException)
-        {
-            throw new DomainException(
-                "Máy chủ chưa cấu hình Cloudflare R2 (Storage:Provider=R2) nên chưa tải ảnh trực tiếp được.");
-        }
+        return await storage.UploadAsync(
+            request.Content, "image" + extension, contentType, folder, cancellationToken);
     }
 }
