@@ -108,6 +108,8 @@ public class RaceStartMonitorAtomicityTests
         });
         await using (fx = await Fixture.CreateAsync(interceptor: interceptor, sharedCache: true))
         {
+            interceptor.TargetId = fx.GunOnly.Id;
+            await fx.PrepareGunStartAsync();
             await fx.TickAsync();
             Assert.True(interceptor.SawDnsUpdate);
             Assert.True(interceptor.Interleaved);
@@ -128,6 +130,8 @@ public class RaceStartMonitorAtomicityTests
         });
         await using (fx = await Fixture.CreateAsync(interceptor: interceptor, sharedCache: true))
         {
+            interceptor.TargetId = fx.GunOnly.Id;
+            await fx.PrepareGunStartAsync();
             await fx.TickAsync();
             Assert.True(interceptor.SawDnsUpdate);
             Assert.True(interceptor.Interleaved);
@@ -148,6 +152,8 @@ public class RaceStartMonitorAtomicityTests
         });
         await using (fx = await Fixture.CreateAsync(interceptor: interceptor, sharedCache: true))
         {
+            interceptor.TargetId = fx.GunOnly.Id;
+            await fx.PrepareGunStartAsync();
             await fx.TickAsync();
             Assert.True(interceptor.SawDnsUpdate);
             Assert.True(interceptor.Interleaved);
@@ -237,9 +243,6 @@ public class RaceStartMonitorAtomicityTests
             var cs = sharedCache ? $"Data Source=file:{name}?mode=memory&cache=shared" : "Data Source=:memory:";
             var connection = new SqliteConnection(cs);
             await connection.OpenAsync();
-            var optionsBuilder = new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection);
-            if (interceptor is not null) optionsBuilder.AddInterceptors(interceptor);
-            var options = optionsBuilder.Options;
             await using (var setup = new EventDbContext(new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection).Options))
             {
                 var script = setup.Database.GenerateCreateScript()
@@ -281,11 +284,21 @@ public class RaceStartMonitorAtomicityTests
             }).Build());
             services.AddDbContext<EventDbContext>(builder =>
             {
-                builder.UseSqlite(connection);
+                if (sharedCache) builder.UseSqlite(cs);
+                else builder.UseSqlite(connection);
                 if (interceptor is not null) builder.AddInterceptors(interceptor);
             });
             services.AddSingleton<IActiveSimulationRoster>(roster);
-            return new Fixture(connection, services.BuildServiceProvider(), race, distance, gunOnly, outsider, roster, nowUtc, sharedCache ? cs : null);
+            return new Fixture(connection, services.BuildServiceProvider(), race, distance, gunOnly, outsider, roster, nowUtc, cs);
+        }
+
+        public Task PrepareGunStartAsync()
+        {
+            var monitor = new RaceStartMonitor(
+                _services.GetRequiredService<IServiceScopeFactory>(),
+                new FixedClock(NowUtc.AddMinutes(-9)),
+                NullLogger<RaceStartMonitor>.Instance);
+            return monitor.TickAsync(NowUtc.AddMinutes(-9), CancellationToken.None);
         }
 
         public Task TickAsync(CancellationToken ct = default)
@@ -329,28 +342,64 @@ public class RaceStartMonitorAtomicityTests
             await db.SaveChangesAsync();
         }
 
-        public Task WriteChipOnIndependentConnectionAsync(Guid id, DateTime atUtc)
-            => WriteChipAsync(id, atUtc);
+        public async Task WriteChipOnIndependentConnectionAsync(Guid id, DateTime atUtc)
+        {
+            await using var lease = OpenIndependentDb();
+            Assert.NotSame(_connection, lease.Connection);
+            var reg = await lease.Db.Registrations.SingleAsync(x => x.Id == id);
+            Assert.True(reg.RecordChipStart(atUtc));
+            await lease.Db.SaveChangesAsync();
+        }
 
         public async Task WriteFinishOnIndependentConnectionAsync(Guid id, DateTime atUtc)
         {
-            await using var db = OpenDb();
-            var reg = await db.Registrations.SingleAsync(x => x.Id == id);
+            await using var lease = OpenIndependentDb();
+            Assert.NotSame(_connection, lease.Connection);
+            var reg = await lease.Db.Registrations.SingleAsync(x => x.Id == id);
             Assert.True(reg.Finish(atUtc, 1200));
-            await db.SaveChangesAsync();
+            await lease.Db.SaveChangesAsync();
         }
 
         public async Task WritePassageOnIndependentConnectionAsync(Guid id)
         {
-            await using var db = OpenDb();
+            await using var lease = OpenIndependentDb();
+            Assert.NotSame(_connection, lease.Connection);
             var checkpoint = Distance.Checkpoints.First();
-            db.RegistrationCheckpointPassages.Add(RegistrationCheckpointPassage.Create(
+            lease.Db.RegistrationCheckpointPassages.Add(RegistrationCheckpointPassage.Create(
                 id, Race.Id, Distance.Id, checkpoint.Id, NowUtc.AddMinutes(-1)));
-            await db.SaveChangesAsync();
+            await lease.Db.SaveChangesAsync();
+        }
+
+        public async Task SetRaceStatusOnIndependentConnectionAsync(Guid id, RaceStatus status)
+        {
+            await using var lease = OpenIndependentDb();
+            Assert.NotSame(_connection, lease.Connection);
+            await lease.Db.Registrations.Where(x => x.Id == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RaceStatus, status));
         }
 
         private EventDbContext OpenDb()
             => new(new DbContextOptionsBuilder<EventDbContext>().UseSqlite(_connection).Options);
+
+        private IndependentDb OpenIndependentDb()
+        {
+            var connection = new SqliteConnection((_shared ?? _connection.ConnectionString) + ";Default Timeout=2");
+            connection.Open();
+            var db = new EventDbContext(new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection).Options);
+            return new IndependentDb(connection, db);
+        }
+
+        private sealed class IndependentDb(SqliteConnection connection, EventDbContext db) : IAsyncDisposable
+        {
+            public SqliteConnection Connection { get; } = connection;
+            public EventDbContext Db { get; } = db;
+
+            public async ValueTask DisposeAsync()
+            {
+                await Db.DisposeAsync();
+                await Connection.DisposeAsync();
+            }
+        }
 
         public async ValueTask DisposeAsync()
         {
@@ -487,6 +536,21 @@ public class RaceStartMonitorAtomicityTests
     {
         public bool SawDnsUpdate { get; private set; }
         public bool Interleaved { get; private set; }
+        public int Hits { get; private set; }
+        public int LastRows { get; private set; } = -1;
+        public Guid TargetId { get; set; }
+        private int _passageHits;
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (IsAutoDnsUpdate(command.CommandText))
+            {
+                LastRows = result;
+            }
+
+            return ValueTask.FromResult(result);
+        }
 
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
@@ -502,17 +566,47 @@ public class RaceStartMonitorAtomicityTests
             return result;
         }
 
+        internal static bool IsAutoDnsUpdate(string sql)
+            => sql.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+               && sql.Contains("event_registrations", StringComparison.OrdinalIgnoreCase)
+               && (sql.Contains(RaceStartMonitor.AutoDnsUpdateTag, StringComparison.Ordinal)
+                   || (sql.Contains("StartChipAtUtc", StringComparison.OrdinalIgnoreCase)
+                       && sql.Contains("checkpoint_passages", StringComparison.OrdinalIgnoreCase)));
+
         private async Task MaybeInterleave(DbCommand command)
         {
             var sql = command.CommandText;
-            if (sql.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
-                && sql.Contains("event_registrations", StringComparison.OrdinalIgnoreCase)
-                && sql.Contains("RaceStatus", StringComparison.OrdinalIgnoreCase))
+            if (IsAutoDnsUpdate(sql))
             {
                 SawDnsUpdate = true;
-                await beforeUpdate();
-                Interleaved = true;
+                Hits++;
             }
+
+            if (!Interleaved
+                && TargetId != Guid.Empty
+                && sql.Contains("checkpoint_passages", StringComparison.OrdinalIgnoreCase)
+                && sql.Contains("SELECT", StringComparison.OrdinalIgnoreCase)
+                && CommandHasId(command, TargetId))
+            {
+                _passageHits++;
+                if (_passageHits >= 2)
+                {
+                    await beforeUpdate();
+                    Interleaved = true;
+                }
+            }
+        }
+
+        private static bool CommandHasId(DbCommand command, Guid id)
+        {
+            foreach (DbParameter parameter in command.Parameters)
+            {
+                if (parameter.Value is Guid guid && guid == id) return true;
+                if (parameter.Value is string text && Guid.TryParse(text, out var parsed) && parsed == id) return true;
+            }
+
+            return command.CommandText.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase)
+                   || command.CommandText.Contains(id.ToString("N"), StringComparison.OrdinalIgnoreCase);
         }
     }
 

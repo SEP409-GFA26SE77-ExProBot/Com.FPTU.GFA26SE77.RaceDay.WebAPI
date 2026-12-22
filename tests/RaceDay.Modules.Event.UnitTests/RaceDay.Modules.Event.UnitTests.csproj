@@ -25,6 +25,8 @@
     <ProjectReference Include="..\..\src\Modules\Event\RaceDay.Modules.Event.Contracts\RaceDay.Modules.Event.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Modules\Event\RaceDay.Modules.Event.Infrastructure\RaceDay.Modules.Event.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Modules\Simulation\RaceDay.Modules.Simulation.Contracts\RaceDay.Modules.Simulation.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Simulation\RaceDay.Modules.Simulation.Application\RaceDay.Modules.Simulation.Application.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Simulation\RaceDay.Modules.Simulation.Domain\RaceDay.Modules.Simulation.Domain.csproj" />
     <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Domain\RaceDay.Shared.Domain.csproj" />
     <ProjectReference Include="..\..\src\Shared\RaceDay.Shared.Application\RaceDay.Shared.Application.csproj" />
   </ItemGroup>

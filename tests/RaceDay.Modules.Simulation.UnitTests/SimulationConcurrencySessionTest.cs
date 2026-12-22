@@ -6,7 +6,7 @@ using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Simulation.UnitTests;
 
-public class SimulationPhase21SessionTests
+public class SimulationConcurrencySessionTest
 {
     private readonly Guid _eventId = Guid.Parse("11111111-1111-1111-1111-111111111111");
     private readonly Guid _distanceId = Guid.Parse("22222222-2222-2222-2222-222222222222");

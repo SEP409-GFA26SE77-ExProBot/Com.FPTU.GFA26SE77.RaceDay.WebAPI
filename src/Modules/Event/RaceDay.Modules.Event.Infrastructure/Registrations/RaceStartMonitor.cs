@@ -36,6 +36,7 @@ public sealed class RaceStartMonitor(
     public static readonly TimeSpan AutoDnsDelay = TimeSpan.FromMinutes(5);
     /// <summary>Distances whose gun is older than this are ignored (finished races).</summary>
     public static readonly TimeSpan LookBack = TimeSpan.FromHours(24);
+    public const string AutoDnsUpdateTag = "AutoDnsConditionalUpdate";
 
     private static readonly RaceEventStatus[] ActiveStatuses =
         [RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed];
@@ -281,6 +282,7 @@ public sealed class RaceStartMonitor(
             return false;
         }
 
+        var expectedRaceStatus = reg.RaceStatus;
         if (reg.MarkAutoDns(nowUtc) is not { } change)
         {
             return false;
@@ -298,11 +300,12 @@ public sealed class RaceStartMonitor(
         try
         {
             var updated = await db.Registrations
+                .TagWith(AutoDnsUpdateTag)
                 .Where(x => x.Id == reg.Id
                             && x.EventId == eventId
                             && x.DistanceId == distanceId
                             && x.Status == RegistrationStatus.Confirmed
-                            && (x.RaceStatus == RaceStatus.NotStarted || x.RaceStatus == RaceStatus.Running)
+                            && x.RaceStatus == expectedRaceStatus
                             && x.StartChipAtUtc == null
                             && x.FinishedAtUtc == null
                             && x.ResultSeconds == null

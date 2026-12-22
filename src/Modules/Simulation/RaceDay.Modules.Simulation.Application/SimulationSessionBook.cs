@@ -777,13 +777,18 @@ public sealed partial class SimulationSessionBook
     }
 
     private SimulationProtectionState ReadWindow(Session session)
+        => ReadWindow(session, UtcNow());
+
+    private static SimulationProtectionState ReadWindow(Session session, DateTime nowUtc)
         => session.Ended
             ? new SimulationProtectionState(false, true, null)
-            : SimulationProtection.Evaluate(session.Engine.Phase, session.ProtectionAnchorUtc, UtcNow());
+            : SimulationProtection.Evaluate(session.Engine.Phase, session.ProtectionAnchorUtc, nowUtc);
 
     private SimulationProtectionState ReadSnapshotProtection(Session session)
+        => ReadSnapshotProtection(session, ReadWindow(session));
+
+    private static SimulationProtectionState ReadSnapshotProtection(Session session, SimulationProtectionState window)
     {
-        var window = ReadWindow(session);
         if (session.Ended || session.CommitState == "Committed" || !HasUncommittedProtectedRunner(session))
         {
             return new SimulationProtectionState(false, window.Expired, window.ExpiresAtUtc);
@@ -801,6 +806,9 @@ public sealed partial class SimulationSessionBook
         => session.RosterIds.Any(id => !session.Committed.Contains(id));
 
     private bool IsRunnerProtected(Session session, Guid registrationId)
+        => IsRunnerProtected(session, registrationId, ReadWindow(session));
+
+    private static bool IsRunnerProtected(Session session, Guid registrationId, SimulationProtectionState window)
     {
         if (session.Ended
             || session.CommitState == "Committed"
@@ -810,7 +818,7 @@ public sealed partial class SimulationSessionBook
             return false;
         }
 
-        return session.HoldProtectionDuringCommit || ReadWindow(session).Active;
+        return session.HoldProtectionDuringCommit || window.Active;
     }
 
     private void NotePhaseClock(Session session, SimulationPhase previous)

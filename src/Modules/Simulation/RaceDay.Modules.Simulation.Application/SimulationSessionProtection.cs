@@ -20,7 +20,8 @@ public sealed partial class SimulationSessionBook
 
             lock (session.Gate)
             {
-                return IsRunnerProtected(session, registrationId);
+                var window = ReadWindow(session);
+                return IsRunnerProtected(session, registrationId, window);
             }
         }
     }
@@ -41,9 +42,10 @@ public sealed partial class SimulationSessionBook
                     return null;
                 }
 
-                var state = ReadSnapshotProtection(session);
+                var window = ReadWindow(session);
+                var state = ReadSnapshotProtection(session, window);
                 var protectedIds = session.RosterIds
-                    .Where(id => IsRunnerProtected(session, id))
+                    .Where(id => IsRunnerProtected(session, id, window))
                     .ToHashSet();
                 return new ActiveSimulationProtection(
                     session.EventId,
@@ -192,30 +194,34 @@ public sealed partial class SimulationSessionBook
             throw new DomainException(RosterRevalidationFailedMessage);
         }
 
-        lock (session.Gate)
+        lock (_slots)
         {
-            if (session.Ended || session.RunId != runId || session.Generation != generation)
+            lock (session.Gate)
             {
-                throw new DomainException("Không tìm thấy lượt giả lập.");
-            }
-
-            if (expectedPhase is { } phase && session.Engine.Phase != phase)
-            {
-                throw new DomainException("Lượt đã thay đổi. Tải lại checkpoint.");
-            }
-
-            if (!_byRun.ContainsKey(runId))
-            {
-                throw new DomainException("Không tìm thấy lượt giả lập.");
-            }
-
-            var eligible = field.Eligible.ToDictionary(athlete => athlete.RegistrationId, athlete => athlete.Bib);
-            foreach (var (id, bib) in roster)
-            {
-                if (!eligible.TryGetValue(id, out var currentBib)
-                    || !string.Equals(currentBib, bib, StringComparison.Ordinal))
+                if (session.Ended
+                    || session.RunId != runId
+                    || session.Generation != generation
+                    || !_bySlot.TryGetValue((session.EventId, session.DistanceId), out var slotted)
+                    || !ReferenceEquals(slotted, session)
+                    || !_byRun.TryGetValue(runId, out var mapped)
+                    || !ReferenceEquals(mapped, session))
                 {
-                    throw new DomainException(RosterNoLongerEligibleMessage);
+                    throw new DomainException("Không tìm thấy lượt giả lập.");
+                }
+
+                if (expectedPhase is { } phase && session.Engine.Phase != phase)
+                {
+                    throw new DomainException("Lượt đã thay đổi. Tải lại checkpoint.");
+                }
+
+                var eligible = field.Eligible.ToDictionary(athlete => athlete.RegistrationId, athlete => athlete.Bib);
+                foreach (var (id, bib) in roster)
+                {
+                    if (!eligible.TryGetValue(id, out var currentBib)
+                        || !string.Equals(currentBib, bib, StringComparison.Ordinal))
+                    {
+                        throw new DomainException(RosterNoLongerEligibleMessage);
+                    }
                 }
             }
         }
