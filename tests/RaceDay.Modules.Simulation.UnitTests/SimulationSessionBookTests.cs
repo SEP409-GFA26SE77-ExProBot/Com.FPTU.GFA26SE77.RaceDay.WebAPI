@@ -75,6 +75,25 @@ public class SimulationSessionBookTests
     }
 
     [Fact]
+    public async Task Reset_keeps_the_loaded_roster_and_new_run_reads_eligibility_again()
+    {
+        var (book, fields, _) = NewBook();
+        var created = await book.CreateAsync(_eventId, _distanceId, null, 42);
+        Assert.Equal(["A001", "A002"], created.Athletes.Select(athlete => athlete.Bib));
+
+        fields.Next = FieldWith(new SimulationAthleteSeed(_a, "B100", "Chi", "chip-c"));
+
+        var reset = await book.ResetAsync(created.RunId, confirmDiscard: false);
+        Assert.Equal(42, reset.Seed);
+        Assert.Equal(["A001", "A002"], reset.Athletes.Select(athlete => athlete.Bib));
+        Assert.NotEqual(created.RunId, reset.RunId);
+
+        var again = await book.NewRunAsync(reset.RunId, confirmDiscard: false, seed: 7, runnerCount: null);
+        Assert.Equal(["B100"], again.Athletes.Select(athlete => athlete.Bib));
+        Assert.Equal(7, again.Seed);
+    }
+
+    [Fact]
     public async Task New_run_keeps_the_old_run_when_the_field_is_invalid()
     {
         var (book, fields, _) = NewBook();
@@ -375,6 +394,22 @@ public class SimulationSessionBookTests
         var gateway = new RecordingGateway();
         var book = new SimulationSessionBook(fields, gateway, broadcaster ?? new NoopSimulationBroadcaster(), new TestSimulationJournal());
         return (book, fields, gateway);
+    }
+
+    private SimulationField FieldWith(params SimulationAthleteSeed[] athletes)
+    {
+        var field = ValidField();
+        return new SimulationField
+        {
+            EventId = field.EventId,
+            DistanceId = field.DistanceId,
+            Title = field.Title,
+            DistanceKm = field.DistanceKm,
+            CourseError = field.CourseError,
+            Polyline = field.Polyline,
+            Checkpoints = field.Checkpoints,
+            Eligible = athletes
+        };
     }
 
     private SimulationField ValidField()

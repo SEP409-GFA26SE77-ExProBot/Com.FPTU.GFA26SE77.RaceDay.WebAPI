@@ -7,6 +7,7 @@ using RaceDay.Modules.Event.Contracts.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Infrastructure.Persistence;
+using RaceDay.Modules.RaceMonitoring.Contracts.CheckpointScans;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Infrastructure.Simulation;
@@ -18,7 +19,7 @@ public sealed class ConfigurationSimulationDemoGate(IConfiguration configuration
     public string? StartTimeZone => configuration["Simulation:StartTimeZone"];
 }
 
-public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCandidateQuery
+public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExistsQuery startScans) : ISimulationCandidateQuery
 {
     public async Task<IReadOnlyList<SimulationRegistrationState>> ListEligibleAsync(
         Guid eventId,
@@ -26,15 +27,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
         CancellationToken cancellationToken = default)
     {
         var rows = await db.Registrations.AsNoTracking()
-            .Where(registration => registration.EventId == eventId
-                                   && registration.DistanceId == distanceId
-                                   && registration.Status == RegistrationStatus.Confirmed
-                                   && registration.RaceStatus == RaceStatus.NotStarted
-                                   && registration.StartChipAtUtc == null
-                                   && registration.FinishedAtUtc == null
-                                   && registration.ResultSeconds == null
-                                   && registration.BibNumber != null
-                                   && registration.BibNumber != "")
+            .Where(SimulationEligibility.EligibleOnDistance(eventId, distanceId))
             .OrderBy(registration => registration.Id)
             .Select(registration => new
             {
@@ -45,15 +38,30 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
                 registration.FullName,
                 registration.Status,
                 registration.RaceStatus,
-                StartedAtUtc = registration.StartChipAtUtc,
+                GunStartedAtUtc = registration.StartedAtUtc,
+                registration.StartChipAtUtc,
                 registration.FinishedAtUtc,
                 registration.ResultSeconds
             })
             .ToListAsync(cancellationToken);
 
-        return rows.Select(row => Map(
-            row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
-            row.Status, row.RaceStatus, row.StartedAtUtc, row.FinishedAtUtc, row.ResultSeconds)).ToList();
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var blocked = await startScans.FindRegistrationsWithScansAsync(
+            rows.Select(row => row.Id).ToArray(),
+            await StartCheckpointIdsAsync(distanceId, cancellationToken),
+            cancellationToken);
+
+        return rows
+            .Where(row => !blocked.Contains(row.Id))
+            .Select(row => Map(
+                row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
+                row.Status, row.RaceStatus, row.GunStartedAtUtc, row.StartChipAtUtc,
+                row.FinishedAtUtc, row.ResultSeconds, hasRealStartScan: false))
+            .ToList();
     }
 
     public async Task<SimulationRegistrationState?> GetAsync(
@@ -71,17 +79,33 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
                 registration.FullName,
                 registration.Status,
                 registration.RaceStatus,
-                StartedAtUtc = registration.StartChipAtUtc,
+                GunStartedAtUtc = registration.StartedAtUtc,
+                registration.StartChipAtUtc,
                 registration.FinishedAtUtc,
                 registration.ResultSeconds
             })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return row is null
-            ? null
-            : Map(row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
-                row.Status, row.RaceStatus, row.StartedAtUtc, row.FinishedAtUtc, row.ResultSeconds);
+        if (row is null)
+        {
+            return null;
+        }
+
+        var blocked = await startScans.FindRegistrationsWithScansAsync(
+            [row.Id],
+            await StartCheckpointIdsAsync(row.DistanceId, cancellationToken),
+            cancellationToken);
+        return Map(
+            row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
+            row.Status, row.RaceStatus, row.GunStartedAtUtc, row.StartChipAtUtc,
+            row.FinishedAtUtc, row.ResultSeconds, blocked.Contains(row.Id));
     }
+
+    private Task<List<Guid>> StartCheckpointIdsAsync(Guid distanceId, CancellationToken cancellationToken)
+        => db.Checkpoints.AsNoTracking()
+            .Where(checkpoint => checkpoint.DistanceId == distanceId && checkpoint.Type == CheckpointType.Start)
+            .Select(checkpoint => checkpoint.Id)
+            .ToListAsync(cancellationToken);
 
     private static SimulationRegistrationState Map(
         Guid id,
@@ -91,9 +115,11 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
         string fullName,
         RegistrationStatus status,
         RaceStatus raceStatus,
-        DateTime? startedAtUtc,
+        DateTime? gunStartedAtUtc,
+        DateTime? startChipAtUtc,
         DateTime? finishedAtUtc,
-        long? resultSeconds)
+        long? resultSeconds,
+        bool hasRealStartScan)
         => new(
             id,
             eventId,
@@ -102,9 +128,11 @@ public sealed class SimulationCandidateQuery(EventDbContext db) : ISimulationCan
             fullName,
             status.ToString(),
             raceStatus.ToString(),
-            startedAtUtc,
+            gunStartedAtUtc,
             finishedAtUtc,
-            resultSeconds);
+            resultSeconds,
+            startChipAtUtc,
+            hasRealStartScan);
 }
 
 public sealed class SimulationOfficialStartSource(EventDbContext db) : ISimulationOfficialStartSource
@@ -125,7 +153,11 @@ public sealed class SimulationOfficialStartSource(EventDbContext db) : ISimulati
     }
 }
 
-public sealed class EfSimulationFinishWriter(EventDbContext db, ISimulationDemoGate gate) : ISimulationFinishWriter
+public sealed class EfSimulationFinishWriter(
+    EventDbContext db,
+    ISimulationDemoGate gate,
+    IStartScanExistsQuery startScans,
+    ISimulationResultsPublicationQuery publication) : ISimulationFinishWriter
 {
     public async Task<int> WriteAsync(
         Guid registrationId,
@@ -139,6 +171,22 @@ public sealed class EfSimulationFinishWriter(EventDbContext db, ISimulationDemoG
         if (!gate.Enabled)
         {
             throw new DomainException("Giả lập đang tắt.");
+        }
+
+        if (await publication.PublishedLockReasonAsync(eventId, distanceId, cancellationToken) is not null)
+        {
+            return 0;
+        }
+
+        var startCheckpointIds = await db.Checkpoints.AsNoTracking()
+            .Where(checkpoint => checkpoint.DistanceId == distanceId && checkpoint.Type == CheckpointType.Start)
+            .Select(checkpoint => checkpoint.Id)
+            .ToListAsync(cancellationToken);
+        var scanned = await startScans.FindRegistrationsWithScansAsync(
+            [registrationId], startCheckpointIds, cancellationToken);
+        if (scanned.Contains(registrationId))
+        {
+            return 0;
         }
 
         var entity = await db.Registrations.FirstOrDefaultAsync(registration => registration.Id == registrationId, cancellationToken);
@@ -163,22 +211,35 @@ public sealed class EfSimulationFinishWriter(EventDbContext db, ISimulationDemoG
         }
 
         // bib is the run's original bib. A registration changed to another bib does not match.
+        // The predicate allows gun-only Running and still refuses chip, result, and a published leaderboard.
+        // It does not assign StartedAtUtc or StartChipAtUtc.
         return await db.Registrations
-            .Where(registration => registration.Id == registrationId
-                                   && registration.EventId == eventId
-                                   && registration.DistanceId == distanceId
-                                   && registration.BibNumber == bib
-                                   && registration.Status == RegistrationStatus.Confirmed
-                                   && registration.RaceStatus == RaceStatus.NotStarted
-                                   && registration.StartChipAtUtc == null
-                                   && registration.FinishedAtUtc == null
-                                   && registration.ResultSeconds == null)
+            .Where(SimulationEligibility.CanUpdateFinish(registrationId, eventId, distanceId, bib))
+            .Where(registration => !db.Distances.Any(distance =>
+                distance.Id == registration.DistanceId
+                && distance.EventId == registration.EventId
+                && distance.ResultsPublished))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(registration => registration.FinishedAtUtc, finishUtc)
                 .SetProperty(registration => registration.ResultSeconds, resultSeconds)
                 .SetProperty(registration => registration.Status, RegistrationStatus.Finished)
                 .SetProperty(registration => registration.RaceStatus, RaceStatus.Finished)
                 .SetProperty(registration => registration.UpdatedAtUtc, DateTime.UtcNow), cancellationToken);
+    }
+}
+
+public sealed class SimulationResultsPublicationQuery(EventDbContext db) : ISimulationResultsPublicationQuery
+{
+    public async Task<string?> PublishedLockReasonAsync(
+        Guid eventId,
+        Guid distanceId,
+        CancellationToken cancellationToken = default)
+    {
+        var name = await db.Distances.AsNoTracking()
+            .Where(distance => distance.Id == distanceId && distance.EventId == eventId && distance.ResultsPublished)
+            .Select(distance => distance.Name)
+            .FirstOrDefaultAsync(cancellationToken);
+        return name is null ? null : EventDistance.ResultsLockedMessage(name);
     }
 }
 

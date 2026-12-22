@@ -103,17 +103,30 @@ public static class SimulationCommitClassifier
             return SimulationCommitOutcomes.AlreadyRecordedElsewhere;
         }
 
-        if (row.Status != nameof(RegistrationStatus.Confirmed)
-            || row.RaceStatus is nameof(RaceStatus.DNS) or nameof(RaceStatus.DNF) or nameof(RaceStatus.DQ)
-            || row.StartedAtUtc is not null
-            || row.RaceStatus != nameof(RaceStatus.NotStarted)
-            || string.IsNullOrWhiteSpace(row.Bib))
+        if (!SimulationEligibility.CanCommitFinish(row, eventId, distanceId))
         {
             return SimulationCommitOutcomes.Skipped;
         }
 
         return null;
     }
+
+    public static string FinishSkipReason(SimulationRegistrationState row)
+        => row.HasRealStartScan
+            ? SimulationEligibility.RealStartScanBlockedMessage
+            : "Đăng ký không còn đủ điều kiện ghi finish demo.";
+}
+
+/// <summary>
+/// Null when this distance is missing or its leaderboard is still editable.
+/// Otherwise the same message as <see cref="EventDistance.EnsureResultsEditable"/>.
+/// </summary>
+public interface ISimulationResultsPublicationQuery
+{
+    Task<string?> PublishedLockReasonAsync(
+        Guid eventId,
+        Guid distanceId,
+        CancellationToken cancellationToken = default);
 }
 
 public interface ISimulationFinishWriter
@@ -122,7 +135,7 @@ public interface ISimulationFinishWriter
     /// Returns 1 when the conditional update wrote the finish.
     /// eventId, distanceId and bib are part of the update predicate.
     /// bib is the simulation run's original bib, not a later value read from the registration.
-    /// Does not set StartedAtUtc.
+    /// Does not set gun time or chip time. Gun-only Running may match. A published leaderboard does not.
     /// </summary>
     Task<int> WriteAsync(
         Guid registrationId,
@@ -159,6 +172,7 @@ public sealed class SimulationResultCommitter(
     ICurrentUserAccessor currentUser,
     IEventSosOpsAccessQuery access,
     ILogger<SimulationResultCommitter> logger,
+    ISimulationResultsPublicationQuery publication,
     ISimulationStatusWriter? statusWriter = null) : ISimulationResultCommitPort
 {
     public const string ChangedDistanceOrEventReason =
@@ -184,6 +198,12 @@ public sealed class SimulationResultCommitter(
         if (!SimulationOfficialStartResolver.TryResolve(gate.Enabled, gate.StartTimeZone, clocks, out var startUtc, out var reason))
         {
             return new SimulationCommitBatch(false, reason, []);
+        }
+
+        var published = await publication.PublishedLockReasonAsync(command.EventId, command.DistanceId, cancellationToken);
+        if (published is not null)
+        {
+            return new SimulationCommitBatch(false, published, []);
         }
 
         var committed = new HashSet<Guid>(command.AlreadyCommittedByThisRun);
@@ -268,7 +288,13 @@ public sealed class SimulationResultCommitter(
             var classified = SimulationCommitClassifier.Classify(row, command.EventId, command.DistanceId);
             if (classified is not null)
             {
-                return new SimulationCommitItemResult(draft.RegistrationId, classified, ReasonFor(classified), null);
+                return new SimulationCommitItemResult(
+                    draft.RegistrationId,
+                    classified,
+                    classified == SimulationCommitOutcomes.Skipped
+                        ? SimulationCommitClassifier.FinishSkipReason(row)
+                        : ReasonFor(classified),
+                    null);
             }
 
             if (!string.Equals(row.Bib, draft.Bib, StringComparison.Ordinal))
@@ -297,6 +323,16 @@ public sealed class SimulationResultCommitter(
                 finishUtc,
                 stored,
                 cancellationToken);
+            if (written != 1)
+            {
+                var locked = await publication.PublishedLockReasonAsync(
+                    command.EventId, command.DistanceId, cancellationToken);
+                if (locked is not null)
+                {
+                    return Skipped(draft.RegistrationId, locked);
+                }
+            }
+
             if (written == 1)
             {
                 if (draft.Splits is { Count: > 0 })
@@ -353,7 +389,10 @@ public sealed class SimulationResultCommitter(
 
             var after = SimulationCommitClassifier.Classify(again, command.EventId, command.DistanceId);
             var outcome = after ?? SimulationCommitOutcomes.Retryable;
-            return new SimulationCommitItemResult(draft.RegistrationId, outcome, ReasonFor(outcome), null);
+            var afterReason = outcome == SimulationCommitOutcomes.Skipped
+                ? SimulationCommitClassifier.FinishSkipReason(again)
+                : ReasonFor(outcome);
+            return new SimulationCommitItemResult(draft.RegistrationId, outcome, afterReason, null);
         }
         catch (DomainException ex)
         {

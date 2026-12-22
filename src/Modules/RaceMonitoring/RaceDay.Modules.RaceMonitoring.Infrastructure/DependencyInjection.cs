@@ -7,6 +7,7 @@ using RaceDay.Modules.RaceMonitoring.Application.Abstractions;
 using RaceDay.Modules.RaceMonitoring.Application.CheckpointScans;
 using RaceDay.Modules.RaceMonitoring.Application.CutoffWarnings;
 using RaceDay.Modules.RaceMonitoring.Application.RaceEventLogs;
+using RaceDay.Modules.RaceMonitoring.Contracts.CheckpointScans;
 using RaceDay.Modules.RaceMonitoring.Contracts.StaffIncidents;
 using RaceDay.Modules.RaceMonitoring.Contracts.Timeline;
 using RaceDay.Modules.RaceMonitoring.Infrastructure.CutoffWarnings;
@@ -29,6 +30,7 @@ public static class DependencyInjection
         services.AddScoped<IEmergencyResourceRepository, EmergencyResourceRepository>();
         services.AddScoped<IEmergencyAssignmentRepository, EmergencyAssignmentRepository>();
         services.AddScoped<ICheckpointScanRepository, CheckpointScanRepository>();
+        services.AddScoped<IStartScanExistsQuery, RaceDay.Modules.RaceMonitoring.Infrastructure.CheckpointScans.StartScanExistsQuery>();
         services.AddScoped<IRaceEventLogRepository, RaceEventLogRepository>();
         services.AddScoped<IRfidTagAssignmentRepository, RfidTagAssignmentRepository>();
         services.AddScoped<IRfidReaderRepository, RfidReaderRepository>();

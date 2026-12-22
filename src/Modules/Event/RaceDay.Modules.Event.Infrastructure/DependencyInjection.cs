@@ -114,6 +114,8 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Simulation.ConfigurationSimulationDemoGate>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationCandidateQuery,
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationCandidateQuery>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationResultsPublicationQuery,
+            RaceDay.Modules.Event.Infrastructure.Simulation.SimulationResultsPublicationQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationOfficialStartSource,
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationOfficialStartSource>();
         services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationFinishWriter,

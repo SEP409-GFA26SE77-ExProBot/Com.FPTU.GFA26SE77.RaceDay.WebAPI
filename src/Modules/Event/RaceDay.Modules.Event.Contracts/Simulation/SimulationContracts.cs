@@ -9,6 +9,11 @@ public interface ISimulationDemoGate
     string? StartTimeZone { get; }
 }
 
+/// <summary>
+/// Registration facts used by simulation preview and commit.
+/// <see cref="GunStartedAtUtc"/> is the participation marker (gun time).
+/// <see cref="StartChipAtUtc"/> is the first real start read. They are not the same column.
+/// </summary>
 public sealed record SimulationRegistrationState(
     Guid RegistrationId,
     Guid EventId,
@@ -17,9 +22,11 @@ public sealed record SimulationRegistrationState(
     string FullName,
     string Status,
     string RaceStatus,
-    DateTime? StartedAtUtc,
+    DateTime? GunStartedAtUtc,
     DateTime? FinishedAtUtc,
-    long? ResultSeconds);
+    long? ResultSeconds,
+    DateTime? StartChipAtUtc = null,
+    bool HasRealStartScan = false);
 
 public interface ISimulationCandidateQuery
 {
