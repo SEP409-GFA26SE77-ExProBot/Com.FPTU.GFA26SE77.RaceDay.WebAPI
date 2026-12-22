@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Certificates;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Complaints;
@@ -43,6 +44,7 @@ public static class EventModule
         // MediatR đăng ký tập trung ở Host (Program.cs)
         services.AddValidatorsFromAssembly(typeof(CreateRaceEventCommand).Assembly);
         services.AddEventInfrastructure(configuration);
+        services.AddSingleton(new KitPhotoPolicy(configuration.GetValue("Event:RequireKitPhoto", true)));
         var ticketQrSecret = configuration["Event:TicketQrSecret"];
         TicketQr.Configure(string.IsNullOrWhiteSpace(ticketQrSecret) ? configuration["Jwt:SigningKey"] : ticketQrSecret);
         return services;
@@ -800,6 +802,43 @@ public static class EventModule
                 + "Sau khi xác nhận, VĐV thấy nút «Chưa nhận kit» trên /my-registrations đến khi chuyển Running. "
                 + "Quyền giống POST /check-in.");
 
+        userApi.MapPost("/check-in/{registrationId:guid}/kit/photo",
+            [RequestSizeLimit(KitPhotoPolicy.MaxBytes + 64 * 1024)] async (
+                Guid registrationId, Guid eventId, IFormFile file, [FromForm] string? outsideWindowReason,
+                IMediator mediator, EventDbContext db, IKitPhotoStorage storage, ILoggerFactory logs, CancellationToken ct) =>
+            {
+                if (file.Length is <= 0 or > KitPhotoPolicy.MaxBytes)
+                    return Results.BadRequest(new { message = "Ảnh nhận kit phải có dung lượng tối đa 2 MB." });
+                using var photo = new MemoryStream((int)file.Length);
+                await file.CopyToAsync(photo, ct);
+                var upload = new KitPhotoUpload(Guid.NewGuid(), photo.ToArray());
+                var command = new ConfirmKitCollectedCommand(eventId, registrationId,
+                    new KitHandoverRequest(null, null, outsideWindowReason), upload);
+                var committed = false;
+                try
+                {
+                    var result = await RetryTicketWriteAsync(db, () => mediator.Send(command, ct));
+                    committed = !result.AlreadyConfirmed;
+                    return Results.Ok(result);
+                }
+                finally
+                {
+                    if (!committed && upload.StorageAttempted)
+                        await DeleteUnattachedKitPhotoAsync(upload.Key, registrationId, db, storage, logs);
+                }
+            })
+            .DisableAntiforgery()
+            .WithSummary("Xác nhận phát kit cùng ảnh chụp");
+
+        userApi.MapGet("/registrations/{registrationId:guid}/kit/photo", async (
+            Guid registrationId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+            var photo = await mediator.Send(new GetKitPhotoQuery(registrationId), ct);
+            return photo is null ? Results.NotFound() : Results.File(photo.Bytes, photo.ContentType);
+        }).WithSummary("Ảnh xác nhận nhận kit của VĐV hoặc staff được phân công");
+
         userApi.MapPut("/registrations/{registrationId:guid}/prize/bank-account", async (
                 Guid registrationId, SubmitPrizeBankAccountRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SubmitPrizeBankAccountCommand(
@@ -1198,6 +1237,22 @@ public static class EventModule
     private sealed record TicketToken(string? Token);
     private sealed record TicketSignup(string? Token, string? Username, string? Password);
     private sealed record TicketCorrection(string? Email, string? Reason, bool Reissue = false);
+
+    private static async Task DeleteUnattachedKitPhotoAsync(Guid key, Guid registrationId,
+        EventDbContext db, IKitPhotoStorage storage, ILoggerFactory logs)
+    {
+        try
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            if (!await db.Registrations.AsNoTracking()
+                    .AnyAsync(row => row.Id == registrationId && row.KitPhotoKey == key, cleanup.Token))
+                await storage.DeleteAsync(key, cleanup.Token);
+        }
+        catch (Exception ex)
+        {
+            logs.CreateLogger(nameof(EventModule)).LogWarning(ex, "Could not clean up kit photo {PhotoKey}", key);
+        }
+    }
 
     private static async Task<T> RetryTicketWriteAsync<T>(EventDbContext db, Func<Task<T>> action)
     {

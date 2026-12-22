@@ -171,6 +171,19 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>Staff confirmed the kit was handed over (separate from the check-in scan).</summary>
     public DateTime? KitCollectedAtUtc { get; private set; }
     public Guid? KitCollectedByUserId { get; private set; }
+    public Guid? KitPhotoKey { get; private set; }
+    public DateTime? KitPhotoExpiresAtUtc { get; private set; }
+
+    public bool HasKitPhoto(DateTime nowUtc) =>
+        KitPhotoKey.HasValue && KitPhotoExpiresAtUtc > nowUtc;
+
+    public void AttachKitPhoto(Guid key, DateTime expiresAtUtc)
+    {
+        if (!KitCollectedAtUtc.HasValue || KitPhotoKey.HasValue)
+            throw new DomainException("Không thể thay đổi ảnh xác nhận nhận kit.");
+        KitPhotoKey = key;
+        KitPhotoExpiresAtUtc = expiresAtUtc;
+    }
     /// <summary>Runner pressed «Chưa nhận kit» after staff confirmed the kit.</summary>
     public DateTime? KitNotReceivedReportedAtUtc { get; private set; }
     public string? KitNotReceivedNote { get; private set; }

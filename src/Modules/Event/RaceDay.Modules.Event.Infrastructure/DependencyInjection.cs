@@ -56,6 +56,7 @@ public static class DependencyInjection
         services.AddScoped<IEventUnitOfWork, EventUnitOfWork>();
         services.AddScoped<Registrations.TicketClaims>();
         services.AddHostedService<Registrations.TicketClaimEmailWorker>();
+        services.AddHostedService<Registrations.ExpiredKitPhotoWorker>();
         services.AddScoped<INotificationDispatchStore, EfNotificationDispatchStore>();
         services.AddScoped<IUserNotificationRepository, EfUserNotificationRepository>();
         services.AddScoped<RaceNotificationService>();

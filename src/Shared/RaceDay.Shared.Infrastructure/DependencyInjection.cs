@@ -37,6 +37,7 @@ public static class DependencyInjection
         {
             services.AddSingleton<IFileStorage, LocalFileStorage>();
         }
+        services.AddSingleton<IKitPhotoStorage, R2KitPhotoStorage>();
 
         if (!string.IsNullOrWhiteSpace(configuration["Smtp:Host"]))
         {

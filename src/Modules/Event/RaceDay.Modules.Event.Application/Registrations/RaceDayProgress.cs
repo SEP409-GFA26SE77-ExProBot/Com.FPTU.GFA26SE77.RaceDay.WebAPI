@@ -5,6 +5,7 @@ using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
 using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Application.Time;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
@@ -82,7 +83,8 @@ public sealed record KitConfirmationDto(
 /// <summary>Staff confirm the kit was handed over, after the check-in scan. Same access as POST /check-in.</summary>
 public sealed record KitHandoverRequest(string? ProxyName, string? ProxyIdNumber, string? OutsideWindowReason);
 
-public sealed record ConfirmKitCollectedCommand(Guid EventId, Guid RegistrationId, KitHandoverRequest? Handover = null)
+public sealed record ConfirmKitCollectedCommand(Guid EventId, Guid RegistrationId,
+    KitHandoverRequest? Handover = null, KitPhotoUpload? Photo = null)
     : IRequest<KitConfirmationDto>;
 
 public sealed class ConfirmKitCollectedCommandHandler(
@@ -91,7 +93,9 @@ public sealed class ConfirmKitCollectedCommandHandler(
     IEventStaffMemberRepository staff,
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
-    IEventBus? eventBus = null) : IRequestHandler<ConfirmKitCollectedCommand, KitConfirmationDto>
+    IEventBus? eventBus = null,
+    KitPhotoPolicy? photoPolicy = null,
+    IKitPhotoStorage? photoStorage = null) : IRequestHandler<ConfirmKitCollectedCommand, KitConfirmationDto>
 {
     public async Task<KitConfirmationDto> Handle(ConfirmKitCollectedCommand request, CancellationToken cancellationToken)
     {
@@ -113,6 +117,15 @@ public sealed class ConfirmKitCollectedCommandHandler(
             throw new DomainException("Đăng ký không thuộc giải này.");
         }
 
+        if (reg.KitCollectedAtUtc is { } originalTime)
+            return new KitConfirmationDto(reg.Id, reg.BibNumber ?? string.Empty, reg.FullName,
+                originalTime, true, reg.KitProxyName);
+
+        if (request.Photo is null && photoPolicy?.Required == true)
+            throw new DomainException("Cần chụp ảnh xác nhận đã nhận kit.", "KIT_PHOTO_REQUIRED");
+        if (request.Photo is { } photo && KitPhotoPolicy.ContentType(photo.Bytes) is null)
+            throw new DomainException("Ảnh nhận kit phải là JPEG hoặc PNG và tối đa 2 MB.");
+
         var now = DateTime.UtcNow;
         if (reg.RequiresTicketClaim && (request.Handover is null || race.Status == RaceEventStatus.Cancelled))
             throw new DomainException("Cần xác nhận phát kit bằng giao diện mới.");
@@ -128,6 +141,14 @@ public sealed class ConfirmKitCollectedCommandHandler(
         var firstTime = reg.ConfirmKitCollected(userId, now, request.Handover?.ProxyName, proxyId, reason);
         if (firstTime)
         {
+            if (request.Photo is { } receipt)
+            {
+                var raceEnd = RaceLocalTime.ToUtc((race.EndDate ?? race.EventDate).AddDays(1), TimeOnly.MinValue);
+                receipt.StorageAttempted = true;
+                await (photoStorage ?? throw new InvalidOperationException("Kit photo storage is unavailable."))
+                    .SaveAsync(receipt.Key, receipt.Bytes, cancellationToken);
+                reg.AttachKitPhoto(receipt.Key, (raceEnd > now ? raceEnd : now).AddDays(30));
+            }
             registrations.Update(reg);
             await unitOfWork.SaveChangesAsync(cancellationToken);
             await EventAudit.PublishAsync(eventBus, EventAudit.KitReceivedConfirmed, userId, "Registration", reg.Id,

@@ -379,6 +379,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.StartedAtUtc);
             entity.Property(x => x.StartChipAtUtc);
             entity.Property(x => x.KitCollectedAtUtc);
+            entity.HasIndex(x => x.KitPhotoExpiresAtUtc);
             entity.Property(x => x.KitCollectedByUserId);
             entity.Property(x => x.KitNotReceivedReportedAtUtc);
             entity.Property(x => x.KitNotReceivedNote).HasMaxLength(EventRegistration.KitReasonMaxLength);

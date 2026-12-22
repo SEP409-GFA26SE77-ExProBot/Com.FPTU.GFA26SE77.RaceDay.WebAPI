@@ -17,6 +17,42 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 public class CheckInWorkflowTests
 {
     [Fact]
+    public async Task Kit_photo_is_required_on_first_confirmation_and_private_to_the_runner()
+    {
+        var h = new Harness();
+        h.Registration.CheckIn(h.OrganizerId);
+        var storage = Substitute.For<IKitPhotoStorage>();
+        var handler = new ConfirmKitCollectedCommandHandler(h.Events, h.Registrations, h.Staff,
+            h.Current, h.UnitOfWork, photoPolicy: new KitPhotoPolicy(true), photoStorage: storage);
+        var command = new ConfirmKitCollectedCommand(h.Race.Id, h.Registration.Id);
+        var missing = await Assert.ThrowsAsync<DomainException>(() => handler.Handle(command, default));
+        Assert.Equal("KIT_PHOTO_REQUIRED", missing.Code);
+        Assert.Null(h.Registration.KitCollectedAtUtc);
+
+        var bytes = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP8zwACTGCSAQANHQEDgslx/wAAAABJRU5ErkJggg==");
+        var photo = new KitPhotoUpload(Guid.NewGuid(), bytes);
+        var result = await handler.Handle(command with { Photo = photo }, default);
+        Assert.False(result.AlreadyConfirmed);
+        Assert.Equal(photo.Key, h.Registration.KitPhotoKey);
+        Assert.Equal(result.KitCollectedAtUtc, (await handler.Handle(command, default)).KitCollectedAtUtc);
+        await storage.Received(1).SaveAsync(photo.Key, bytes, Arg.Any<CancellationToken>());
+
+        var reader = new GetKitPhotoQueryHandler(h.Registrations, h.Events, h.Staff, h.Current, storage);
+        var query = new GetKitPhotoQuery(h.Registration.Id);
+        h.Staff.ListActiveByUserIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns([]);
+        h.Current.UserId.Returns(Guid.NewGuid());
+        Assert.Null(await reader.Handle(query, default));
+        await storage.DidNotReceive().ReadAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+
+        storage.ReadAsync(photo.Key, Arg.Any<CancellationToken>()).Returns(bytes);
+        h.Current.UserId.Returns(h.Registration.RunnerUserId);
+        var image = await reader.Handle(query, default);
+        Assert.Equal("image/png", image?.ContentType);
+        Assert.Equal(bytes, image?.Bytes);
+    }
+
+    [Fact]
     public async Task Group_roster_returns_each_member_and_pending_status_without_sensitive_fields()
     {
         var h = new Harness();

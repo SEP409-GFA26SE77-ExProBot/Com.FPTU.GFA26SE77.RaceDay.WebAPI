@@ -56,7 +56,6 @@ public sealed class LocalFileStorage(
 /// </summary>
 public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
 {
-    private readonly IConfiguration _configuration;
     private readonly ILogger<CloudflareR2FileStorage> _logger;
     private readonly Lazy<IAmazonS3> _client;
     private readonly string _bucket;
@@ -66,22 +65,21 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
         IConfiguration configuration,
         ILogger<CloudflareR2FileStorage> logger)
     {
-        _configuration = configuration;
         _logger = logger;
         _bucket = configuration["Storage:R2:Bucket"]
             ?? throw new InvalidOperationException("Storage:R2:Bucket missing.");
         _publicBase = configuration["Storage:PublicBaseUrl"]?.TrimEnd('/')
             ?? throw new InvalidOperationException("Storage:PublicBaseUrl missing for R2.");
-        _client = new Lazy<IAmazonS3>(CreateClient, LazyThreadSafetyMode.ExecutionAndPublication);
+        _client = new Lazy<IAmazonS3>(() => CreateClient(configuration));
     }
 
-    private IAmazonS3 CreateClient()
+    internal static IAmazonS3 CreateClient(IConfiguration configuration)
     {
-        var accountId = _configuration["Storage:R2:AccountId"]
+        var accountId = configuration["Storage:R2:AccountId"]
             ?? throw new InvalidOperationException("Storage:R2:AccountId missing.");
-        var accessKey = _configuration["Storage:R2:AccessKeyId"]
+        var accessKey = configuration["Storage:R2:AccessKeyId"]
             ?? throw new InvalidOperationException("Storage:R2:AccessKeyId missing.");
-        var secretKey = _configuration["Storage:R2:SecretAccessKey"]
+        var secretKey = configuration["Storage:R2:SecretAccessKey"]
             ?? throw new InvalidOperationException("Storage:R2:SecretAccessKey missing.");
 
         var config = new AmazonS3Config
