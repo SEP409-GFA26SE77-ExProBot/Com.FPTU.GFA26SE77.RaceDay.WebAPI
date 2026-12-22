@@ -131,13 +131,13 @@ public sealed partial class SimulationSessionBook
     }
 
     public Task<SimulationSnapshotDto> StartAsync(Guid runId, CancellationToken cancellationToken = default)
-        => MutateAsync(runId, session => session.Engine.Start(), cancellationToken);
+        => MutateWithRevalidationAsync(runId, SimulationPhase.Ready, session => session.Engine.Start(), cancellationToken);
 
     public Task<SimulationSnapshotDto> PauseAsync(Guid runId, CancellationToken cancellationToken = default)
         => MutateAsync(runId, session => session.Engine.Pause(), cancellationToken);
 
     public Task<SimulationSnapshotDto> ResumeAsync(Guid runId, CancellationToken cancellationToken = default)
-        => MutateAsync(runId, session => session.Engine.Resume(), cancellationToken);
+        => MutateWithRevalidationAsync(runId, SimulationPhase.Paused, session => session.Engine.Resume(), cancellationToken);
 
     public Task<SimulationSnapshotDto> SetPlaybackAsync(Guid runId, double rate, CancellationToken cancellationToken = default)
         => MutateAsync(runId, session =>
@@ -207,6 +207,7 @@ public sealed partial class SimulationSessionBook
 
         try
         {
+            await RevalidateRosterIfExpiredAsync(session, runId, cancellationToken);
             SimulationSnapshotDto snapshot;
             SimulationRunReplacedDto replaced;
             lock (_slots)
@@ -364,6 +365,7 @@ public sealed partial class SimulationSessionBook
 
                 previousState = session.CommitState;
                 session.CommitState = "Committing";
+                session.HoldProtectionDuringCommit = ReadWindow(session).Active;
                 session.Version++;
                 committing = Build(session);
                 alreadyCommitted = session.Committed.ToList();
@@ -385,6 +387,7 @@ public sealed partial class SimulationSessionBook
                 lock (session.Gate)
                 {
                     session.CommitState = previousState;
+                    session.HoldProtectionDuringCommit = false;
                     session.Version++;
                     failed = Build(session);
                 }
@@ -424,6 +427,7 @@ public sealed partial class SimulationSessionBook
                     session.CommitState = previousState;
                 }
 
+                session.HoldProtectionDuringCommit = false;
                 session.Version++;
                 snapshot = Build(session);
                 var already = alreadyCommitted.ToHashSet();
@@ -448,6 +452,11 @@ public sealed partial class SimulationSessionBook
         }
         finally
         {
+            lock (session.Gate)
+            {
+                session.HoldProtectionDuringCommit = false;
+            }
+
             session.CommitLock.Release();
         }
     }
@@ -499,6 +508,7 @@ public sealed partial class SimulationSessionBook
                 if (session.CommitState == "Committing")
                 {
                     session.CommitState = previousState;
+                    session.HoldProtectionDuringCommit = false;
                     session.Version++;
                 }
 
@@ -518,8 +528,15 @@ public sealed partial class SimulationSessionBook
         }
     }
 
-    private async Task<SimulationSnapshotDto> MutateAsync(
+    private Task<SimulationSnapshotDto> MutateAsync(
         Guid runId,
+        Action<Session> mutate,
+        CancellationToken cancellationToken)
+        => MutateWithRevalidationAsync(runId, expectedPhase: null, mutate, cancellationToken);
+
+    private async Task<SimulationSnapshotDto> MutateWithRevalidationAsync(
+        Guid runId,
+        SimulationPhase? expectedPhase,
         Action<Session> mutate,
         CancellationToken cancellationToken)
     {
@@ -527,6 +544,11 @@ public sealed partial class SimulationSessionBook
         await session.CommitLock.WaitAsync(cancellationToken);
         try
         {
+            if (expectedPhase is { } phase)
+            {
+                await RevalidateRosterIfExpiredAsync(session, runId, cancellationToken, phase);
+            }
+
             SimulationSnapshotDto snapshot;
             lock (session.Gate)
             {
@@ -724,7 +746,7 @@ public sealed partial class SimulationSessionBook
         var discard = session.Decisions.Count > 0 || view.Phase == SimulationPhase.Finished
                       && view.Athletes.Any(athlete => HasResult(session, athlete)
                                                       && !session.Committed.Contains(athlete.RegistrationId));
-        var protection = ReadProtection(session);
+        var protection = ReadSnapshotProtection(session);
 
         return new SimulationSnapshotDto(
             session.RunId,
@@ -754,10 +776,42 @@ public sealed partial class SimulationSessionBook
             protection.Expired);
     }
 
-    private SimulationProtectionState ReadProtection(Session session)
+    private SimulationProtectionState ReadWindow(Session session)
         => session.Ended
             ? new SimulationProtectionState(false, true, null)
             : SimulationProtection.Evaluate(session.Engine.Phase, session.ProtectionAnchorUtc, UtcNow());
+
+    private SimulationProtectionState ReadSnapshotProtection(Session session)
+    {
+        var window = ReadWindow(session);
+        if (session.Ended || session.CommitState == "Committed" || !HasUncommittedProtectedRunner(session))
+        {
+            return new SimulationProtectionState(false, window.Expired, window.ExpiresAtUtc);
+        }
+
+        if (session.HoldProtectionDuringCommit)
+        {
+            return new SimulationProtectionState(true, false, window.ExpiresAtUtc);
+        }
+
+        return window;
+    }
+
+    private static bool HasUncommittedProtectedRunner(Session session)
+        => session.RosterIds.Any(id => !session.Committed.Contains(id));
+
+    private bool IsRunnerProtected(Session session, Guid registrationId)
+    {
+        if (session.Ended
+            || session.CommitState == "Committed"
+            || !session.RosterIds.Contains(registrationId)
+            || session.Committed.Contains(registrationId))
+        {
+            return false;
+        }
+
+        return session.HoldProtectionDuringCommit || ReadWindow(session).Active;
+    }
 
     private void NotePhaseClock(Session session, SimulationPhase previous)
     {
@@ -792,6 +846,7 @@ public sealed partial class SimulationSessionBook
         public int Seed { get; private set; }
         public double PlaybackRate { get; set; } = InitialPlaybackRate;
         public string CommitState { get; set; } = "Idle";
+        public bool HoldProtectionDuringCommit { get; set; }
         public HashSet<Guid> Committed { get; } = [];
         public HashSet<Guid> Unresolved { get; } = [];
         public List<SimulationCoursePoint> Polyline { get; set; } = [];

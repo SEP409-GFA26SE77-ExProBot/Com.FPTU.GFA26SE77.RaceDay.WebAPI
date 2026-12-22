@@ -112,7 +112,7 @@ public class RaceStartMonitorProtectionTests
     }
 
     [Fact]
-    public async Task Concurrent_chip_write_is_not_overwritten_by_auto_dns()
+    public async Task Chip_written_before_monitor_tick_is_not_auto_dns()
     {
         await using var fx = await Fixture.CreateAsync();
         await fx.WriteChipAsync(fx.GunOnly.Id, fx.NowUtc.AddMinutes(-1));

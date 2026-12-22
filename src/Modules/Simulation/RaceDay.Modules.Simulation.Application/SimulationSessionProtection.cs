@@ -20,9 +20,7 @@ public sealed partial class SimulationSessionBook
 
             lock (session.Gate)
             {
-                return !session.Ended
-                       && session.RosterIds.Contains(registrationId)
-                       && ReadProtection(session).Active;
+                return IsRunnerProtected(session, registrationId);
             }
         }
     }
@@ -43,7 +41,10 @@ public sealed partial class SimulationSessionBook
                     return null;
                 }
 
-                var state = ReadProtection(session);
+                var state = ReadSnapshotProtection(session);
+                var protectedIds = session.RosterIds
+                    .Where(id => IsRunnerProtected(session, id))
+                    .ToHashSet();
                 return new ActiveSimulationProtection(
                     session.EventId,
                     session.DistanceId,
@@ -52,7 +53,7 @@ public sealed partial class SimulationSessionBook
                     state.Active,
                     state.Expired,
                     state.ExpiresAtUtc,
-                    session.RosterIds.ToHashSet());
+                    protectedIds);
             }
         }
     }
@@ -140,6 +141,83 @@ public sealed partial class SimulationSessionBook
         finally
         {
             session.CommitLock.Release();
+        }
+    }
+
+    public const string RosterRevalidationFailedMessage =
+        "Không kiểm tra lại được danh sách VĐV. Thử lại.";
+    public const string RosterNoLongerEligibleMessage =
+        "Một số VĐV không còn đủ điều kiện giả lập. Dùng New Run để cập nhật danh sách.";
+
+    private async Task RevalidateRosterIfExpiredAsync(
+        Session session,
+        Guid runId,
+        CancellationToken cancellationToken,
+        SimulationPhase? expectedPhase = null)
+    {
+        Guid eventId;
+        Guid distanceId;
+        int generation;
+        List<(Guid Id, string Bib)> roster;
+        lock (session.Gate)
+        {
+            EnsureCurrent(session, runId);
+            if (expectedPhase is { } phase && session.Engine.Phase != phase)
+            {
+                return;
+            }
+
+            if (!ReadWindow(session).Expired)
+            {
+                return;
+            }
+
+            eventId = session.EventId;
+            distanceId = session.DistanceId;
+            generation = session.Generation;
+            roster = session.Athletes.Select(athlete => (athlete.RegistrationId, athlete.Bib)).ToList();
+        }
+
+        SimulationField field;
+        try
+        {
+            field = await _fields.LoadAsync(eventId, distanceId, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            throw new DomainException(RosterRevalidationFailedMessage);
+        }
+
+        lock (session.Gate)
+        {
+            if (session.Ended || session.RunId != runId || session.Generation != generation)
+            {
+                throw new DomainException("Không tìm thấy lượt giả lập.");
+            }
+
+            if (expectedPhase is { } phase && session.Engine.Phase != phase)
+            {
+                throw new DomainException("Lượt đã thay đổi. Tải lại checkpoint.");
+            }
+
+            if (!_byRun.ContainsKey(runId))
+            {
+                throw new DomainException("Không tìm thấy lượt giả lập.");
+            }
+
+            var eligible = field.Eligible.ToDictionary(athlete => athlete.RegistrationId, athlete => athlete.Bib);
+            foreach (var (id, bib) in roster)
+            {
+                if (!eligible.TryGetValue(id, out var currentBib)
+                    || !string.Equals(currentBib, bib, StringComparison.Ordinal))
+                {
+                    throw new DomainException(RosterNoLongerEligibleMessage);
+                }
+            }
         }
     }
 

@@ -171,14 +171,28 @@ public sealed class RaceStartMonitor(
                 continue;
             }
 
-            if (await TryApplyAutoDnsAsync(services, db, race.Id, distance.Id, reg, nowUtc, ct))
+            try
             {
-                dns.Add(reg);
+                if (await TryApplyAutoDnsAsync(services, db, race.Id, distance.Id, reg, nowUtc, ct))
+                {
+                    dns.Add(reg);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(
+                    ex,
+                    "Auto DNS persistence failed for registration {RegistrationId} on distance {DistanceId}.",
+                    reg.Id, distance.Id);
+                db.ChangeTracker.Clear();
             }
         }
 
         if (dns.Count == 0) return;
-        await db.SaveChangesAsync(ct);
         logger.LogInformation(
             "Giải {EventId} cự ly {Distance}: {Started} VĐV chuyển Running theo giờ xuất phát, {Dns} VĐV DNS tự động.",
             race.Id, distance.Name, 0, dns.Count);
@@ -230,8 +244,8 @@ public sealed class RaceStartMonitor(
     }
 
     /// <summary>
-    /// Re-read protection and persist DNS only when the row still has no chip, finish or result.
-    /// A concurrent RFID start or simulation commit wins; this method does not overwrite those writes.
+    /// Re-read protection and persist DNS, history and timeline in one transaction.
+    /// A concurrent RFID start, finish or passage wins; this method does not overwrite those writes.
     /// </summary>
     private async Task<bool> TryApplyAutoDnsAsync(
         IServiceProvider services,
@@ -257,48 +271,74 @@ public sealed class RaceStartMonitor(
             return false;
         }
 
+        if (await db.RegistrationCheckpointPassages.AnyAsync(p => p.RegistrationId == reg.Id, ct))
+        {
+            return false;
+        }
+
         if (IsProtectedBySimulation(services, eventId, distanceId, reg.Id))
         {
             return false;
         }
 
-        var previous = reg.RaceStatus;
         if (reg.MarkAutoDns(nowUtc) is not { } change)
         {
             return false;
         }
 
-        // Domain rules ran on the fresh row. Persist with a predicate so a chip or finish that landed
-        // after Reload cannot be overwritten by this DNS write.
-        db.Entry(reg).State = EntityState.Unchanged;
+        var pending = reg.TakePendingTimeline();
+        db.Entry(reg).State = EntityState.Detached;
         db.Entry(change).State = EntityState.Detached;
-        foreach (var pending in reg.TakePendingTimeline())
+        foreach (var step in pending)
         {
-            db.Entry(pending).State = EntityState.Detached;
+            db.Entry(step).State = EntityState.Detached;
         }
 
-        var updated = await db.Registrations
-            .Where(x => x.Id == reg.Id
-                        && x.EventId == eventId
-                        && x.DistanceId == distanceId
-                        && x.Status == RegistrationStatus.Confirmed
-                        && (x.RaceStatus == RaceStatus.NotStarted || x.RaceStatus == RaceStatus.Running)
-                        && x.StartChipAtUtc == null
-                        && x.FinishedAtUtc == null
-                        && x.ResultSeconds == null)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(x => x.RaceStatus, RaceStatus.DNS)
-                    .SetProperty(x => x.UpdatedAtUtc, nowUtc),
-                ct);
-        if (updated != 1)
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        try
         {
-            return false;
-        }
+            var updated = await db.Registrations
+                .Where(x => x.Id == reg.Id
+                            && x.EventId == eventId
+                            && x.DistanceId == distanceId
+                            && x.Status == RegistrationStatus.Confirmed
+                            && (x.RaceStatus == RaceStatus.NotStarted || x.RaceStatus == RaceStatus.Running)
+                            && x.StartChipAtUtc == null
+                            && x.FinishedAtUtc == null
+                            && x.ResultSeconds == null
+                            && !db.RegistrationCheckpointPassages.Any(p => p.RegistrationId == x.Id))
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(x => x.RaceStatus, RaceStatus.DNS)
+                        .SetProperty(x => x.UpdatedAtUtc, nowUtc),
+                    ct);
+            if (updated != 1)
+            {
+                await transaction.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+                return false;
+            }
 
-        db.RaceStatusChanges.Add(change);
-        db.RegistrationTimeline.Add(RegistrationTimelineEntry.Create(
-            reg.Id, eventId, RegistrationTimelineSteps.Dns, nowUtc, null, EventRegistration.AutoDnsReason));
-        return true;
+            db.RaceStatusChanges.Add(change);
+            db.RegistrationTimeline.AddRange(pending);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            db.ChangeTracker.Clear();
+            return true;
+        }
+        catch
+        {
+            try
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // The original persistence error is the one the caller must see.
+            }
+
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 }

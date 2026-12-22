@@ -14,7 +14,7 @@ public interface IActiveSimulationRoster
 
     /// <summary>
     /// Immutable protection view for one slot. Null when no live session occupies the slot.
-    /// The registration set is the session roster, not a per-runner copy.
+    /// The registration set is the runners still protected, not the full session roster.
     /// </summary>
     ActiveSimulationProtection? GetProtection(Guid eventId, Guid distanceId);
 }

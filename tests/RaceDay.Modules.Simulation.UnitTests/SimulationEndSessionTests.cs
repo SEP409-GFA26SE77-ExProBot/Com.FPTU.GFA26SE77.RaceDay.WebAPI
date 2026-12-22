@@ -111,7 +111,10 @@ public class SimulationEndSessionTests
         var finished = await Finish(book);
         var partial = await book.CommitAsync(finished.RunId);
         Assert.Equal("Partial", partial.Snapshot.CommitState);
-        Assert.True(roster.IsProtected(_eventId, _distanceId, _b) || roster.IsProtected(_eventId, _distanceId, _a));
+        var committedId = partial.Items.Single(item => item.Outcome == SimulationCommitOutcomes.CommittedThisRun).RegistrationId;
+        var pendingId = committedId == _a ? _b : _a;
+        Assert.False(roster.IsProtected(_eventId, _distanceId, committedId));
+        Assert.True(roster.IsProtected(_eventId, _distanceId, pendingId));
         var refused = await book.EndAsync(finished.RunId, false);
         Assert.True(refused.RequiresConfirmation);
         Assert.Equal("Partial", book.SnapshotOf(finished.RunId)!.CommitState);
