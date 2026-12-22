@@ -1,5 +1,6 @@
 using MediatR;
 using RaceDay.Modules.Iam.Application.Abstractions;
+using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -10,12 +11,17 @@ public sealed record GetMyProfileQuery : IRequest<UserDto>;
 public sealed class GetMyProfileQueryHandler(
     ICurrentUserAccessor currentUser,
     IUserRepository users,
-    IRoleRepository roles) : IRequestHandler<GetMyProfileQuery, UserDto>
+    IRoleRepository roles,
+    IClaimedRunnerProfileQuery claimedProfiles) : IRequestHandler<GetMyProfileQuery, UserDto>
 {
     public async Task<UserDto> Handle(GetMyProfileQuery request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId
             ?? throw new DomainException("Bạn cần đăng nhập.");
+
+        var claimedProfile = await claimedProfiles.GetAsync(userId, cancellationToken);
+        if (claimedProfile is not null)
+            await users.FillMissingProfileAsync(userId, claimedProfile, cancellationToken);
 
         var user = await users.GetByIdWithProfileAsync(userId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy người dùng.");
