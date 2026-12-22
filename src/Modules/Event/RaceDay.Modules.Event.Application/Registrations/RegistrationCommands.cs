@@ -79,7 +79,8 @@ public sealed record RegistrationDto(
     string? EventCancellationReason = null,
     bool RequiresTicketClaim = false,
     DateTime? ClaimedAtUtc = null,
-    bool TicketSuspended = false);
+    bool TicketSuspended = false,
+    bool HasKitPhoto = false);
 
 public static class RegistrationDtoMapper
 {
@@ -156,7 +157,8 @@ public static class RegistrationDtoMapper
             r.BibName,
             race?.Status == RaceEventStatus.Cancelled,
             race?.Status == RaceEventStatus.Cancelled ? race.CancellationReason : null,
-            r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended);
+            r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended,
+            HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow));
         return groupSummary ? dto with
         {
             Email = r.RecipientEmailNormalized ?? r.Email,
@@ -505,6 +507,7 @@ public sealed class ListEventRegistrationsQueryHandler(
                 Status = RegistrationDtoMapper.ToApiStatus(r.Status),
                 RaceStatus = RegistrationDtoMapper.ToApiRaceStatus(r.RaceStatus),
                 CheckedInAtUtc = r.AttendanceAtUtc, r.KitCollectedAtUtc, r.StartedAtUtc, r.FinishedAtUtc,
+                HasKitPhoto = r.HasKitPhoto(DateTime.UtcNow),
                 r.Phone, r.DateOfBirth, r.Gender, r.HeightCm, r.WeightKg, r.BloodType,
                 MedicalCodes = string.IsNullOrWhiteSpace(r.MedicalCodesJson)
                     ? null : JsonSerializer.Deserialize<string[]>(r.MedicalCodesJson),

@@ -250,6 +250,11 @@ Storage__R2__SecretAccessKey=...
 Storage__R2__Bucket=raceday-uploads
 ```
 
+**Ảnh xác nhận nhận kit**
+
+- Backend lưu ảnh kit lên R2 dưới `kit-photos/` trong `Storage__R2__Bucket`, kể cả khi chạy backend bằng `dotnet run` trên máy. Có thể đặt `Storage__R2__KitPhotosBucket` để tách ảnh kit sang bucket khác. Các ứng dụng xem ảnh qua API kiểm tra quyền. Khi dùng bucket công khai, đường dẫn trực tiếp của object vẫn có thể truy cập công khai.
+- API yêu cầu ảnh cho lượt xác nhận kit mới theo mặc định. Khi cần rollout từng bước, đặt `Event__RequireKitPhoto=false` cho đến khi StaffMobile và AdminWeb đã được cập nhật. Ảnh hết hạn sau 30 ngày tính từ ngày giải kết thúc hoặc từ thời điểm phát kit nếu phát muộn hơn.
+
 Flow FE: **upload trước** → lấy `fileUrl` → mới gọi create event / registration (chi tiết trong Event API Guide).
 
 ### 8. PayOS (thanh toán)
