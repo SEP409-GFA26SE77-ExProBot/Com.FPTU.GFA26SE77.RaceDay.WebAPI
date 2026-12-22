@@ -88,7 +88,10 @@ public sealed record SimulationSnapshotDto(
     IReadOnlyList<SimulationRankDto> Ranking,
     IReadOnlyList<SimulationCheckpointLeaderDto> CheckpointLeaders,
     IReadOnlyList<SimulationLogDto> Log,
-    IReadOnlyList<SimulationDecisionDto>? Decisions = null, bool DecisionsEditable = true);
+    IReadOnlyList<SimulationDecisionDto>? Decisions = null, bool DecisionsEditable = true,
+    bool AutoDnsProtectionActive = false,
+    DateTime? AutoDnsProtectionExpiresAtUtc = null,
+    bool AutoDnsProtectionExpired = false);
 
 public sealed record SimulationDecisionDto(
     Guid Id, Guid RegistrationId, string Bib, string PreviousStatus, string Status,
@@ -132,3 +135,25 @@ public sealed record SimulationRunReplacedDto(
     Guid RunId,
     int Generation,
     long Version);
+
+/// <summary>Sent on the run hub group when the organizer ends the session. No replacement run is created.</summary>
+public sealed record SimulationRunEndedDto(
+    Guid RunId,
+    Guid EventId,
+    Guid DistanceId,
+    DateTime EndedAtUtc,
+    string Reason);
+
+public sealed record EndSimulationRunRequest(bool ConfirmDiscard = false);
+
+/// <summary>
+/// End Session result. <see cref="RequiresConfirmation"/> is true when the RAM draft is still held.
+/// </summary>
+public sealed record EndSimulationRunResponse(
+    bool Ended,
+    bool RequiresConfirmation,
+    string? Message,
+    Guid RunId,
+    Guid EventId,
+    Guid DistanceId,
+    DateTime? EndedAtUtc = null);

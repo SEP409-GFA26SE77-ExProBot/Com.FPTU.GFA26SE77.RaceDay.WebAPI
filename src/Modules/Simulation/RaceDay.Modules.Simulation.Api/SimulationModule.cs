@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using RaceDay.Modules.Simulation.Application;
 using RaceDay.Modules.Simulation.Contracts;
 using RaceDay.Modules.Simulation.Infrastructure;
@@ -22,6 +23,7 @@ public static class SimulationModule
     public static IServiceCollection AddSimulationModule(this IServiceCollection services, IConfiguration configuration)
     {
         _ = configuration;
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSignalR();
         services.AddSingleton<ISimulationFieldSource, ScopedSimulationFieldSource>();
         services.AddSingleton<ISimulationCommitGateway, ScopedSimulationCommitGateway>();
@@ -32,6 +34,7 @@ public static class SimulationModule
             sp.GetRequiredService<SimulationTimelineFeed>()));
         services.AddSingleton<ISimulationJournalGateway, ScopedSimulationJournalGateway>();
         services.AddSingleton<SimulationSessionBook>();
+        services.AddSingleton<IActiveSimulationRoster, ActiveSimulationRoster>();
         services.AddScoped<ISimulationAuthorizer, SimulationAuthorizer>();
         services.AddScoped<IStaffCheckpointWorkspace, StaffCheckpointWorkspace>();
         services.AddHostedService<SimulationClockHostedService>();
@@ -153,6 +156,25 @@ public static class SimulationModule
             SimulationSessionBook book,
             ISimulationAuthorizer authorizer,
             CancellationToken ct) => Commit(runId, book, authorizer, ct));
+        api.MapPost("/runs/{runId:guid}/end", async (
+            Guid runId,
+            HttpRequest request,
+            SimulationSessionBook book,
+            ISimulationAuthorizer authorizer,
+            CancellationToken ct) =>
+        {
+            var body = await ReadOptional<EndSimulationRunRequest>(request, ct);
+            var eventId = book.EventIdOf(runId) ?? throw new DomainException("Không tìm thấy lượt giả lập.");
+            await authorizer.EnsureCanManageAsync(eventId, ct);
+            try
+            {
+                return Results.Ok(await book.EndAsync(runId, body?.ConfirmDiscard ?? false, ct));
+            }
+            catch (SimulationBusyException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+            }
+        }).WithSummary("Kết thúc phiên giả lập hiện tại. Không tạo lượt mới. Cần confirmDiscard khi còn dữ liệu chưa lưu.");
 
         api.MapPost("/runs/{runId:guid}/athletes/{registrationId:guid}/speed", async (
             Guid runId,

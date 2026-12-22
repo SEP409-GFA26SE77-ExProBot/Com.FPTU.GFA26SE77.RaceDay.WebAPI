@@ -36,6 +36,9 @@ public interface ISimulationBroadcaster
     Task PublishAsync(SimulationSnapshotDto snapshot, CancellationToken cancellationToken = default);
 
     Task PublishReplacedAsync(SimulationRunReplacedDto notice, CancellationToken cancellationToken = default);
+
+    Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }
 
 public sealed class NoopSimulationBroadcaster : ISimulationBroadcaster
@@ -44,6 +47,9 @@ public sealed class NoopSimulationBroadcaster : ISimulationBroadcaster
         => Task.CompletedTask;
 
     public Task PublishReplacedAsync(SimulationRunReplacedDto notice, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    public Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
         => Task.CompletedTask;
 }
 

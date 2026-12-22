@@ -1,14 +1,17 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Registrations;
+using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Infrastructure.Persistence;
 using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
+using RaceDay.Modules.Simulation.Contracts;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Time;
 
@@ -22,6 +25,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Registrations;
 /// confirmed runners with no start read, no finish and no checkpoint passage become DNS (system).</item>
 /// </list>
 /// Distances without any start read keep the manual DNS flow.
+/// Runners on the live simulation roster of the same event and distance are skipped for Auto DNS only.
 /// </summary>
 public sealed class RaceStartMonitor(
     IServiceScopeFactory scopeFactory,
@@ -114,50 +118,73 @@ public sealed class RaceStartMonitor(
         if (runners.Count == 0) return;
 
         var started = runners.Where(r => r.MarkGunStart(gunUtc)).ToList();
-
-        var dns = new List<(EventRegistration Reg, RaceStatusChange Change)>();
-        if (nowUtc >= gunUtc + AutoDnsDelay)
+        if (started.Count > 0)
         {
-            var readerWorks = await db.Registrations.AnyAsync(
-                x => x.EventId == race.Id && x.DistanceId == distance.Id && x.StartChipAtUtc != null, ct);
-            if (readerWorks)
+            await db.SaveChangesAsync(ct);
+            logger.LogInformation(
+                "Giải {EventId} cự ly {Distance}: {Started} VĐV chuyển Running theo giờ xuất phát, {Dns} VĐV DNS tự động.",
+                race.Id, distance.Name, started.Count, 0);
+
+            var startBus = services.GetService<IEventBus>();
+            foreach (var reg in started)
             {
-                var candidates = runners
-                    .Where(r => r.StartChipAtUtc is null && r.FinishedAtUtc is null)
-                    .Select(r => r.Id)
-                    .ToArray();
-                var withPassage = candidates.Length == 0
-                    ? new HashSet<Guid>()
-                    : (await db.RegistrationCheckpointPassages
-                        .Where(p => candidates.Contains(p.RegistrationId))
-                        .Select(p => p.RegistrationId)
-                        .Distinct()
-                        .ToListAsync(ct)).ToHashSet();
-                foreach (var reg in runners.Where(r => candidates.Contains(r.Id) && !withPassage.Contains(r.Id)))
-                {
-                    if (reg.MarkAutoDns(nowUtc) is { } change)
-                    {
-                        db.RaceStatusChanges.Add(change);
-                        dns.Add((reg, change));
-                    }
-                }
+                await EventAudit.PublishAsync(startBus, EventAudit.RunnerAutoStarted, null, "Registration", reg.Id,
+                    new { reg.EventId, reg.BibNumber, gunUtc }, ct);
+            }
+
+            if (services.GetService<RaceNotificationService>() is { } raceNotifier)
+            {
+                await raceNotifier.NotifyRaceStartedAsync(race, distance, started, gunUtc, startTime, nowUtc, ct);
             }
         }
 
-        if (started.Count == 0 && dns.Count == 0) return;
+        if (nowUtc < gunUtc + AutoDnsDelay) return;
+
+        var readerWorks = await db.Registrations.AnyAsync(
+            x => x.EventId == race.Id && x.DistanceId == distance.Id && x.StartChipAtUtc != null, ct);
+        if (!readerWorks) return;
+
+        db.ChangeTracker.Clear();
+        var live = await db.Registrations
+            .Where(x => x.EventId == race.Id
+                        && x.DistanceId == distance.Id
+                        && x.Status == RegistrationStatus.Confirmed
+                        && (x.RaceStatus == RaceStatus.NotStarted || x.RaceStatus == RaceStatus.Running)
+                        && x.StartChipAtUtc == null
+                        && x.FinishedAtUtc == null
+                        && x.ResultSeconds == null)
+            .ToListAsync(ct);
+        if (live.Count == 0) return;
+
+        var candidates = live.Select(r => r.Id).ToArray();
+        var withPassage = (await db.RegistrationCheckpointPassages
+            .Where(p => candidates.Contains(p.RegistrationId))
+            .Select(p => p.RegistrationId)
+            .Distinct()
+            .ToListAsync(ct)).ToHashSet();
+
+        var dns = new List<EventRegistration>();
+        foreach (var reg in live.Where(r => !withPassage.Contains(r.Id)))
+        {
+            if (IsProtectedBySimulation(services, race.Id, distance.Id, reg.Id))
+            {
+                continue;
+            }
+
+            if (await TryApplyAutoDnsAsync(services, db, race.Id, distance.Id, reg, nowUtc, ct))
+            {
+                dns.Add(reg);
+            }
+        }
+
+        if (dns.Count == 0) return;
         await db.SaveChangesAsync(ct);
         logger.LogInformation(
             "Giải {EventId} cự ly {Distance}: {Started} VĐV chuyển Running theo giờ xuất phát, {Dns} VĐV DNS tự động.",
-            race.Id, distance.Name, started.Count, dns.Count);
+            race.Id, distance.Name, 0, dns.Count);
 
         var bus = services.GetService<IEventBus>();
-        foreach (var reg in started)
-        {
-            await EventAudit.PublishAsync(bus, EventAudit.RunnerAutoStarted, null, "Registration", reg.Id,
-                new { reg.EventId, reg.BibNumber, gunUtc }, ct);
-        }
-
-        foreach (var (reg, _) in dns)
+        foreach (var reg in dns)
         {
             await EventAudit.PublishAsync(bus, EventAudit.RunnerAutoDns, null, "Registration", reg.Id,
                 new { reg.EventId, reg.BibNumber, reason = EventRegistration.AutoDnsReason }, ct);
@@ -166,13 +193,112 @@ public sealed class RaceStartMonitor(
         await RaceDayNotifier.SendAsync(
             services.GetService<IOpsNotificationSink>(),
             logger,
-            dns.Select(x => RaceDayNotifier.RaceStatus(x.Reg, race.Name, distance.Name, RaceStatus.DNS,
-                x.Change.Reason, x.Change.ChangedAtUtc)).ToList(),
+            dns.Select(reg => RaceDayNotifier.RaceStatus(reg, race.Name, distance.Name, RaceStatus.DNS,
+                EventRegistration.AutoDnsReason, nowUtc)).ToList(),
             ct);
+    }
 
-        if (started.Count > 0 && services.GetService<RaceNotificationService>() is { } raceNotifier)
+    private bool IsProtectedBySimulation(
+        IServiceProvider services, Guid eventId, Guid distanceId, Guid registrationId)
+    {
+        var enabled = SimulationFeatureFlag.IsEnabled(services.GetService<IConfiguration>()?["Simulation:Enabled"]);
+        var roster = services.GetService<IActiveSimulationRoster>();
+        if (roster is null)
         {
-            await raceNotifier.NotifyRaceStartedAsync(race, distance, started, gunUtc, startTime, nowUtc, ct);
+            if (enabled)
+            {
+                logger.LogError(
+                    "Simulation is enabled but IActiveSimulationRoster is not registered. Auto DNS continues without simulation protection for event {EventId} distance {DistanceId}.",
+                    eventId, distanceId);
+            }
+
+            return false;
         }
+
+        try
+        {
+            return roster.IsProtected(eventId, distanceId, registrationId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Simulation roster lookup failed for event {EventId} distance {DistanceId} registration {RegistrationId}. Auto DNS continues without simulation protection (fail-open).",
+                eventId, distanceId, registrationId);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Re-read protection and persist DNS only when the row still has no chip, finish or result.
+    /// A concurrent RFID start or simulation commit wins; this method does not overwrite those writes.
+    /// </summary>
+    private async Task<bool> TryApplyAutoDnsAsync(
+        IServiceProvider services,
+        EventDbContext db,
+        Guid eventId,
+        Guid distanceId,
+        EventRegistration reg,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        if (IsProtectedBySimulation(services, eventId, distanceId, reg.Id))
+        {
+            return false;
+        }
+
+        await db.Entry(reg).ReloadAsync(ct);
+        if (reg.Status != RegistrationStatus.Confirmed
+            || reg.RaceStatus is not (RaceStatus.NotStarted or RaceStatus.Running)
+            || reg.StartChipAtUtc is not null
+            || reg.FinishedAtUtc is not null
+            || reg.ResultSeconds is not null)
+        {
+            return false;
+        }
+
+        if (IsProtectedBySimulation(services, eventId, distanceId, reg.Id))
+        {
+            return false;
+        }
+
+        var previous = reg.RaceStatus;
+        if (reg.MarkAutoDns(nowUtc) is not { } change)
+        {
+            return false;
+        }
+
+        // Domain rules ran on the fresh row. Persist with a predicate so a chip or finish that landed
+        // after Reload cannot be overwritten by this DNS write.
+        db.Entry(reg).State = EntityState.Unchanged;
+        db.Entry(change).State = EntityState.Detached;
+        foreach (var pending in reg.TakePendingTimeline())
+        {
+            db.Entry(pending).State = EntityState.Detached;
+        }
+
+        var updated = await db.Registrations
+            .Where(x => x.Id == reg.Id
+                        && x.EventId == eventId
+                        && x.DistanceId == distanceId
+                        && x.Status == RegistrationStatus.Confirmed
+                        && (x.RaceStatus == RaceStatus.NotStarted || x.RaceStatus == RaceStatus.Running)
+                        && x.StartChipAtUtc == null
+                        && x.FinishedAtUtc == null
+                        && x.ResultSeconds == null)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(x => x.RaceStatus, RaceStatus.DNS)
+                    .SetProperty(x => x.UpdatedAtUtc, nowUtc),
+                ct);
+        if (updated != 1)
+        {
+            return false;
+        }
+
+        db.RaceStatusChanges.Add(change);
+        db.RegistrationTimeline.Add(RegistrationTimelineEntry.Create(
+            reg.Id, eventId, RegistrationTimelineSteps.Dns, nowUtc, null, EventRegistration.AutoDnsReason));
+        return true;
     }
 }
