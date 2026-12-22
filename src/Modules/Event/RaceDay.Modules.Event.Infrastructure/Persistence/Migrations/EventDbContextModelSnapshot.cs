@@ -976,6 +976,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(10)");
 
                     b.Property<DateTime?>("CheckedInAtUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("CheckedInByUserId")
@@ -1110,13 +1111,6 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
-
-                    b.Property<DateTime?>("PresentAtUtc")
-                        .IsConcurrencyToken()
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid?>("PresentByUserId")
-                        .HasColumnType("uuid");
 
                     b.Property<decimal?>("QuotedAmount")
                         .HasPrecision(18, 2)

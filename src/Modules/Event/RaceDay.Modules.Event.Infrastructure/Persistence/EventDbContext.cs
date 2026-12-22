@@ -371,7 +371,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.QuotedPhaseKey).HasMaxLength(64);
             entity.Property(x => x.QuotedPhaseName).HasMaxLength(120);
 
-            entity.Property(x => x.CheckedInAtUtc);
+            entity.Property(x => x.CheckedInAtUtc).IsConcurrencyToken();
             entity.Property(x => x.CheckedInByUserId);
             entity.Property(x => x.KitProxyName).HasMaxLength(EventRegistration.KitProxyNameMaxLength);
             entity.Property(x => x.KitProxyIdNumber).HasMaxLength(30);
@@ -399,7 +399,6 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.RecipientEmailNormalized).HasMaxLength(100);
             entity.Property(x => x.TicketRevision).IsConcurrencyToken();
             entity.Property(x => x.ParticipantUserId).IsConcurrencyToken();
-            entity.Property(x => x.PresentAtUtc).IsConcurrencyToken();
             entity.Property(x => x.KitCollectedAtUtc).IsConcurrencyToken();
             const string active = "\"Status\" NOT IN ('Rejected', 'Cancelled')";
             entity.HasIndex(x => new { x.EventId, x.RecipientEmailNormalized }).IsUnique()

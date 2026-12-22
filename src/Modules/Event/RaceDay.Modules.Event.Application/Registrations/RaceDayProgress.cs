@@ -127,14 +127,9 @@ public sealed class ConfirmKitCollectedCommandHandler(
             throw new DomainException("Ảnh nhận kit phải là JPEG hoặc PNG và tối đa 2 MB.");
 
         var now = DateTime.UtcNow;
-        if (reg.RequiresTicketClaim && (request.Handover is null || race.Status == RaceEventStatus.Cancelled))
-            throw new DomainException("Cần xác nhận phát kit bằng giao diện mới.");
+        if (race.Status == RaceEventStatus.Cancelled)
+            throw new DomainException("Giải đã hủy.");
         var reason = request.Handover?.OutsideWindowReason?.Trim();
-        if (reg.RequiresTicketClaim && !currentUser.IsAdmin && race.OrganizerUserId != userId
-            && !RaceDay.Modules.Event.Application.KitPickup.KitPickupPolicy.Resolve(race).Contains(now)
-            && string.IsNullOrWhiteSpace(reason))
-            throw new DomainException("Nhập lý do phát kit ngoài giờ.",
-                RaceDay.Modules.Event.Application.KitPickup.KitPickupPolicy.OutsideWindowCode);
         if (reason?.Length > EventRegistration.KitReasonMaxLength)
             throw new DomainException("Lý do phát ngoài giờ quá dài.");
         var proxyId = CheckInRegistrationCommandHandler.NormalizeIdNumber(request.Handover?.ProxyIdNumber);

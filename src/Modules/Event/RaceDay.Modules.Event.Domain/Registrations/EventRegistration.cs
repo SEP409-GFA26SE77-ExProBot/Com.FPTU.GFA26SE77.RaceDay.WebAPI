@@ -36,12 +36,10 @@ public sealed class EventRegistration : AggregateRoot
     public DateTime? ClaimSentAtUtc { get; private set; }
     public DateTime? ClaimRetryAtUtc { get; private set; }
     public bool TicketSuspended { get; private set; }
-    public DateTime? PresentAtUtc { get; private set; }
-    public Guid? PresentByUserId { get; private set; }
 
     public Guid? RunnerUserId => RequiresTicketClaim ? ParticipantUserId : UserId;
-    public DateTime? AttendanceAtUtc => RequiresTicketClaim ? PresentAtUtc : CheckedInAtUtc;
-    public Guid? AttendanceByUserId => RequiresTicketClaim ? PresentByUserId : CheckedInByUserId;
+    public DateTime? AttendanceAtUtc => CheckedInAtUtc;
+    public Guid? AttendanceByUserId => CheckedInByUserId;
     public bool CanReceiveTicket => Status is RegistrationStatus.PendingApproval or RegistrationStatus.Confirmed;
     public bool CanUseClaimedTicket => !TicketSuspended && ParticipantUserId.HasValue;
 
@@ -91,11 +89,11 @@ public sealed class EventRegistration : AggregateRoot
     {
         if (!TicketSuspended)
             throw new DomainException("Cần tạm khóa vé và đối chiếu hồ sơ trước khi cấp lại.");
-        if (PresentAtUtc is DateTime previousPresence)
+        if (CheckedInAtUtc is DateTime previousPresence)
         {
             Record("ticket_presence_revoked", now, actorId, previousPresence.ToString("O"));
-            PresentAtUtc = null;
-            PresentByUserId = null;
+            CheckedInAtUtc = null;
+            CheckedInByUserId = null;
         }
         ParticipantUserId = null;
         ClaimedAtUtc = null;
@@ -105,16 +103,7 @@ public sealed class EventRegistration : AggregateRoot
         Record("ticket_reissued", now, actorId, reason);
     }
 
-    public bool ConfirmPresence(Guid staffId, DateTime now)
-    {
-        if (Status != RegistrationStatus.Confirmed || !CanUseClaimedTicket || string.IsNullOrWhiteSpace(BibNumber))
-            throw new DomainException("VĐV cần nhận vé hợp lệ và có BIB trước khi check-in.");
-        if (PresentAtUtc.HasValue) return false;
-        PresentAtUtc = now;
-        PresentByUserId = staffId;
-        Record(RegistrationTimelineSteps.CheckedIn, now, staffId);
-        return true;
-    }
+    public bool ConfirmPresence(Guid staffId, DateTime now) => CheckIn(staffId, now);
 
     public void RecordTicketEmailCorrection(Guid actorId, string reason, DateTime now)
         => Record("ticket_email_corrected", now, actorId, reason);
@@ -603,6 +592,9 @@ public sealed class EventRegistration : AggregateRoot
 
     private bool CheckInCore(Guid staffUserId, DateTime atUtc)
     {
+        if (RequiresTicketClaim && !CanUseClaimedTicket)
+            throw new DomainException("VĐV cần nhận vé hợp lệ trước khi check-in.");
+
         if (Status != RegistrationStatus.Confirmed)
         {
             throw new DomainException("Chỉ VĐV đã được duyệt (confirmed) mới check-in được.");
@@ -641,7 +633,7 @@ public sealed class EventRegistration : AggregateRoot
             throw new DomainException("Chỉ VĐV đã được duyệt (confirmed) mới nhận kit được.");
         }
 
-        if (!RequiresTicketClaim && CheckedInAtUtc is null)
+        if (CheckedInAtUtc is null)
         {
             throw new DomainException("VĐV chưa check-in. Quét QR hoặc tra CCCD trước khi xác nhận nhận kit.");
         }
@@ -658,7 +650,7 @@ public sealed class EventRegistration : AggregateRoot
 
         if (RequiresTicketClaim)
         {
-            if (TicketSuspended) throw new DomainException("Vé đang tạm khóa.");
+            if (!CanUseClaimedTicket) throw new DomainException("VĐV cần nhận vé hợp lệ trước khi nhận kit.");
             proxyName = string.IsNullOrWhiteSpace(proxyName) ? null : proxyName.Trim();
             if ((proxyName is null) != (proxyIdNumber is null) || proxyName?.Length > KitProxyNameMaxLength)
                 throw new DomainException("Nhận hộ cần đủ họ tên và số CCCD của người nhận.");
