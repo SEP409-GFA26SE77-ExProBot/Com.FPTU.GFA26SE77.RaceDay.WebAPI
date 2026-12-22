@@ -55,6 +55,8 @@ public static class DependencyInjection
         services.AddScoped<PackagePricingService>();
         services.AddScoped<IEventUnitOfWork, EventUnitOfWork>();
         services.AddScoped<Registrations.TicketClaims>();
+        services.AddScoped<RaceDay.Modules.Iam.Contracts.Profiles.IClaimedRunnerProfileQuery,
+            Registrations.ClaimedRunnerProfileQuery>();
         services.AddHostedService<Registrations.TicketClaimEmailWorker>();
         services.AddHostedService<Registrations.ExpiredKitPhotoWorker>();
         services.AddScoped<INotificationDispatchStore, EfNotificationDispatchStore>();
