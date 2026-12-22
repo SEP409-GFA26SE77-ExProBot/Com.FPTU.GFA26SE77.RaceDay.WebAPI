@@ -158,6 +158,7 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
         var files = await evidence.ResolveAsync(award, PrizeEvidence.Dispute,
             links.Where(l => !PrizeEvidenceService.IsResultsPage(l)).ToArray(), cancellationToken);
         award.ReportNotReceived(now, files);
+        var attempt = award.NotReceivedCount;
 
         var note = request.Note?.Trim();
         var content = string.Join('\n', new[]
@@ -168,7 +169,7 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
             $"Tài khoản nhận: {award.BankName} · {award.BankAccountNumber} · {award.BankAccountHolder}",
             string.IsNullOrWhiteSpace(note) ? string.Empty : $"Ghi chú: {note}",
             $"Mã đăng ký: {registration.Id}",
-            files.Count == 0 ? string.Empty : $"Minh chứng: {award.Id}, lần {award.CurrentAttempt}"
+            files.Count == 0 ? string.Empty : $"Minh chứng: {award.Id}, lần {attempt}"
         }.Where(x => x.Length > 0));
 
         var report = EventReport.Create(
@@ -176,6 +177,13 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
             EventReportCategory.Organization, Title, content, references, now);
         var complaint = EventComplaint.Create(
             race.Id, distance.Id, registration.RunnerUserId!.Value, Title, content, references, ComplaintCategory.Organization);
+
+        // Freeze the attempt before a subsequent transfer. Only persisted, attached files are referenced.
+        var ids = award.Evidence.Where(f => f.Attempt == attempt && f.AttachedAtUtc != null
+            && f.Purpose == PrizeEvidence.Payment).Select(f => f.Id).Concat(files.Select(f => f.Id)).ToArray();
+        var link = new PrizeDisputeLink(award.Id, registration.Id, attempt, ids, references);
+        report.LinkPrizeDispute(link);
+        complaint.LinkPrizeDispute(link);
 
         await reports.AddAsync(report, cancellationToken);
         await complaints.AddAsync(complaint, cancellationToken);
@@ -187,7 +195,7 @@ public sealed class ReportPrizeNotReceivedCommandHandler(
             cancellationToken);
         await EventAudit.PublishAsync(eventBus, EventAudit.PrizeNotReceivedReported, registration.RunnerUserId!.Value,
             "PrizeAward", award.Id,
-            new { award.EventId, registrationId = registration.Id, reportId = report.Id, complaintId = complaint.Id },
+            new { award.EventId, registrationId = registration.Id, reportId = report.Id, complaintId = complaint.Id, attempt },
             cancellationToken);
         return PrizeApi.ToRunnerDto(award);
     }

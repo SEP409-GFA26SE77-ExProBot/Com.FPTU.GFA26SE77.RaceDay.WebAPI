@@ -1,4 +1,5 @@
 using System.Text.Json;
+using RaceDay.Modules.Event.Domain.Prizes;
 using MediatR;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -22,7 +23,10 @@ public class PrizeEvidenceEndpointTests
     {
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddScoped<PrizeEvidenceService>();
-        services.AddSingleton(Substitute.For<IPrizeEvidenceStore>());
+        var store = Substitute.For<IPrizeEvidenceStore>();
+        store.FindByUrlsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>())
+            .Returns(new List<RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence>());
+        services.AddSingleton(store);
         services.AddSingleton(Substitute.For<IEventRegistrationRepository>());
         services.AddSingleton(Substitute.For<IEventPrizeAwardRepository>());
         services.AddSingleton(Substitute.For<ICurrentUserAccessor>());
@@ -82,10 +86,22 @@ public class PrizeEvidenceEndpointTests
     public async Task Prize_response_includes_protected_five_minute_ticket()
     {
         var mediator = Substitute.For<IMediator>();
+        var now = DateTime.UtcNow;
+        var prize = EventPrize.Create(Guid.NewGuid(), Guid.NewGuid(), PrizeGender.Male, 1, "Top", 50000, null, now);
+        var award = EventPrizeAward.Create(prize, Guid.NewGuid(), Guid.NewGuid(), now);
+        award.SubmitBankAccount("ACB", "123456789", "A", now);
+        var owner = Guid.NewGuid();
+        var file = PrizeEvidence.Upload(award, owner, PrizeEvidence.Payment, "image/png", "digest", now);
+        var reference = PrizeEvidenceService.Prefix + file.Id;
+        file.RegisterUpload(reference, "key");
+        award.ConfirmPaid(owner, now, [file]);
         var link = PrizeEvidenceService.Prefix + Guid.NewGuid();
         mediator.Send(Arg.Any<ConfirmPrizeReceivedCommand>(), Arg.Any<CancellationToken>())
-            .Returns(new RegistrationPrizeDto("received") { ReceiptEvidenceLinks = [link, "https://cdn.example/prize-evidence/image.png"] });
+            .Returns(new RegistrationPrizeDto("received") { PaymentEvidenceLinks = [reference], ReceiptEvidenceLinks = [link, "https://cdn.example/prize-evidence/image.png"] });
         await using var app = BuildApp(mediator);
+        var store = app.Services.GetRequiredService<IPrizeEvidenceStore>();
+        store.FindByUrlsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>()).Returns(new List<PrizeEvidence> { file });
+        store.SignGet("key").Returns("https://storage.example/signed");
         var endpoint = RaceStatusEndpointTests.Endpoint(app, "POST", "/api/v1/event/registrations/{registrationId:guid}/prize/received");
         var context = new DefaultHttpContext { RequestServices = app.Services };
         context.Request.Method = "POST";
@@ -99,6 +115,8 @@ public class PrizeEvidenceEndpointTests
         await endpoint.RequestDelegate!(context);
         context.Response.Body.Position = 0;
         using var json = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("private, no-store", context.Response.Headers.CacheControl.ToString());
+        Assert.Equal("https://storage.example/signed", json.RootElement.GetProperty("paymentEvidenceLinks")[0].GetString());
         var url = json.RootElement.GetProperty("receiptEvidenceLinks")[0].GetString()!;
         Assert.Equal("https://cdn.example/prize-evidence/image.png",
             json.RootElement.GetProperty("receiptEvidenceLinks")[1].GetString());
@@ -116,6 +134,11 @@ public class PrizeEvidenceEndpointTests
         app.Urls.Add("http://127.0.0.1:0");
         await app.StartAsync();
         var swagger = app.Services.GetRequiredService<Swashbuckle.AspNetCore.Swagger.ISwaggerProvider>().GetSwagger("v1");
+        var properties = swagger.Components!.Schemas!["ComplaintDetailDto"].Properties!;
+        Assert.Contains("paymentEvidenceLinks", properties.Keys);
+        Assert.Contains("disputeEvidenceLinks", properties.Keys);
+        Assert.Contains("evidenceLinks", properties.Keys);
+        Assert.DoesNotContain("receiptEvidenceLinks", properties.Keys);
         foreach (var (path, field) in new[] { ("organizer/uploads", "awardId"), ("uploads", "registrationId") })
         {
             var operation = swagger.Paths["/api/v1/event/" + path].Operations![HttpMethod.Post];

@@ -2,47 +2,47 @@
 
 ## Phạm vi và bảo mật
 
-**Ảnh mới được lưu công khai trên Cloudflare R2.** Bất kỳ ai có URL đều có thể xem ảnh mà không cần JWT, kể cả trước khi xác nhận giải. URL không có ticket hay thời hạn 5 phút. Chỉ dùng ảnh giả lập hoặc đã che dữ liệu nhạy cảm khi thử nghiệm. Chưa đưa chứng từ thật lên R2 trước khi team chấp thuận chính sách bảo mật.
+Ảnh mới lưu trên R2 trong bucket riêng. Upload trả reference cố định `/api/v1/event/prize-evidence/{id}`. Chỉ DTO sau kiểm tra quyền mới cấp URL GET ký sẵn trong 5 phút cho ảnh đã gắn. Ai có URL đều xem được đến khi hết hạn. Không ghi URL vào log, analytics, localStorage hay báo cáo lỗi. Response DTO chứa URL có `Cache-Control: private, no-store`.
 
 | API (prefix /api/v1/event) | Thay đổi |
 |---|---|
-| POST /organizer/uploads?purpose=prize-payment | Multipart như cũ, fileUrl là URL public |
-| POST /uploads?purpose=prize-receipt và POST /uploads?purpose=prize-dispute | Multipart như cũ, fileUrl là URL public |
-| POST /organizer/{eventId}/prize-awards/{awardId}/confirm-paid | Gửi URL upload nguyên văn trong evidenceLinks |
-| POST /registrations/{registrationId}/prize/received và POST /registrations/{registrationId}/prize/not-received | Gửi URL ảnh mới, khiếu nại cho phép bỏ ảnh |
+| POST /organizer/uploads?purpose=prize-payment | Multipart như cũ, fileUrl là reference cố định |
+| POST /uploads?purpose=prize-receipt và POST /uploads?purpose=prize-dispute | Multipart như cũ, fileUrl là reference cố định |
+| POST /organizer/{eventId}/prize-awards/{awardId}/confirm-paid | Gửi reference upload nguyên văn trong evidenceLinks |
+| POST /registrations/{registrationId}/prize/received và POST /registrations/{registrationId}/prize/not-received | Gửi reference ảnh mới, khiếu nại cho phép bỏ ảnh |
 | GET /prize-evidence/{id}?ticket={ticket} | Giữ lại để xem ảnh cũ trong PostgreSQL |
-| GET /organizer/{eventId}/prize-awards, GET /registrations/mine, GET /registrations/{registrationId}, PUT /registrations/{registrationId}/prize/bank-account | Giữ schema, mỗi phần tử của ba mảng ảnh có thể là URL public hoặc đường dẫn cũ có ticket |
+| GET /organizer/{eventId}/prize-awards, GET /registrations/mine, GET /registrations/{registrationId}, PUT /registrations/{registrationId}/prize/bank-account | Giữ schema, mỗi phần tử của ba mảng ảnh có thể là URL ký, URL public cũ hoặc đường dẫn cũ có ticket |
 
 ## Tích hợp UserWeb
 
-- Trong `src/lib/prize-evidence.ts`, cập nhật `isUploadPath` để nhận URL HTTPS có origin và prefix trùng cấu hình public của team, thư mục `prize-evidence/`. Giữ nhận diện đường dẫn có ticket cho ảnh cũ. Phân biệt hai loại theo từng ảnh trong cùng DTO.
+- Phân biệt reference UUID từ upload với URL hiển thị. Preview bằng blob của file đã chọn. Reference chưa gắn không dùng để GET ảnh private.
 - Trong `src/api/prize-evidence.ts`, giữ multipart và gửi lại nguyên giá trị `stored.fileUrl` khi xác nhận. Xóa lựa chọn upload đã lưu theo format cũ và yêu cầu upload lại nếu chưa xác nhận.
-- Trong `PrizeEvidenceGallery.tsx`, dùng trực tiếp URL public làm src. Chỉ gọi API có Bearer và refresh ticket khi 403 cho ảnh cũ. Không gửi JWT tới domain R2. Thông báo khi upload lỗi 503 và cho phép thử lại.
-- Giữ field DTO, hiển thị cảnh báo công khai trước khi upload. Domain `cdn.example` trong ví dụ là minh họa, thay bằng cấu hình theo môi trường.
+- Gallery dùng URL ký nguyên văn làm src, không gắn JWT. Khi gặp 403 hoặc sắp hết 5 phút, gọi lại GET prize-awards hoặc GET registration tương ứng bằng JWT rồi thay URL từ DTO. Chỉ tự thử lại một lần. Không upload hoặc xác nhận lại để refresh.
+- Giữ hỗ trợ URL public cũ và đường dẫn legacy có ticket. Các URL ký trong ví dụ được rút gọn, không dùng để gọi thật.
 
 Các endpoint WebAPI tính từ origin API. Gửi `Authorization: Bearer <accessToken>` theo policy `PublicUser`. Chủ giải hoặc Admin thao tác phía BTC. Chỉ chủ registration đồng thời là người trúng giải thao tác phía Runner. Các ID là UUID. Không thêm phân trang hoặc bộ lọc cho các GET.
 
-Hai POST xác nhận bắt buộc body JSON có `evidenceLinks`. Mỗi bên upload riêng từ 1 đến 5 ảnh, mỗi request upload đúng một file. Dùng nguyên `fileUrl` tuyệt đối do upload trả về. Không gắn host, query hoặc ticket vào giá trị gửi xác nhận. Không dùng `fileName` thay cho `fileUrl`.
+Hai POST xác nhận bắt buộc body JSON có `evidenceLinks`. Mỗi bên upload riêng từ 1 đến 5 ảnh, mỗi request upload đúng một file. Dùng nguyên `fileUrl` tương đối do upload trả về. Không gắn host, query hoặc ticket vào giá trị gửi xác nhận. Không dùng `fileName` thay cho `fileUrl`.
 
 1. BTC lấy `items[].id` làm `awardId` từ danh sách trao thưởng. Khi `canConfirmPaid` là true, BTC chuyển khoản bên ngoài hệ thống, upload biên lai rồi gọi confirm-paid. API không chuyển tiền tự động.
 2. Runner lấy `id` của vé làm `registrationId`. Khi trạng thái `paid`, xem ảnh BTC, upload ảnh nhận tiền và gọi received. Nếu chưa nhận, dùng not-received với ảnh tùy chọn.
 3. Khi BTC chuyển lại từ `not_received`, upload ảnh mới. Hash SHA-256 chặn dùng lại cùng nội dung đã gắn vào award. Chỉ ảnh lần hiện tại xuất hiện trong DTO. Database giữ lịch sử metadata, R2 giữ nội dung từng lần. Nếu nhận HTTP 409, tải lại trạng thái và ảnh trước khi thao tác tiếp.
 4. `paid` có trước migration có thể thiếu ảnh BTC. Runner vẫn phải gửi ảnh nhận. Giải chỉ có hiện vật tiếp tục tự hoàn thành. Khi chưa công bố, `prize` có thể null. Khi không trúng, `status` có thể là `not_eligible`. Ba mảng ảnh luôn là [] nếu không có ảnh trên DTO giải thưởng.
 
-Các mẫu JSON 200 bên dưới lấy từ StoredFile và DTO serialize với JSON web trong integration test, dữ liệu là fixture. URL và tên file là ví dụ. Không có wrapper `data`. Hai nhánh received và not-received là lựa chọn loại trừ nhau.
+Các mẫu JSON 200 bên dưới minh họa StoredFile và DTO. URL và tên file là ví dụ. Không có wrapper `data`. Hai nhánh received và not-received là lựa chọn loại trừ nhau.
 
 ## 1. Upload
 
-Client gửi multipart tới WebAPI. Sau khi kiểm tra quyền, trạng thái và định dạng ảnh, backend tính SHA-256 và gọi `IFileStorage.UploadAsync` với folder `prize-evidence`. Storage tạo key từ thời gian, GUID ngẫu nhiên và đuôi file. Backend lưu metadata và FileUrl sau khi upload thành công, trả trực tiếp StoredFile.
+Backend kiểm tra quyền, trạng thái, định dạng và tính SHA-256 trước khi gọi `IPrivateFileStorage.PutAsync`. Key có dạng `prize-evidence/{id dạng N}`. StoredFile.fileUrl trỏ đến reference dạng UUID có gạch nối. Không gửi URL ký, URL ngoài, query hay ticket trong trường ảnh.
 
-Khi xác nhận, WebAPI đối chiếu chính xác từng URL với metadata đã lưu, kiểm tra uploader, award, purpose, attempt và trạng thái đính kèm. Cấm gửi trùng URL hoặc dùng lại nội dung đã gắn vào award theo SHA-256. URL không đăng ký bị từ chối kể cả khi đúng domain. Backend không tải URL do client gửi.
+Khi xác nhận, WebAPI đối chiếu chính xác từng URL với metadata đã lưu, kiểm tra uploader, award, purpose, attempt và trạng thái đính kèm. Cấm gửi trùng URL hoặc dùng lại nội dung đã gắn vào award theo SHA-256. URL không đăng ký bị từ chối kể cả khi đúng domain. Backend không tải URL do client gửi. Trước khi đổi trạng thái, backend đọc lại object bằng ObjectKey và đối chiếu SHA-256. Thiếu object hoặc hash sai trả INVALID_EVIDENCE.
 
 `POST /api/v1/event/organizer/uploads?purpose=prize-payment` — multipart/form-data gồm `file` và `awardId`. Chỉ giải có tiền, trạng thái `notified` hoặc `not_received`. HTTP 200 StoredFile
 
 ```json
 {
   "fileName": "proof.png",
-  "fileUrl": "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png",
+  "fileUrl": "/api/v1/event/prize-evidence/c0c32358-3eee-43a4-9eeb-32297d9f8df8",
   "contentType": "image/png",
   "sizeBytes": 68
 }
@@ -53,7 +53,7 @@ Khi xác nhận, WebAPI đối chiếu chính xác từng URL với metadata đ�
 ```json
 {
   "fileName": "receipt.webp",
-  "fileUrl": "https://cdn.example/prize-evidence/20261221093000-568f28e089364ed9b8fa565edea5ff8a.webp",
+  "fileUrl": "/api/v1/event/prize-evidence/568f28e0-8936-4ed9-b8fa-565edea5ff8a",
   "contentType": "image/webp",
   "sizeBytes": 42
 }
@@ -68,7 +68,7 @@ Giới hạn 5 MiB (5.242.880 byte), JPG/JPEG image/jpeg, PNG image/png, WEBP im
 ```json
 {
   "evidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+    "/api/v1/event/prize-evidence/c0c32358-3eee-43a4-9eeb-32297d9f8df8"
   ]
 }
 ```
@@ -102,7 +102,7 @@ HTTP 200 OrganizerPrizeAwardDto
   "receivedAtUtc": null,
   "canConfirmPaid": false,
   "paymentEvidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+    "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/c0c323583eee43a49eeb32297d9f8df8?X-Amz-Expires=300&..."
   ],
   "receiptEvidenceLinks": [],
   "disputeEvidenceLinks": []
@@ -116,7 +116,7 @@ HTTP 200 OrganizerPrizeAwardDto
 ```json
 {
   "evidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093000-568f28e089364ed9b8fa565edea5ff8a.webp"
+    "/api/v1/event/prize-evidence/568f28e0-8936-4ed9-b8fa-565edea5ff8a"
   ]
 }
 ```
@@ -144,10 +144,10 @@ HTTP 200 RegistrationPrizeDto
   "canConfirmReceived": false,
   "canReportNotReceived": false,
   "paymentEvidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+    "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/c0c323583eee43a49eeb32297d9f8df8?X-Amz-Expires=300&..."
   ],
   "receiptEvidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093000-568f28e089364ed9b8fa565edea5ff8a.webp"
+    "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/568f28e089364ed9b8fa565edea5ff8a?X-Amz-Expires=300&..."
   ],
   "disputeEvidenceLinks": []
 }
@@ -155,13 +155,13 @@ HTTP 200 RegistrationPrizeDto
 
 ## 4. Runner báo chưa nhận
 
-`POST /api/v1/event/registrations/{registrationId}/prize/not-received`. Body JSON tùy chọn. `note` tối đa 500 ký tự, `evidenceLinks` tối đa 5 phần tử gồm fileUrl prize-dispute và/hoặc URL trang kết quả. URL HTTP(S) có segment results, result, leaderboard hoặc ket-qua và path không có đuôi file được lưu dưới dạng tham chiếu Report/Complaint. Backend không truy cập URL đó. Ảnh public được liên kết theo award và lần chuyển, nội dung báo cáo ghi mã giải thưởng và lần chuyển nếu có ảnh. Không đưa ticket vào Report/Complaint.
+`POST /api/v1/event/registrations/{registrationId}/prize/not-received`. Body JSON tùy chọn. `note` tối đa 500 ký tự, `evidenceLinks` tối đa 5 phần tử gồm fileUrl prize-dispute và/hoặc URL trang kết quả. URL HTTP(S) có segment results, result, leaderboard hoặc ket-qua và path không có đuôi file được lưu dưới dạng tham chiếu Report/Complaint. Backend không truy cập URL đó. Ảnh minh chứng được liên kết theo award và lần chuyển, nội dung báo cáo ghi mã giải thưởng và lần chuyển nếu có ảnh. Không đưa ticket vào Report/Complaint.
 
 ```json
 {
   "note": "Chưa nhận tiền",
   "evidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093900-1311468c802d4944b324a1ad9af2c960.jpg"
+    "/api/v1/event/prize-evidence/1311468c-802d-4944-b324-a1ad9af2c960"
   ]
 }
 ```
@@ -191,12 +191,47 @@ HTTP 200 RegistrationPrizeDto
   "canConfirmReceived": false,
   "canReportNotReceived": false,
   "paymentEvidenceLinks": [
-    "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+    "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/c0c323583eee43a49eeb32297d9f8df8?X-Amz-Expires=300&..."
   ],
   "receiptEvidenceLinks": [],
-  "disputeEvidenceLinks": ["https://cdn.example/prize-evidence/20261221093900-1311468c802d4944b324a1ad9af2c960.jpg"]
+  "disputeEvidenceLinks": ["https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/1311468c802d4944b324a1ad9af2c960?X-Amz-Expires=300&..."]
 }
 ```
+
+### 4.1. Chi tiết khiếu nại và báo cáo chuyển thưởng
+
+`GET /api/v1/event/complaints/detail?complaintId={complaintId}` yêu cầu JWT. Người gửi, chủ giải hoặc Admin được xem. API trả 401 nếu chưa xác thực, 404 nếu không tìm thấy hoặc không có quyền. Quyền Manager xem Report không tự cấp quyền xem Complaint.
+
+HTTP 200 trả trực tiếp `ComplaintDetailDto`. Ví dụ trích các trường liên quan, URL minh họa đã rút gọn.
+
+```json
+{
+  "id": "d70016a2-b738-4130-ba3c-da207c158c1b",
+  "status": "Pending",
+  "evidenceLinks": [],
+  "paymentEvidenceLinks": ["https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/payment-key?..."],
+  "disputeEvidenceLinks": ["https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/dispute-key?..."]
+}
+```
+
+```ts
+type ComplaintDetailDto = ComplaintDto & {
+  paymentEvidenceLinks: string[];
+  disputeEvidenceLinks: string[];
+};
+```
+
+| Field | Cách hiển thị |
+|---|---|
+| `evidenceLinks` | Link thông thường, gồm URL trang kết quả. Giữ xử lý link hiện có. |
+| `paymentEvidenceLinks` | Ảnh BTC đã chuyển tiền của lần chuyển bị khiếu nại. |
+| `disputeEvidenceLinks` | Ảnh Runner đã gửi khi báo chưa nhận tiền trong cùng lần chuyển. |
+
+- UserWeb dùng response **detail** để mở gallery. Hai mảng ảnh có thể rỗng độc lập. Chỉ hiện “Không có link bằng chứng” nếu cả ba mảng rỗng. Không dùng DTO danh sách, phản hồi trả lời khiếu nại hoặc ảnh của lần chuyển mới nhất để thay thế.
+- Hai GET `/api/v1/event/{eventId}/reports/mine` và `/api/v1/event/manager/reports` trả cùng hai trường ảnh trong `items[]` theo quyền Report hiện có. Lấy lại đúng Report theo ID sau khi refresh.
+- Response chứa ảnh dùng `Cache-Control: private, no-store`. URL R2 ký 300 giây. Giữ nguyên URL trong `<img>`, không gắn JWT, không qua Next Image optimizer, không hiển thị query trong nhãn hoặc log. Khi hết hạn hoặc gặp 403 từ R2, gọi lại GET ban đầu bằng JWT một lần. Nếu là Complaint, giữ nguyên `complaintId`. Không gửi lại POST. HTTP 503 `EVIDENCE_STORAGE_UNAVAILABLE` khi không ký được URL.
+- Ảnh public cũ giữ URL cũ. Ảnh PostgreSQL dùng đường dẫn tương đối kèm ticket và JWT như mục 6. Ticket của Manager trên Report gắn với tài khoản được cấp.
+- Dữ liệu mới lưu ID minh chứng đã gắn, AwardId, RegistrationId và lần chuyển cùng các link thông thường trong JSON của Complaint và Report. Không lưu URL ký. Dữ liệu cũ được đối chiếu qua audit, metadata giải và thời điểm tạo Report. Nếu thiếu liên kết đáng tin cậy hoặc có nhiều lần chuyển phù hợp, API không cấp ảnh suy đoán. Không cần tạo lại khiếu nại.
 
 ## 5. Xem trạng thái
 
@@ -231,7 +266,7 @@ HTTP 200 RegistrationPrizeDto
       "receivedAtUtc": null,
       "canConfirmPaid": false,
       "paymentEvidenceLinks": [
-        "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+        "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/c0c323583eee43a49eeb32297d9f8df8?X-Amz-Expires=300&..."
       ],
       "receiptEvidenceLinks": [],
       "disputeEvidenceLinks": []
@@ -327,10 +362,10 @@ HTTP 200 RegistrationPrizeDto
     "canConfirmReceived": false,
     "canReportNotReceived": false,
     "paymentEvidenceLinks": [
-      "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+      "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/c0c323583eee43a49eeb32297d9f8df8?X-Amz-Expires=300&..."
     ],
     "receiptEvidenceLinks": [
-      "https://cdn.example/prize-evidence/20261221093000-568f28e089364ed9b8fa565edea5ff8a.webp"
+      "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/568f28e089364ed9b8fa565edea5ff8a?X-Amz-Expires=300&..."
     ],
     "disputeEvidenceLinks": []
   },
@@ -420,10 +455,10 @@ Response HTTP 200 của `GET /api/v1/event/registrations/mine` khi danh sách c�
       "canConfirmReceived": false,
       "canReportNotReceived": false,
       "paymentEvidenceLinks": [
-        "https://cdn.example/prize-evidence/20261221093000-c0c323583eee43a49eeb32297d9f8df8.png"
+        "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/c0c323583eee43a49eeb32297d9f8df8?X-Amz-Expires=300&..."
       ],
       "receiptEvidenceLinks": [
-        "https://cdn.example/prize-evidence/20261221093000-568f28e089364ed9b8fa565edea5ff8a.webp"
+        "https://account.r2.cloudflarestorage.com/raceday-private/prize-evidence/568f28e089364ed9b8fa565edea5ff8a?X-Amz-Expires=300&..."
       ],
       "disputeEvidenceLinks": []
     },
@@ -458,7 +493,7 @@ HTTP 200 RegistrationPrizeDto khi cập nhật lần đầu
 
 ## 6. Xem ảnh
 
-Với URL public đã kiểm tra origin và prefix, hiển thị trực tiếp qua `<img src={fileUrl} alt="Minh chứng" referrerPolicy="no-referrer" />`. Không dùng Axios có interceptor gắn JWT cho request này.
+Với URL ký R2 hoặc URL public cũ đã kiểm tra origin và prefix, hiển thị trực tiếp qua `<img src={fileUrl} alt="Minh chứng" referrerPolicy="no-referrer" />`. Không dùng Axios có interceptor gắn JWT cho request này.
 
 Với ảnh cũ, dùng `GET /api/v1/event/prize-evidence/{id}?ticket={ticket}` không body. URL có ticket do API cấp trong DTO. Ticket ràng buộc ID và có hiệu lực 5 phút. Mỗi lần đọc vẫn kiểm tra JWT và quyền trên award. Khi ticket hết hạn, lấy lại DTO để nhận ticket mới. HTTP 200 trả bytes từ PostgreSQL với Content-Type ảnh và Cache-Control private, no-store. Thu hồi blob URL khi gỡ component.
 
@@ -481,7 +516,7 @@ async function readProof(path: string, apiOrigin: string, token: string) {
 | 401 | Chưa xác thực hoặc token hết hạn |
 | 403 | EVIDENCE_ACCESS_DENIED, PRIZE_ACCESS_DENIED hoặc ticket không hợp lệ |
 | 404 | PRIZE_AWARD_NOT_FOUND, kể cả khi dùng API ảnh cũ cho ID ảnh mới với ticket hợp lệ |
-| 503 | EVIDENCE_STORAGE_UNAVAILABLE khi storage báo lỗi upload |
+| 503 | EVIDENCE_STORAGE_UNAVAILABLE khi storage báo lỗi upload, đọc hoặc ký URL |
 | 409 | INVALID_PRIZE_STATUS, CONCURRENT_PRIZE_UPDATE hoặc xung đột EF Core |
 
 Ví dụ khi gửi `{"evidenceLinks":[]}` từ BTC ở trạng thái hợp lệ
@@ -627,8 +662,8 @@ interface RegistrationDto {
 
 ## 9. Cấu hình và giới hạn
 
-Dùng cấu hình R2 hiện có của team với `Storage__Provider=R2`, `Storage__R2__Bucket`, `Storage__PublicBaseUrl` và thông tin xác thực backend hiện có. Không cần bucket hoặc biến cấu hình mới. Provider Local vẫn dùng cơ chế local của team nếu được chọn.
+Đặt `Storage__Provider=R2`, `Storage__R2__PrivateBucket=raceday-private` khác `Storage__R2__Bucket`. Dùng chung AccountId, AccessKeyId, SecretAccessKey, client S3 và cấu hình public hiện có. Cần quyền PUT, GET, DELETE private. Không fallback sang Local hay public. Kiểm tra riêng r2.dev, custom domains và Workers trong Cloudflare trước khi dùng chứng từ thật. GET S3 không ký bị chặn chưa chứng minh các đường khác đã đóng.
 
-Migration `20261221090052_AddPrizeEvidenceFileUrl` thêm cột text nullable `FileUrl` và unique index trong `event.prize_evidence`. Những dòng cũ có FileUrl null tiếp tục dùng `event.prize_evidence_content`. Không chuyển ảnh cũ lên R2. Không xóa bảng hoặc dữ liệu cũ. Ảnh mới chỉ ghi metadata, URL và SHA-256 trong database.
+Áp dụng migration `20261222120000_AddPrizeEvidenceObjectKey` sau AddPrizeEvidenceFileUrl trước khi chạy code mới. Cột ObjectKey text nullable. Ảnh mới chỉ lưu metadata, digest, ObjectKey và FileUrl tương đối trong PostgreSQL. URL ký được tạo khi trả DTO. Nếu ghi DB lỗi, backend thử xóa object vừa tạo. Lỗi dọn dẹp hoặc upload chưa xác nhận có thể để lại object cần đối soát. Không có tác vụ tự dọn.
 
-Interface chung chỉ hỗ trợ upload. Xác nhận dựa trên kết quả upload và metadata, không kiểm tra lại object đã bị xóa hoặc thay đổi trên R2. Nếu cần xác minh lại, team cần phê duyệt cơ chế đọc object theo key tin cậy. Nếu lưu metadata thất bại sau upload, có thể còn object công khai. Đối soát log `Reconcile prize evidence` với FileUrl trong database trước khi dọn thủ công. Không tự động xóa object.
+Ảnh legacy có FileUrl và ObjectKey null tiếp tục dùng prize_evidence_content. Ảnh public đã gắn tiếp tục trả URL cũ và vẫn công khai. Ảnh public chưa gắn cần upload lại. Kế hoạch riêng sau phê duyệt gồm copy sang private, kiểm tra lại SHA-256, cập nhật ObjectKey và FileUrl reference trong transaction, kiểm tra quyền xem rồi mới xóa bản public và xử lý cache CDN. Không có backfill trong lần này.

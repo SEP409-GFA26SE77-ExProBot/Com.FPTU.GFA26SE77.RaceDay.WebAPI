@@ -15,6 +15,7 @@ public sealed class PrizeEvidence
     public int Attempt { get; private set; }
     public string Purpose { get; private set; } = null!;
     public string ContentType { get; private set; } = null!;
+    public string? ObjectKey { get; private set; }
     public string? FileUrl { get; private set; }
     public string Digest { get; private set; } = null!;
     public DateTime UploadedAtUtc { get; private set; }
@@ -38,10 +39,11 @@ public sealed class PrizeEvidence
         };
     }
 
-    public void RegisterUpload(string url)
+    public void RegisterUpload(string url, string key)
     {
         if (FileUrl != null || AttachedAtUtc != null || string.IsNullOrWhiteSpace(url))
             throw new DomainException("Minh chứng không hợp lệ.", "INVALID_EVIDENCE");
+        ObjectKey = key;
         FileUrl = url;
     }
 

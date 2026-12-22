@@ -17,6 +17,8 @@ public interface IPrizeEvidenceStore
 {
     Task<StoredFile> StoreAsync(PrizeEvidence file, byte[] bytes, string name, CancellationToken ct);
     Task<List<PrizeEvidence>> FindByUrlsAsync(string[] urls, CancellationToken ct);
+    Task<string?> DigestAsync(string key, CancellationToken ct);
+    string SignGet(string key);
     Task<PrizeEvidence?> FindLegacyAsync(Guid id, CancellationToken ct);
     Task<byte[]> ReadLegacyAsync(Guid id, CancellationToken ct);
 }
@@ -97,7 +99,9 @@ public sealed class PrizeEvidenceService(
         var urls = new HashSet<string>(StringComparer.Ordinal);
         foreach (var link in links)
         {
-            if (string.IsNullOrWhiteSpace(link) || !urls.Add(link))
+            if (link == null || !link.StartsWith(Prefix, StringComparison.Ordinal)
+                || !Guid.TryParseExact(link.AsSpan(Prefix.Length), "D", out var id)
+                || link != Prefix + id || !urls.Add(link))
                 throw Invalid();
         }
 
@@ -107,6 +111,12 @@ public sealed class PrizeEvidenceService(
         if (files.Any(f => f.Purpose != purpose || f.AttachedAtUtc != null)) throw Invalid();
         if (files.Any(f => f.Attempt != award.NotReceivedCount + 1))
             throw new DomainException("Lần chuyển thưởng đã thay đổi.", "CONCURRENT_PRIZE_UPDATE");
+        foreach (var file in files)
+        {
+            if (file.ObjectKey == null || file.FileUrl != Prefix + file.Id
+                || await store.DigestAsync(file.ObjectKey, ct) != file.Digest)
+                throw Invalid();
+        }
         return files;
     }
 

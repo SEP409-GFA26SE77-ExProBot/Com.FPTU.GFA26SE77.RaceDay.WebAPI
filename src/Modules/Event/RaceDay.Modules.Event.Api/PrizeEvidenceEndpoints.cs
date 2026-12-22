@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using RaceDay.Modules.Event.Application.Prizes;
+using RaceDay.Modules.Event.Application.Reports;
+using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -20,7 +22,22 @@ internal static class PrizeEvidenceEndpoints
     {
         try
         {
-            if (Tickets(context).Unprotect(ticket) != PrizeEvidenceService.Prefix + id)
+            var target = Tickets(context).Unprotect(ticket);
+            if (target.StartsWith("manager-report/", StringComparison.Ordinal))
+            {
+                var viewer = context.RequestServices.GetRequiredService<ICurrentUserAccessor>();
+                if (!viewer.IsManager || viewer.UserId == null || target != $"manager-report/{viewer.UserId}/{id}")
+                    return Results.Forbid();
+                var store = context.RequestServices.GetRequiredService<IPrizeEvidenceStore>();
+                var legacy = await store.FindLegacyAsync(id, ct);
+                if (legacy?.AttachedAtUtc == null || legacy.Purpose is not
+                    (Domain.Prizes.PrizeEvidence.Payment or Domain.Prizes.PrizeEvidence.Dispute))
+                    return Results.NotFound();
+                context.Response.Headers.CacheControl = "private, no-store";
+                context.Response.Headers.XContentTypeOptions = "nosniff";
+                return Results.File(await store.ReadLegacyAsync(id, ct), legacy.ContentType);
+            }
+            if (target != PrizeEvidenceService.Prefix + id)
                 return Results.Forbid();
         }
         catch (CryptographicException)
@@ -42,23 +59,54 @@ internal static class PrizeEvidenceEndpoints
                 {
                     var result = await next(context);
                     var value = (result as IValueHttpResult)?.Value;
+                    // Only DTOs returned by an authorized detail handler or scoped report GET reach here.
+                    IReadOnlyList<IPrizeCaseDto> cases = value switch
+                    {
+                        IPrizeCaseDto detail => [detail],
+                        MyEventReportsDto mine => mine.Items,
+                        ManagerEventReportPageDto page => page.Items,
+                        _ => []
+                    };
+                    if (cases.Count != 0)
+                    {
+                        var reader = context.HttpContext.RequestServices.GetRequiredService<IPrizeDisputeReader>();
+                        await reader.PopulateAsync(cases, cases[0] is EventReportDto, context.HttpContext.RequestAborted);
+                    }
                     IEnumerable<IPrizeEvidenceLinks> items = value switch
                     {
                         OrganizerPrizeAwardsDto list => list.Items,
                         IEnumerable<RegistrationDto> registrations => registrations.Select(r => r.Prize).OfType<IPrizeEvidenceLinks>(),
                         RegistrationDto { Prize: { } prize } => [prize],
                         IPrizeEvidenceLinks single => [single],
-                        _ => []
+                        _ => cases
                     };
-                    ITimeLimitedDataProtector? tickets = null;
-                    foreach (var item in items)
-                    foreach (var links in new[] { item.PaymentEvidenceLinks, item.ReceiptEvidenceLinks, item.DisputeEvidenceLinks })
+                    // Never sign ordinary evidenceLinks supplied by users.
+                    var arrays = items.SelectMany(item => new[] { item.PaymentEvidenceLinks,
+                        item.ReceiptEvidenceLinks, item.DisputeEvidenceLinks }).ToArray();
+                    var references = arrays.SelectMany(a => a)
+                        .Where(l => l.StartsWith(PrizeEvidenceService.Prefix, StringComparison.Ordinal))
+                        .Distinct().ToArray();
+                    if (arrays.Length > 0)
+                        context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+                    if (references.Length == 0) return result;
+
+                    var store = context.HttpContext.RequestServices.GetRequiredService<IPrizeEvidenceStore>();
+                    var files = await store.FindByUrlsAsync(references, context.HttpContext.RequestAborted);
+                    var keys = files.Where(f => f.AttachedAtUtc != null && f.ObjectKey != null)
+                        .ToDictionary(f => PrizeEvidenceService.Prefix + f.Id, f => f.ObjectKey!);
+                    var manager = value is ManagerEventReportPageDto
+                        ? context.HttpContext.RequestServices.GetRequiredService<ICurrentUserAccessor>().UserId : null;
+                    foreach (var links in arrays)
                     for (var i = 0; i < links.Length; i++)
-                        if (links[i].StartsWith(PrizeEvidenceService.Prefix, StringComparison.Ordinal))
-                        {
-                            tickets ??= Tickets(context.HttpContext);
-                            links[i] += "?ticket=" + tickets.Protect(links[i], TimeSpan.FromMinutes(5));
-                        }
+                    {
+                        var link = links[i];
+                        if (!link.StartsWith(PrizeEvidenceService.Prefix, StringComparison.Ordinal)) continue;
+                        links[i] = keys.TryGetValue(link, out var key)
+                            ? store.SignGet(key)
+                            : link + "?ticket=" + Tickets(context.HttpContext).Protect(
+                                manager == null ? link : $"manager-report/{manager}/{link[PrizeEvidenceService.Prefix.Length..]}",
+                                TimeSpan.FromMinutes(5));
+                    }
                     return result;
                 }
                 catch (DomainException ex) when (ex.Code != null)

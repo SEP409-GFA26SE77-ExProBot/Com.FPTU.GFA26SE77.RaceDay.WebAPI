@@ -26,6 +26,37 @@ public sealed class PrizeEvidenceTests
         _award.SubmitBankAccount("ACB", "123456789", "A", _now);
     }
 
+    [Fact]
+    public void Historical_dispute_uses_report_timestamp_even_after_repayment()
+    {
+        var first = Payment();
+        _award.ConfirmPaid(_actor, _now, [first]);
+        var dispute = PrizeEvidence.Upload(_award, _award.RunnerUserId, PrizeEvidence.Dispute,
+            "image/jpeg", "dispute", _now);
+        var reported = _now.AddMinutes(1);
+        _award.ReportNotReceived(reported, [dispute]);
+        _award.ConfirmPaid(_actor, _now.AddMinutes(2), [Payment("retry")]);
+        _award.ReportNotReceived(_now.AddMinutes(3));
+        Assert.Equal(1, PrizeDisputeLink.HistoricalAttempt(_award.Evidence, reported));
+        Assert.Equal(2, PrizeDisputeLink.HistoricalAttempt(_award.Evidence, _now.AddMinutes(3)));
+        Assert.Equal(0, PrizeDisputeLink.HistoricalAttempt(_award.Evidence, reported.AddSeconds(1)));
+        Assert.Equal(0, PrizeDisputeLink.HistoricalAttempt(_award.Evidence, _now.AddDays(-1)));
+    }
+
+    [Fact]
+    public void Contradictory_dispute_timestamps_and_untrusted_links_do_not_select_an_attempt()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            _award.ConfirmPaid(_actor, _now, [Payment($"payment-{i}")]);
+            _award.ReportNotReceived(_now, [PrizeEvidence.Upload(_award, _award.RunnerUserId,
+                PrizeEvidence.Dispute, "image/jpeg", $"dispute-{i}", _now)]);
+        }
+        Assert.Equal(0, PrizeDisputeLink.HistoricalAttempt(_award.Evidence, _now));
+        Assert.Null(PrizeDisputeLink.Parse("[\"https://example.org/results\"]"));
+        Assert.Null(PrizeDisputeLink.Parse("{}"));
+    }
+
     private PrizeEvidence Payment(string hash = "original") =>
         PrizeEvidence.Upload(_award, _actor, PrizeEvidence.Payment, "image/png", hash, _now);
 
@@ -42,7 +73,8 @@ public sealed class PrizeEvidenceTests
         }
         await Assert.ThrowsAsync<DomainException>(() => _service.ResolveAsync(_award, PrizeEvidence.Payment, [link], default));
         var other = PrizeEvidence.Upload(_award, Guid.NewGuid(), PrizeEvidence.Payment, "image/png", "other", _now);
-        other.RegisterUpload(link);
+        link = PrizeEvidenceService.Prefix + other.Id;
+        other.RegisterUpload(link, "private");
         _store.FindByUrlsAsync(Arg.Any<string[]>(), default).Returns(new List<PrizeEvidence> { other });
         await Assert.ThrowsAsync<DomainException>(() => _service.ResolveAsync(_award, PrizeEvidence.Payment,
             [link], default));

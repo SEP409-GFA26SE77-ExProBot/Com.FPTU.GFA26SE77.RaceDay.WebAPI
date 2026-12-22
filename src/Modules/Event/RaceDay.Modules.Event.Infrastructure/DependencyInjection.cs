@@ -47,6 +47,7 @@ public static class DependencyInjection
         services.AddScoped<IOrganizerStaffRepository, OrganizerStaffRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeDisputeReader, PrizeDisputeReader>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
         services.AddScoped<IEventPrizeRepository, EventPrizeRepository>();
         services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeEvidenceStore, PrizeEvidenceStore>();

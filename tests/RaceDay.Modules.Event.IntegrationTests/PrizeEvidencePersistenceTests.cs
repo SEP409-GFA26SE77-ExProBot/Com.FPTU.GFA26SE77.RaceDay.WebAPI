@@ -1,4 +1,9 @@
 using Microsoft.Data.Sqlite;
+using RaceDay.Modules.Event.Application.Complaints;
+using RaceDay.Modules.Event.Application.Reports;
+using RaceDay.Modules.Event.Infrastructure.Persistence.Repositories;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using RaceDay.Modules.Event.Application.Abstractions;
@@ -15,6 +20,18 @@ namespace RaceDay.Modules.Event.IntegrationTests;
 
 public class PrizeEvidencePersistenceTests
 {
+    [Fact]
+    public void Object_key_migration_only_adds_nullable_column()
+    {
+        using var db = new EventDbContext(new DbContextOptionsBuilder<EventDbContext>()
+            .UseNpgsql("Host=localhost;Database=script_only").Options);
+        var sql = db.GetService<IMigrator>().GenerateScript("20261221090052_AddPrizeEvidenceFileUrl",
+            "20261222120000_AddPrizeEvidenceObjectKey");
+        Assert.Contains("ADD \"ObjectKey\" text", sql);
+        Assert.DoesNotContain("NOT NULL", sql);
+        Assert.DoesNotMatch(@"\b(DROP|DELETE|UPDATE|TRUNCATE)\b", sql);
+    }
+
     [Fact]
     public async Task Concurrent_confirmations_commit_one_set_of_files_and_enforce_access()
     {
@@ -49,16 +66,21 @@ public class PrizeEvidencePersistenceTests
         registrations.GetByIdAsync(reg.Id, default).Returns(reg);
         var user = Substitute.For<ICurrentUserAccessor>();
         user.UserId.Returns(owner);
-        var storage = Substitute.For<IFileStorage>();
+        var storage = Substitute.For<IPrivateFileStorage>();
         var failUpload = true;
-        storage.UploadAsync(Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<string>(), "prize-evidence", Arg.Any<CancellationToken>())
-            .Returns(call => failUpload
-                ? Task.FromException<StoredFile>(new IOException())
-                : Task.FromResult(new StoredFile(call.ArgAt<string>(1),
-                    $"https://cdn.example/prize-evidence/{Guid.NewGuid():N}{Path.GetExtension(call.ArgAt<string>(1))}",
-                    call.ArgAt<string>(2), call.Arg<Stream>().Length)));
-        PrizeEvidenceService Service(EventDbContext context) => new(new PrizeEvidenceStore(context, storage,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrizeEvidenceStore>.Instance),
+        var objects = new Dictionary<string, byte[]>();
+        storage.PutAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (failUpload) throw new IOException();
+                objects.Add(call.ArgAt<string>(0), call.Arg<byte[]>());
+                return Task.CompletedTask;
+            });
+        storage.DigestAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult<string?>(objects.TryGetValue(call.Arg<string>(), out var data)
+                ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)) : null));
+        PrizeEvidenceService Service(EventDbContext context) => new(new PrizeEvidenceStore(context,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrizeEvidenceStore>.Instance, storage),
             new EventPrizeAwardRepository(context), registrations, events, user, TimeProvider.System);
         var service = Service(db);
         var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=");
@@ -86,7 +108,7 @@ public class PrizeEvidencePersistenceTests
         var first = (await new EventPrizeAwardRepository(db).GetByIdAsync(award.Id))!;
         var second = (await new EventPrizeAwardRepository(concurrent).GetByIdAsync(award.Id))!;
         Assert.Empty(PrizeApi.ToRunnerDto(first).PaymentEvidenceLinks);
-        Assert.StartsWith("https://cdn.example/prize-evidence/", proof.FileUrl);
+        Assert.StartsWith(PrizeEvidenceService.Prefix, proof.FileUrl);
         Assert.Equal("photo.png", proof.FileName);
         foreach (var invalid in new[] { new[] { proof.FileUrl + "?modified" }, new[] { proof.FileUrl, proof.FileUrl },
                      new[] { "https://cdn.example/prize-evidence/unknown.png" }, new[] { proof.FileUrl, other.FileUrl } })
@@ -97,6 +119,13 @@ public class PrizeEvidencePersistenceTests
         Assert.Equal("EVIDENCE_ACCESS_DENIED", (await Assert.ThrowsAsync<DomainException>(
             () => service.ResolveAsync(first, PrizeEvidence.Payment, [proof.FileUrl], default))).Code);
         user.UserId.Returns(owner);
+        var key = (await db.Set<PrizeEvidence>().SingleAsync(f => f.FileUrl == proof.FileUrl)).ObjectKey!;
+        objects.Remove(key);
+        await Assert.ThrowsAsync<DomainException>(() => pay.Handle(new(race.Id, award.Id, [proof.FileUrl]), default));
+        objects[key] = [1, 2, 3];
+        await Assert.ThrowsAsync<DomainException>(() => pay.Handle(new(race.Id, award.Id, [proof.FileUrl]), default));
+        Assert.Equal(PrizeAwardStatus.Notified, first.Status);
+        objects[key] = bytes;
         var paid = await pay.Handle(new(race.Id, award.Id, [proof.FileUrl]), default);
         Assert.Equal(proof.FileUrl, Assert.Single(paid.PaymentEvidenceLinks));
         second.ConfirmPaid(owner, now, await Service(concurrent).ResolveAsync(second, PrizeEvidence.Payment, [other.FileUrl], default));
@@ -131,8 +160,54 @@ public class PrizeEvidencePersistenceTests
         Assert.Single(await service.ResolveAsync(loaded, PrizeEvidence.Dispute, [disputeProof.FileUrl], default));
         await Assert.ThrowsAsync<DomainException>(() =>
             service.ResolveAsync(loaded, PrizeEvidence.Receipt, [disputeProof.FileUrl], default));
-        var withPhoto = await dispute.Handle(new(reg.Id, null, [disputeProof.FileUrl]), default);
-        Assert.Equal(disputeProof.FileUrl, Assert.Single(withPhoto.DisputeEvidenceLinks));
+        await using (var scenario = await db.Database.BeginTransactionAsync())
+        {
+            var complaints = new EventComplaintRepository(db);
+            var submit = new ReportPrizeNotReceivedCommandHandler(events, registrations, repo,
+                new EventReportRepository(db), complaints, user, uow, bus, service, TimeProvider.System);
+            const string results = "https://example.org/results";
+            var withPhoto = await submit.Handle(new(reg.Id, null, [disputeProof.FileUrl, results]), default);
+            Assert.Equal(disputeProof.FileUrl, Assert.Single(withPhoto.DisputeEvidenceLinks));
+            db.ChangeTracker.Clear();
+
+            var complaint = await db.Complaints.SingleAsync();
+            var report = await db.Reports.SingleAsync();
+            Assert.Equal(results, Assert.Single(complaint.GetEvidenceLinks()));
+            Assert.Equal(results, Assert.Single(report.GetEvidenceLinks()));
+            Assert.Equal(complaint.EvidenceLinksJson, report.EvidenceLinksJson);
+            Assert.DoesNotContain("X-Amz-", complaint.EvidenceLinksJson);
+            var link = PrizeDisputeLink.Parse(report.EvidenceLinksJson)!;
+            Assert.Equal(reg.Id, link.RegistrationId);
+            Assert.Equal(award.Id, link.AwardId);
+            Assert.Equal(1, link.Attempt);
+            Assert.Equal(2, link.EvidenceIds.Length);
+
+            var retry = (await repo.GetByIdAsync(award.Id))!;
+            Assert.True(retry.CanConfirmPaid);
+            var next = PrizeEvidence.Upload(retry, owner, PrizeEvidence.Payment, "image/png", "retry", now);
+            db.Add(next);
+            retry.ConfirmPaid(owner, now, [next]);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var handler = new GetComplaintDetailQueryHandler(complaints, events, user);
+            user.UserId.Returns(Guid.NewGuid());
+            Assert.Null(await handler.Handle(new(complaint.Id), default));
+            user.UserId.Returns(owner);
+            var detail = new ComplaintDetailDto((await handler.Handle(new(complaint.Id), default))!);
+            var reader = new PrizeDisputeReader(db);
+            await reader.PopulateAsync([detail], false, default);
+            Assert.Equal(proof.FileUrl, Assert.Single(detail.PaymentEvidenceLinks));
+            Assert.Equal(disputeProof.FileUrl, Assert.Single(detail.DisputeEvidenceLinks));
+
+            var dto = new EventReportDto(report.Id, report.EventId, race.Name, "organization", report.Title,
+                report.Content, report.GetEvidenceLinks(), "open", null, report.CreatedAtUtc, null);
+            await reader.PopulateAsync([dto], true, default);
+            Assert.Equal(detail.PaymentEvidenceLinks, dto.PaymentEvidenceLinks);
+            Assert.Equal(detail.DisputeEvidenceLinks, dto.DisputeEvidenceLinks);
+            await scenario.RollbackAsync();
+            user.UserId.Returns(reg.UserId);
+        }
         db.ChangeTracker.Clear();
         var receiptBytes = Convert.FromBase64String("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA");
         var receipt = await service.UploadAsync(reg.Id, PrizeEvidence.Receipt, new MemoryStream(receiptBytes),
@@ -159,7 +234,7 @@ public class PrizeEvidencePersistenceTests
         Assert.Single(item.ReceiptEvidenceLinks);
 
         // Recreate a legacy row to exercise the old ticket endpoint's authorized read path.
-        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE prize_evidence SET FileUrl = NULL WHERE Id = {id}");
+        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE prize_evidence SET FileUrl = NULL, ObjectKey = NULL WHERE Id = {id}");
         db.Add(new PrizeEvidenceContent { Id = id, Bytes = bytes });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -171,5 +246,11 @@ public class PrizeEvidencePersistenceTests
         Assert.Equal(proof.FileUrl, Assert.Single(Assert.Single(dtoPaid.Items).PaymentEvidenceLinks));
         user.UserId.Returns(Guid.NewGuid());
         await Assert.ThrowsAsync<DomainException>(() => organizer.Handle(new(race.Id), default));
+        storage.DidNotReceive().SignGet(Arg.Any<string>());
+
+        // A claimed ticket can belong to a different runner than the original purchaser.
+        db.Entry(reg).Property(r => r.RequiresTicketClaim).CurrentValue = true;
+        db.Entry(reg).Property(r => r.ParticipantUserId).CurrentValue = Guid.NewGuid();
+        Assert.Null(PrizeApi.ForRegistration(reg, null, saved));
     }
 }

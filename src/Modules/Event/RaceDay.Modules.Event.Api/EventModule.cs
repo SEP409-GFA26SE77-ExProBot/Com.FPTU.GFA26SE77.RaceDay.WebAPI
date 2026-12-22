@@ -174,6 +174,7 @@ public static class EventModule
                 ct);
             return Results.Ok(stored);
         })
+        .WithFormOptions(memoryBufferThreshold: 5 * 1024 * 1024)
         .WithPrizeEvidence().Produces<StoredFile>()
         .DisableAntiforgery()
         .WithSummary("BTC upload file hoặc ảnh chuyển thưởng")
@@ -637,6 +638,7 @@ public static class EventModule
                 ct);
             return Results.Ok(stored);
         })
+        .WithFormOptions(memoryBufferThreshold: 5 * 1024 * 1024)
         .WithPrizeEvidence().Produces<StoredFile>()
         .DisableAntiforgery()
         .WithSummary("VĐV upload giấy khám hoặc ảnh thưởng")
@@ -795,6 +797,8 @@ public static class EventModule
         userApi.MapGet("/{eventId:guid}/reports/mine", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new GetMyEventReportsQuery(eventId), ct)))
             .WithSummary("Báo cáo của tôi cho giải + có được gửi thêm không (canReport)")
+            .WithDescription("Mỗi Report chuyển thưởng trả paymentEvidenceLinks và disputeEvidenceLinks theo lần chuyển. URL R2 có hiệu lực 300 giây.")
+            .WithPrizeEvidence()
             .Produces<MyEventReportsDto>();
 
         userApi.MapGet("/{eventId:guid}/kit-pickup", async (Guid eventId, IMediator mediator, CancellationToken ct) =>
@@ -1022,11 +1026,14 @@ public static class EventModule
             var detail = await mediator.Send(new GetComplaintDetailQuery(complaintId), ct);
             return detail is null
                 ? (IResult)Results.NotFound(new { error = "Không tìm thấy khiếu nại hoặc bạn không có quyền xem." })
-                : Results.Ok(detail);
+                : Results.Ok(new ComplaintDetailDto(detail));
         })
         .WithSummary("Chi tiết khiếu nại và phản hồi của ban tổ chức")
-        .WithDescription("Query: complaintId. Chỉ người gửi, chủ giải hoặc Admin được xem; trả về cùng các trường như danh sách complaints/mine.")
-        .Produces<EventComplaintDto>()
+        .WithPrizeEvidence()
+        .WithDescription("Người gửi, chủ giải hoặc Admin. evidenceLinks giữ URL thông thường. "
+            + "paymentEvidenceLinks và disputeEvidenceLinks trả ảnh đúng lần chuyển của khiếu nại. "
+            + "URL R2 ký 300 giây; khi hết hạn gọi lại GET này. Ảnh legacy cần JWT và ticket.")
+        .Produces<ComplaintDetailDto>()
         .Produces(StatusCodes.Status404NotFound)
         .Produces(StatusCodes.Status401Unauthorized);
 
@@ -1096,7 +1103,8 @@ public static class EventModule
             IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListManagerEventReportsQuery(status, eventId, search, page ?? 1, pageSize ?? 20), ct)))
             .WithSummary("Báo cáo vi phạm của VĐV (Manager)")
-            .WithDescription("status: open | resolved | dismissed | all. openCount = số báo cáo chưa xử lý (theo eventId/search).")
+            .WithDescription("status: open | resolved | dismissed | all. openCount = số báo cáo chưa xử lý (theo eventId/search). Với báo cáo thưởng, paymentEvidenceLinks và disputeEvidenceLinks thuộc lần chuyển đã báo. URL R2 có hiệu lực 300 giây.")
+            .WithPrizeEvidence()
             .Produces<ManagerEventReportPageDto>();
 
         managerApi.MapPost("/reports/{reportId:guid}/handle", async (

@@ -111,7 +111,7 @@ public static class PrizeApi
         EventRegistration registration, EventDistance? distance, EventPrizeAward? award)
     {
         if (award is not null && award.RegistrationId == registration.Id
-            && award.RunnerUserId == registration.UserId && award.EventId == registration.EventId)
+            && award.RunnerUserId == registration.RunnerUserId && award.EventId == registration.EventId)
         {
             return ToRunnerDto(award);
         }

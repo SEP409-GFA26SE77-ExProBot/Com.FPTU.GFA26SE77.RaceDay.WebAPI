@@ -8,37 +8,59 @@ using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Infrastructure.Repositories;
 
-public sealed class PrizeEvidenceStore(EventDbContext db, IFileStorage storage,
-    ILogger<PrizeEvidenceStore> logger) : IPrizeEvidenceStore
+public sealed class PrizeEvidenceStore(EventDbContext db, ILogger<PrizeEvidenceStore> logger,
+    IPrivateFileStorage? storage = null) : IPrizeEvidenceStore
 {
     public async Task<StoredFile> StoreAsync(PrizeEvidence file, byte[] bytes, string name, CancellationToken ct)
     {
-        using var stream = new MemoryStream(bytes, writable: false);
-        StoredFile stored;
+        var key = $"prize-evidence/{file.Id:N}";
+        var reference = PrizeEvidenceService.Prefix + file.Id;
+        file.RegisterUpload(reference, key);
         try
         {
-            stored = await storage.UploadAsync(stream, name, file.ContentType, "prize-evidence", ct);
+            await Private.PutAsync(key, bytes, file.ContentType, ct);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
-            logger.LogError(ex, "Prize evidence upload failed for {EvidenceId}", file.Id);
-            throw new DomainException("Không thể tải ảnh minh chứng.", "EVIDENCE_STORAGE_UNAVAILABLE");
+            throw Unavailable();
         }
 
-        file.RegisterUpload(stored.FileUrl);
-        db.Add(file);
         try
         {
+            db.Add(file);
             await db.SaveChangesAsync(ct);
         }
         catch
         {
             db.Entry(file).State = EntityState.Detached;
-            logger.LogError("Reconcile prize evidence {EvidenceId} with object {ObjectName}",
-                file.Id, Path.GetFileName(stored.FileUrl));
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await Private.DeleteAsync(key, timeout.Token);
+            }
+            catch
+            {
+                logger.LogError("Failed to remove private evidence {EvidenceId}", file.Id);
+            }
             throw;
         }
-        return stored;
+        return new StoredFile(name, reference, file.ContentType, bytes.Length);
+    }
+
+    private IPrivateFileStorage Private => storage ?? throw Unavailable();
+    private static DomainException Unavailable() =>
+        new("Private evidence storage unavailable.", "EVIDENCE_STORAGE_UNAVAILABLE");
+
+    public async Task<string?> DigestAsync(string key, CancellationToken ct)
+    {
+        try { return await Private.DigestAsync(key, ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { throw Unavailable(); }
+    }
+
+    public string SignGet(string key)
+    {
+        try { return Private.SignGet(key); }
+        catch (Exception) { throw Unavailable(); }
     }
 
     public Task<List<PrizeEvidence>> FindByUrlsAsync(string[] urls, CancellationToken ct) =>
@@ -46,7 +68,7 @@ public sealed class PrizeEvidenceStore(EventDbContext db, IFileStorage storage,
 
     // Only pre-R2 images are served by the authenticated ticket endpoint.
     public Task<PrizeEvidence?> FindLegacyAsync(Guid id, CancellationToken ct) =>
-        db.Set<PrizeEvidence>().SingleOrDefaultAsync(f => f.FileUrl == null && f.Id == id
+        db.Set<PrizeEvidence>().SingleOrDefaultAsync(f => f.ObjectKey == null && f.FileUrl == null && f.Id == id
             && db.Set<PrizeEvidenceContent>().Any(c => c.Id == f.Id && c.Bytes.Length >= 5), ct);
 
     public Task<byte[]> ReadLegacyAsync(Guid id, CancellationToken ct) =>

@@ -54,7 +54,7 @@ public sealed class LocalFileStorage(
 /// Cloudflare R2 via S3-compatible API. Configure Storage:Provider=R2 + R2 credentials.
 /// Reuses one <see cref="AmazonS3Client"/> (DI singleton) — tránh tạo client mỗi PutObject.
 /// </summary>
-public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
+public sealed class CloudflareR2FileStorage : IFileStorage, IPrivateFileStorage, IDisposable
 {
     private readonly IConfiguration _configuration;
     private readonly ILogger<CloudflareR2FileStorage> _logger;
@@ -87,6 +87,7 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
         var config = new AmazonS3Config
         {
             ServiceURL = $"https://{accountId}.r2.cloudflarestorage.com",
+            AuthenticationRegion = "auto",
             ForcePathStyle = true
         };
         return new AmazonS3Client(accessKey, secretKey, config);
@@ -125,6 +126,45 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IDisposable
         _logger.LogInformation("Uploaded R2 object {Key}", key);
         return new StoredFile(Path.GetFileName(fileName), url, contentType, content.CanSeek ? content.Length : 0);
     }
+
+    private string PrivateBucket =>
+        _configuration["Storage:R2:PrivateBucket"] is { Length: > 0 } name
+        && !string.Equals(name.Trim(), _bucket.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? name : throw new InvalidOperationException("Separate private R2 bucket required.");
+
+    public async Task PutAsync(string key, byte[] data, string mime, CancellationToken ct)
+    {
+        using var stream = new MemoryStream(data, writable: false);
+        await _client.Value.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = PrivateBucket, Key = key, InputStream = stream,
+            ContentType = mime, DisablePayloadSigning = true,
+            Headers = { CacheControl = "private, no-store" }
+        }, ct);
+    }
+
+    public async Task<string?> DigestAsync(string key, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await _client.Value.GetObjectAsync(PrivateBucket, key, ct);
+            if (response.ContentLength > 5 * 1024 * 1024) return null;
+            return Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(response.ResponseStream, ct));
+        }
+        catch (AmazonS3Exception ex) when (ex.ErrorCode == "NoSuchKey")
+        {
+            return null;
+        }
+    }
+
+    public string SignGet(string key) => _client.Value.GetPreSignedURL(new GetPreSignedUrlRequest
+    {
+        BucketName = PrivateBucket, Key = key, Verb = HttpVerb.GET,
+        Expires = DateTime.UtcNow.AddMinutes(5)
+    });
+
+    public Task DeleteAsync(string key, CancellationToken ct) =>
+        _client.Value.DeleteObjectAsync(PrivateBucket, key, ct);
 
     public void Dispose()
     {
