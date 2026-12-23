@@ -18,6 +18,12 @@ public sealed class PhotoAsset : AggregateRoot
     public PhotoStatus Status { get; private set; }
     public string? DiscardReason { get; private set; }
     public string? OcrJobId { get; private set; }
+    /// <summary>Thời điểm worker claim và bắt đầu gửi ảnh sang OCR service (tách khỏi thời gian chờ sau upload).</summary>
+    public DateTime? OcrStartedAtUtc { get; private set; }
+    /// <summary>Thời điểm nhận và áp kết quả OCR xong (không bị ghi đè khi Publish/Unpublish/Sửa tay).</summary>
+    public DateTime? OcrCompletedAtUtc { get; private set; }
+    /// <summary>Thời gian suy luận OCR thực tế (ms) — ưu tiên latency_ms từ AI service, fallback OcrCompletedAtUtc - OcrStartedAtUtc.</summary>
+    public int? OcrDurationMs { get; private set; }
     /// <summary>Photographer phải publish mới hiện trên search runner.</summary>
     public bool IsPublished { get; private set; }
     public DateTime? PublishedAtUtc { get; private set; }
@@ -78,6 +84,9 @@ public sealed class PhotoAsset : AggregateRoot
 
         Status = PhotoStatus.Queued;
         OcrJobId = ocrJobId;
+        OcrStartedAtUtc = null;
+        OcrCompletedAtUtc = null;
+        OcrDurationMs = null;
         Touch();
     }
 
@@ -93,6 +102,9 @@ public sealed class PhotoAsset : AggregateRoot
 
         Status = PhotoStatus.Queued;
         OcrJobId = null;
+        OcrStartedAtUtc = null;
+        OcrCompletedAtUtc = null;
+        OcrDurationMs = null;
         Touch();
     }
 
@@ -103,13 +115,43 @@ public sealed class PhotoAsset : AggregateRoot
             throw new DomainException("Ảnh không ở trạng thái chờ xử lý.");
         }
 
+        var wasProcessing = Status == PhotoStatus.Processing;
         Status = PhotoStatus.Processing;
         if (!string.IsNullOrWhiteSpace(ocrJobId))
         {
             OcrJobId = ocrJobId.Trim();
         }
 
+        if (!wasProcessing || OcrStartedAtUtc is null)
+        {
+            OcrStartedAtUtc = DateTime.UtcNow;
+        }
+
         Touch();
+    }
+
+    /// <summary>
+    /// Ghi nhận thời lượng xử lý OCR thực tế. Giữ bất biến sau khi OCR xong để Publish/Unpublish/Sửa BIB không làm sai lệch thống kê.
+    /// </summary>
+    public void RecordOcrTiming(int? reportedLatencyMs = null, DateTime? completedAtUtc = null)
+    {
+        var done = completedAtUtc ?? DateTime.UtcNow;
+        OcrCompletedAtUtc = done;
+
+        if (reportedLatencyMs is > 0)
+        {
+            OcrDurationMs = Math.Clamp(reportedLatencyMs.Value, 1, 3_600_000);
+            OcrStartedAtUtc ??= done.AddMilliseconds(-OcrDurationMs.Value);
+            return;
+        }
+
+        if (OcrStartedAtUtc.HasValue && done >= OcrStartedAtUtc.Value)
+        {
+            OcrDurationMs = (int)Math.Clamp(
+                Math.Round((done - OcrStartedAtUtc.Value).TotalMilliseconds),
+                1,
+                3_600_000);
+        }
     }
 
     public void ApplyOcrMatched(IReadOnlyList<(string Bib, double Confidence, string? BboxJson)> tags)
@@ -117,6 +159,11 @@ public sealed class PhotoAsset : AggregateRoot
         ReplaceOcrTags(tags);
         Status = PhotoStatus.Matched;
         DiscardReason = null;
+        if (OcrCompletedAtUtc is null && OcrStartedAtUtc.HasValue)
+        {
+            RecordOcrTiming();
+        }
+
         Touch();
     }
 
@@ -125,6 +172,13 @@ public sealed class PhotoAsset : AggregateRoot
         ReplaceOcrTags(tags);
         Status = PhotoStatus.NeedsReview;
         DiscardReason = null;
+        IsPublished = false;
+        PublishedAtUtc = null;
+        if (OcrCompletedAtUtc is null && OcrStartedAtUtc.HasValue)
+        {
+            RecordOcrTiming();
+        }
+
         Touch();
     }
 
@@ -146,6 +200,11 @@ public sealed class PhotoAsset : AggregateRoot
     {
         Status = PhotoStatus.Failed;
         DiscardReason = reason.Trim();
+        if (OcrCompletedAtUtc is null && OcrStartedAtUtc.HasValue)
+        {
+            RecordOcrTiming();
+        }
+
         Touch();
     }
 
@@ -154,10 +213,17 @@ public sealed class PhotoAsset : AggregateRoot
 
     /// <summary>
     /// Sửa tay 1 hoặc nhiều BIB trên cùng ảnh (hỗ trợ ảnh nhiều VĐV chạy cạnh nhau).
-    /// Cho phép sửa từ NeedsReview, RunnerReported hoặc tinh chỉnh trực tiếp Matched / ManualCorrected.
+    /// Cho phép sửa từ NeedsReview, RunnerReported hoặc tinh chỉnh trực tiếp Matched / ManualCorrected khi chưa công khai.
+    /// Nếu ảnh đang công khai (IsPublished), bắt buộc gỡ công khai (Unpublish) hoặc đi qua quy trình khiếu nại trước.
     /// </summary>
     public void CorrectBibs(IReadOnlyList<string> bibsNormalized)
     {
+        if (IsPublished && Status != PhotoStatus.RunnerReported)
+        {
+            throw new DomainException(
+                "Ảnh đang công khai trên thư viện VĐV — cần gỡ khỏi công khai trước khi chỉnh sửa BIB.");
+        }
+
         if (Status is not (
             PhotoStatus.NeedsReview
             or PhotoStatus.RunnerReported
@@ -208,6 +274,9 @@ public sealed class PhotoAsset : AggregateRoot
         Status = PhotoStatus.Pending;
         DiscardReason = null;
         OcrJobId = null;
+        OcrStartedAtUtc = null;
+        OcrCompletedAtUtc = null;
+        OcrDurationMs = null;
         IsPublished = false;
         PublishedAtUtc = null;
         Touch();

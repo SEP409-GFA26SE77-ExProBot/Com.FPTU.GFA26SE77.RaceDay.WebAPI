@@ -4,34 +4,79 @@ using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Photo.Application.Photos;
 
-/// <summary>Công khai: chỉ trả ảnh đã publish (IsSearchable).</summary>
+/// <summary>Công khai: chỉ trả ảnh đã publish (IsSearchable). Hỗ trợ tìm 1 BIB hoặc nhiều BIB (nhóm đăng ký chung giải).</summary>
 public sealed record SearchPhotosQuery(
     Guid EventId,
-    string Bib,
+    string? Bib,
     int Page = 1,
-    int PageSize = 50) : IRequest<PagedPhotosDto>;
+    int PageSize = 50,
+    IReadOnlyList<string>? Bibs = null) : IRequest<PagedPhotosDto>;
 
 public sealed class SearchPhotosQueryHandler(
     IPhotoAssetRepository photos) : IRequestHandler<SearchPhotosQuery, PagedPhotosDto>
 {
+    private const int MaxGroupBibs = 25;
+
     public async Task<PagedPhotosDto> Handle(
         SearchPhotosQuery request,
         CancellationToken cancellationToken)
     {
-        var bib = request.Bib.Trim().ToUpperInvariant();
-        if (bib.Length == 0)
+        var rawTokens = new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.Bib))
+        {
+            rawTokens.AddRange(
+                request.Bib.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+
+        if (request.Bibs is { Count: > 0 })
+        {
+            foreach (var item in request.Bibs)
+            {
+                if (!string.IsNullOrWhiteSpace(item))
+                {
+                    rawTokens.AddRange(
+                        item.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                }
+            }
+        }
+
+        var normalizedBibs = rawTokens
+            .Select(b => b.Trim().ToUpperInvariant())
+            .Where(b => b.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (normalizedBibs.Count == 0)
         {
             throw new DomainException("Thiếu số BIB.");
+        }
+
+        if (normalizedBibs.Count > MaxGroupBibs)
+        {
+            throw new DomainException($"Tối đa {MaxGroupBibs} số BIB mỗi lần tra cứu nhóm.");
         }
 
         var page = Math.Max(1, request.Page);
         var pageSize = Math.Clamp(request.PageSize, 1, 100);
         var skip = (page - 1) * pageSize;
 
-        var total = await photos.CountSearchByEventAndBibAsync(
-            request.EventId, bib, cancellationToken);
-        var items = await photos.SearchByEventAndBibAsync(
-            request.EventId, bib, skip, pageSize, cancellationToken);
+        int total;
+        IReadOnlyList<Domain.PhotoAsset> items;
+        if (normalizedBibs.Count == 1)
+        {
+            var bib = normalizedBibs[0];
+            total = await photos.CountSearchByEventAndBibAsync(
+                request.EventId, bib, cancellationToken);
+            items = await photos.SearchByEventAndBibAsync(
+                request.EventId, bib, skip, pageSize, cancellationToken);
+        }
+        else
+        {
+            total = await photos.CountSearchByEventAndBibsAsync(
+                request.EventId, normalizedBibs, cancellationToken);
+            items = await photos.SearchByEventAndBibsAsync(
+                request.EventId, normalizedBibs, skip, pageSize, cancellationToken);
+        }
 
         return new PagedPhotosDto(
             items.Select(PhotoDtoMapper.ToListItem).ToList(),

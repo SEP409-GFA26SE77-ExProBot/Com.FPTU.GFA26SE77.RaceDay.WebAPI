@@ -66,6 +66,16 @@ public interface IPhotoAssetRepository
         Guid eventId,
         string bibNormalized,
         CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PhotoAsset>> SearchByEventAndBibsAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> bibsNormalized,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default);
+    Task<int> CountSearchByEventAndBibsAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> bibsNormalized,
+        CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Guid>> ListSearchableEventIdsAsync(
         CancellationToken cancellationToken = default);
     Task<bool> ExistsShaAsync(
@@ -115,7 +125,34 @@ public sealed record PhotoAnalyticsSnapshot(
     string Window = "all",
     string? SelectedDate = null,
     IReadOnlyList<(string Date, string Label, int Matched, int Review, int Discarded, int Failed)>? DailyThroughput = null,
-    IReadOnlyList<(string Date, string Label, int Count)>? AvailableDates = null);
+    IReadOnlyList<(string Date, string Label, int Count)>? AvailableDates = null,
+    int TimingSampleCount = 0,
+    int MeasuredTimingSampleCount = 0,
+    double TotalProcessingSeconds = 0d,
+    double MinProcessingSeconds = 0d,
+    double MaxProcessingSeconds = 0d,
+    double TotalOcrConfidenceSum = 0d,
+    IReadOnlyList<PhotoTimingSampleSnapshot>? RecentProcessedSamples = null);
+
+public sealed record PhotoTimingSampleSnapshot(
+    Guid PhotoId,
+    string? FileName,
+    string Status,
+    bool IsPublished,
+    IReadOnlyList<string> Bibs,
+    double? AvgTagConfidence,
+    DateTime CreatedAtUtc,
+    DateTime? OcrStartedAtUtc,
+    DateTime? OcrCompletedAtUtc,
+    double DurationSeconds,
+    string TimingSource);
+
+public interface IPhotoOcrConfigRepository
+{
+    Task<PhotoOcrConfig?> GetSingletonAsync(CancellationToken cancellationToken = default);
+    Task AddAsync(PhotoOcrConfig config, CancellationToken cancellationToken = default);
+    void Update(PhotoOcrConfig config);
+}
 
 public interface IPhotoDisputeRepository
 {
@@ -149,7 +186,8 @@ public sealed record OcrEnqueueResult(
     string? DuplicateOf = null,
     IReadOnlyList<OcrEnqueueTag>? Tags = null,
     IReadOnlyList<string>? Reasons = null,
-    bool HasInlineResult = false);
+    bool HasInlineResult = false,
+    int? LatencyMs = null);
 
 public interface IOcrClient
 {
