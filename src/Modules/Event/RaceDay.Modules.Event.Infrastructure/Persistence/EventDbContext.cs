@@ -8,7 +8,9 @@ using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Reports;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Modules.Event.Domain.Complaints;
+using RaceDay.Modules.Event.Domain.Simulation;
 using RaceDay.Modules.Event.Domain.Supplies;
+using RaceDay.Modules.Event.Infrastructure.Persistence.Configurations;
 
 namespace RaceDay.Modules.Event.Infrastructure.Persistence;
 
@@ -42,6 +44,9 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<RegistrationTimelineEntry> RegistrationTimeline => Set<RegistrationTimelineEntry>();
     public DbSet<NotificationDispatch> NotificationDispatches => Set<NotificationDispatch>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
+    public DbSet<SimulationRunResult> SimulationRunResults => Set<SimulationRunResult>();
+    public DbSet<SimulationRunCheckpointHistory> SimulationRunCheckpointHistories
+        => Set<SimulationRunCheckpointHistory>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
@@ -908,5 +913,8 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.HasIndex(x => new { x.UserId, x.IsRead });
             entity.Ignore(x => x.DomainEvents);
         });
+
+        modelBuilder.ApplyConfiguration(new SimulationRunResultConfiguration());
+        modelBuilder.ApplyConfiguration(new SimulationRunCheckpointHistoryConfiguration());
     }
 }
