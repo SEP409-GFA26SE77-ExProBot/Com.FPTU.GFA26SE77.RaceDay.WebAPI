@@ -845,9 +845,26 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
         });
 
         // VĐV trúng giải + trạng thái trao thưởng (tạo khi công bố kết quả cự ly)
+        modelBuilder.Entity<PrizeEvidence>(entity =>
+        {
+            entity.ToTable("prize_evidence");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.AttachedAtUtc).IsConcurrencyToken();
+            entity.HasOne<EventPrizeAward>().WithMany(x => x.Evidence).HasForeignKey(x => x.AwardId);
+            entity.HasIndex(x => new { x.AwardId, x.Attempt });
+            entity.HasIndex(x => x.FileUrl).IsUnique();
+            entity.HasOne<PrizeEvidenceContent>().WithOne().HasForeignKey<PrizeEvidenceContent>(x => x.Id);
+        });
+        modelBuilder.Entity<PrizeEvidenceContent>().ToTable("prize_evidence_content");
+
         modelBuilder.Entity<EventPrizeAward>(entity =>
         {
             entity.ToTable("event_prize_awards");
+            entity.Ignore(x => x.CurrentAttempt);
+            entity.Property(x => x.Status).IsConcurrencyToken();
+            entity.Property(x => x.NotReceivedCount).IsConcurrencyToken();
+            entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.Gender).HasConversion<string>().HasMaxLength(10);

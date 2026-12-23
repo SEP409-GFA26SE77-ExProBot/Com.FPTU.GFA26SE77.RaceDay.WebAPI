@@ -40,14 +40,17 @@ public sealed class EventPrizeRepository(EventDbContext db) : IEventPrizeReposit
 
 public sealed class EventPrizeAwardRepository(EventDbContext db) : IEventPrizeAwardRepository
 {
+    private IQueryable<EventPrizeAward> WithEvidence =>
+        db.PrizeAwards.Include(a => a.Evidence.Where(e => e.AttachedAtUtc != null));
+
     public Task<EventPrizeAward?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
-        => db.PrizeAwards.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        => WithEvidence.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
 
     public Task<EventPrizeAward?> GetByRegistrationIdAsync(Guid registrationId, CancellationToken cancellationToken = default)
-        => db.PrizeAwards.FirstOrDefaultAsync(x => x.RegistrationId == registrationId, cancellationToken);
+        => WithEvidence.FirstOrDefaultAsync(x => x.RegistrationId == registrationId, cancellationToken);
 
     public async Task<IReadOnlyList<EventPrizeAward>> ListByEventAsync(Guid eventId, CancellationToken cancellationToken = default)
-        => await db.PrizeAwards.AsNoTracking()
+        => await WithEvidence.AsNoTracking()
             .Where(x => x.EventId == eventId)
             .OrderBy(x => x.DistanceId)
             .ThenBy(x => x.Gender)
@@ -64,7 +67,7 @@ public sealed class EventPrizeAwardRepository(EventDbContext db) : IEventPrizeAw
         IReadOnlyCollection<Guid> registrationIds, CancellationToken cancellationToken = default)
         => registrationIds.Count == 0
             ? []
-            : await db.PrizeAwards.AsNoTracking()
+            : await WithEvidence.AsNoTracking()
                 .Where(x => registrationIds.Contains(x.RegistrationId))
                 .ToListAsync(cancellationToken);
 

@@ -25,7 +25,7 @@ namespace RaceDay.Modules.Event.IntegrationTests;
 
 public class RaceStatusEndpointTests
 {
-    private static WebApplication BuildApp(IMediator mediator)
+    internal static WebApplication BuildApp(IMediator mediator, Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Configuration["Jwt:SigningKey"] = "race-status-test-only-signing-key-1234567890";
@@ -35,12 +35,13 @@ public class RaceStatusEndpointTests
         // Other event endpoints take these as services; without them minimal APIs infer a body and refuse to build.
         builder.Services.AddSingleton(Substitute.For<IRaceEventRepository>());
         builder.Services.AddSingleton(Substitute.For<ILeaderboardPdfService>());
+        configure?.Invoke(builder.Services);
         var app = builder.Build();
         app.MapEventEndpoints();
         return app;
     }
 
-    private static RouteEndpoint Endpoint(WebApplication app, string method, string route) =>
+    internal static RouteEndpoint Endpoint(WebApplication app, string method, string route) =>
         ((IEndpointRouteBuilder)app).DataSources.SelectMany(x => x.Endpoints).OfType<RouteEndpoint>()
             .Single(x => x.RoutePattern.RawText == route
                 && x.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods.Contains(method));

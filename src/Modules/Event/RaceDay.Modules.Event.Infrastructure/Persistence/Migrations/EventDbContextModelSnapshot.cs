@@ -896,10 +896,14 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
 
+                    b.Property<bool>("LegacyPaid")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime?>("NotReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("NotReceivedCount")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<DateTime>("NotifiedAtUtc")
@@ -931,6 +935,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
@@ -941,6 +946,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
@@ -955,6 +961,55 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasIndex("EventId", "Status");
 
                     b.ToTable("event_prize_awards", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AttachedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("AwardId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Digest")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("FileUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ObjectKey")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("UploadedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UploaderId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FileUrl")
+                        .IsUnique();
+
+                    b.HasIndex("AwardId", "Attempt");
+
+                    b.ToTable("prize_evidence", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", b =>
@@ -1618,6 +1673,20 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.ToTable("event_supplies", "event");
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Infrastructure.Persistence.PrizeEvidenceContent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("prize_evidence_content", "event");
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Events.EventCheckpoint", b =>
                 {
                     b.HasOne("RaceDay.Modules.Event.Domain.Events.EventDistance", null)
@@ -1880,6 +1949,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Prizes.EventPrizeAward", null)
+                        .WithMany("Evidence")
+                        .HasForeignKey("AwardId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", b =>
                 {
                     b.HasOne("RaceDay.Modules.Event.Domain.Registrations.RegistrationGroup", null)
@@ -1924,6 +2002,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Infrastructure.Persistence.PrizeEvidenceContent", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence", null)
+                        .WithOne()
+                        .HasForeignKey("RaceDay.Modules.Event.Infrastructure.Persistence.PrizeEvidenceContent", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Events.EventDistance", b =>
                 {
                     b.Navigation("Checkpoints");
@@ -1939,6 +2026,11 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Navigation("Distances");
 
                     b.Navigation("Documents");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrizeAward", b =>
+                {
+                    b.Navigation("Evidence");
                 });
 #pragma warning restore 612, 618
         }
