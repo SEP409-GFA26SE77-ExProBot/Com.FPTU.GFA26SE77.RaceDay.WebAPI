@@ -99,7 +99,8 @@ public sealed class PrizeAwardingTests
         var prize = Prize(PrizeGender.Male, 1, 1_000_000);
         var paid = EventPrizeAward.Create(prize, Guid.NewGuid(), Guid.NewGuid(), Gun);
         paid.SubmitBankAccount("ACB", "123", "A", Gun);
-        paid.ConfirmPaid(_organizerId, Gun);
+        paid.ConfirmPaid(_organizerId, Gun,
+            [PrizeEvidence.Upload(paid, _organizerId, PrizeEvidence.Payment, "image/jpeg", "proof", Gun)]);
         _awards.ListByDistanceAsync(_distance.Id, Arg.Any<CancellationToken>()).Returns(new[] { paid });
 
         await Assert.ThrowsAsync<DomainException>(() =>
@@ -137,4 +138,37 @@ public sealed class PrizeAwardingTests
         var otherEvent = EventPrize.Create(Guid.NewGuid(), _distance.Id, PrizeGender.Male, 1, "Top 1", 1000, null, Gun);
         Assert.Throws<DomainException>(() => _race.AssertCanReplacePrizes([otherEvent]));
     }
+
+    [Fact]
+    public void Prizes_need_money_on_every_rank_once_any_rank_has_money()
+    {
+        // Top 3 có tiền nhưng Top 1–2 chỉ có hiện vật → lỗi.
+        var ex = Assert.Throws<DomainException>(() => _race.AssertCanReplacePrizes(BothGenders(0, 0, 1000)));
+        Assert.Contains("Top 1, Top 2", ex.Message);
+
+        // Không hạng nào có tiền (chỉ hiện vật) → hợp lệ.
+        _race.AssertCanReplacePrizes(BothGenders(0, 0, 0));
+
+        // Mọi hạng đều có tiền → hợp lệ.
+        _race.AssertCanReplacePrizes(BothGenders(3000, 2000, 1000));
+    }
+
+    [Fact]
+    public void Male_and_female_prizes_must_match_rank_by_rank()
+    {
+        Assert.Throws<DomainException>(() =>
+            _race.AssertCanReplacePrizes([Prize(PrizeGender.Male, 1, 1000), Prize(PrizeGender.Female, 1, 2000)]));
+        Assert.Throws<DomainException>(() =>
+            _race.AssertCanReplacePrizes([Prize(PrizeGender.Male, 1, 1000)]));
+        Assert.Throws<DomainException>(() =>
+            _race.AssertCanReplacePrizes(
+            [
+                Prize(PrizeGender.Male, 1, 1000), Prize(PrizeGender.Male, 2, 500),
+                Prize(PrizeGender.Female, 1, 1000),
+            ]));
+    }
+
+    private EventPrize[] BothGenders(params decimal[] amounts)
+        => [.. new[] { PrizeGender.Male, PrizeGender.Female }
+            .SelectMany(g => amounts.Select((amount, i) => Prize(g, i + 1, amount)))];
 }

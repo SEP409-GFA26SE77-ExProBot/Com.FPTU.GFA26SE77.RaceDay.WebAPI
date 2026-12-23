@@ -107,7 +107,8 @@ public sealed class StaffAssignmentValidationTests
         var ex = await Assert.ThrowsAsync<DomainException>(() =>
             AssignHandler().Handle(new(_event.Id, Body(profile, checkpoint, duty)), _ct));
 
-        Assert.Contains("1 vị trí", ex.Message);
+        // Race staff: đúng 1 vị trí. Photographer: vị trí phụ chỉ được là checkpoint.
+        Assert.Contains(role == EventStaffRole.Photographer ? "Vị trí phụ" : "1 vị trí", ex.Message);
         await _uow.DidNotReceiveWithAnyArgs().SaveChangesAsync(default);
     }
 

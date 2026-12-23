@@ -50,6 +50,26 @@ public sealed class EventPrizeAward : Entity
     public DateTime? ReceivedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
 
+    public bool LegacyPaid { get; private set; }
+    public ICollection<PrizeEvidence> Evidence { get; } = new List<PrizeEvidence>();
+    public int CurrentAttempt => Status == PrizeAwardStatus.NotReceived ? NotReceivedCount : NotReceivedCount + 1;
+
+    private void Attach(Guid actor, string purpose, IReadOnlyList<PrizeEvidence> files, DateTime now)
+    {
+        if (files.Count > 5 || (purpose != PrizeEvidence.Dispute && files.Count == 0)
+            || files.Select(f => f.Digest).Distinct().Count() != files.Count
+            || files.Any(f => f.AwardId != Id || f.UploaderId != actor || f.Purpose != purpose
+                || f.Attempt != NotReceivedCount + 1 || f.AttachedAtUtc != null
+                || Evidence.Any(old => old.AttachedAtUtc != null && old.Digest == f.Digest)))
+            throw new DomainException("Minh chứng không hợp lệ hoặc đã sử dụng.", "INVALID_EVIDENCE");
+
+        foreach (var file in files)
+        {
+            file.Attach(now);
+            if (!Evidence.Contains(file)) Evidence.Add(file);
+        }
+    }
+
     public bool HasMoney => Amount > 0;
     public bool HasBankAccount => !string.IsNullOrWhiteSpace(BankAccountNumber);
     public bool HasBeenPaid => PaidAtUtc is not null;
@@ -120,7 +140,7 @@ public sealed class EventPrizeAward : Entity
     }
 
     /// <summary>BTC xác nhận đã chuyển tiền: A → B, hoặc C → B (chuyển lại sau khi VĐV báo chưa nhận).</summary>
-    public void ConfirmPaid(Guid organizerUserId, DateTime nowUtc)
+    public void ConfirmPaid(Guid organizerUserId, DateTime nowUtc, IReadOnlyList<PrizeEvidence> files)
     {
         if (!HasMoney)
         {
@@ -129,7 +149,7 @@ public sealed class EventPrizeAward : Entity
 
         if (Status is not (PrizeAwardStatus.Notified or PrizeAwardStatus.NotReceived))
         {
-            throw new DomainException("Chỉ xác nhận chuyển tiền khi VĐV đang chờ nhận hoặc vừa báo chưa nhận được.");
+            throw PrizeEvidence.InvalidStatus();
         }
 
         if (!HasBankAccount)
@@ -137,6 +157,8 @@ public sealed class EventPrizeAward : Entity
             throw new DomainException("VĐV chưa nhập số tài khoản nhận tiền.");
         }
 
+        Attach(organizerUserId, PrizeEvidence.Payment, files, nowUtc);
+        LegacyPaid = false;
         Status = PrizeAwardStatus.Paid;
         PaidAtUtc = nowUtc;
         PaidByUserId = organizerUserId;
@@ -144,26 +166,32 @@ public sealed class EventPrizeAward : Entity
     }
 
     /// <summary>VĐV xác nhận đã nhận tiền: B → trạng thái cuối.</summary>
-    public void ConfirmReceived(DateTime nowUtc)
+    public void ConfirmReceived(DateTime nowUtc, IReadOnlyList<PrizeEvidence> files)
     {
         if (Status != PrizeAwardStatus.Paid)
         {
-            throw new DomainException("Chỉ xác nhận đã nhận sau khi BTC báo đã chuyển tiền.");
+            throw PrizeEvidence.InvalidStatus();
         }
 
+        if (!LegacyPaid && !Evidence.Any(f => f.Attempt == CurrentAttempt
+            && f.Purpose == PrizeEvidence.Payment && f.AttachedAtUtc != null))
+            throw new DomainException("Thiếu minh chứng chuyển khoản.", "PAYMENT_EVIDENCE_REQUIRED");
+
+        Attach(RunnerUserId, PrizeEvidence.Receipt, files, nowUtc);
         Status = PrizeAwardStatus.Received;
         ReceivedAtUtc = nowUtc;
         UpdatedAtUtc = nowUtc;
     }
 
     /// <summary>VĐV báo chưa nhận được tiền: B → C.</summary>
-    public void ReportNotReceived(DateTime nowUtc)
+    public void ReportNotReceived(DateTime nowUtc, IReadOnlyList<PrizeEvidence>? files = null)
     {
         if (Status != PrizeAwardStatus.Paid)
         {
-            throw new DomainException("Chỉ báo chưa nhận được tiền sau khi BTC báo đã chuyển.");
+            throw PrizeEvidence.InvalidStatus();
         }
 
+        Attach(RunnerUserId, PrizeEvidence.Dispute, files ?? [], nowUtc);
         Status = PrizeAwardStatus.NotReceived;
         NotReceivedAtUtc = nowUtc;
         NotReceivedCount++;

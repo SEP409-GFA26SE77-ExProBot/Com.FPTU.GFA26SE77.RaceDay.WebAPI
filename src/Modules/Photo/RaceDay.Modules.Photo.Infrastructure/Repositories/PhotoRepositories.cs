@@ -109,6 +109,7 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                     UPDATE photo.photos
                     SET "Status" = 'Processing',
                         "OcrJobId" = {ocrJobId},
+                        "OcrStartedAtUtc" = {now},
                         "UpdatedAtUtc" = {now}
                     WHERE "Id" = (
                         SELECT "Id"
@@ -213,6 +214,7 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
             .Select(x => new
             {
                 x.Id,
+                x.OriginalFileName,
                 x.Status,
                 x.IsPublished,
                 x.PublishedAtUtc,
@@ -220,7 +222,10 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 x.DiscardReason,
                 x.SizeBytes,
                 x.CreatedAtUtc,
-                x.UpdatedAtUtc
+                x.UpdatedAtUtc,
+                x.OcrStartedAtUtc,
+                x.OcrCompletedAtUtc,
+                x.OcrDurationMs
             })
             .ToListAsync(cancellationToken);
 
@@ -228,9 +233,15 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
             DateTime createdUtc,
             DateTime updatedUtc,
             bool isPublished,
-            DateTime? publishedUtc)
+            DateTime? publishedUtc,
+            DateTime? ocrCompletedUtc)
         {
-            // Publish() gọi Touch() cập nhật UpdatedAtUtc — tránh lệch giờ OCR & độ trễ.
+            if (ocrCompletedUtc is not null)
+            {
+                return ocrCompletedUtc.Value;
+            }
+
+            // Legacy fallback: Publish() gọi Touch() cập nhật UpdatedAtUtc — tránh lệch giờ OCR & độ trễ.
             if (isPublished
                 && publishedUtc is not null
                 && Math.Abs((updatedUtc - publishedUtc.Value).TotalSeconds) <= 2)
@@ -243,7 +254,7 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
 
         var availableDates = allRows
             .Select(r => DateOnly.FromDateTime(
-                ResolveOcrTimeUtc(r.CreatedAtUtc, r.UpdatedAtUtc, r.IsPublished, r.PublishedAtUtc) + vnOffset))
+                ResolveOcrTimeUtc(r.CreatedAtUtc, r.UpdatedAtUtc, r.IsPublished, r.PublishedAtUtc, r.OcrCompletedAtUtc) + vnOffset))
             .GroupBy(d => d)
             .OrderByDescending(g => g.Key)
             .Select(g => (g.Key.ToString("yyyy-MM-dd"), g.Key.ToString("dd/MM/yyyy"), g.Count()))
@@ -260,7 +271,7 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
         var rows = allRows.Where(r =>
         {
             var activityUtc = ResolveOcrTimeUtc(
-                r.CreatedAtUtc, r.UpdatedAtUtc, r.IsPublished, r.PublishedAtUtc);
+                r.CreatedAtUtc, r.UpdatedAtUtc, r.IsPublished, r.PublishedAtUtc, r.OcrCompletedAtUtc);
             if (date is not null)
             {
                 return DateOnly.FromDateTime(activityUtc + vnOffset) == date.Value;
@@ -283,12 +294,16 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
             from t in db.PhotoTags.AsNoTracking()
             join p in db.Photos.AsNoTracking() on t.PhotoId equals p.Id
             where p.EventId == eventId
-            select new { t.PhotoId, t.Source, t.Confidence }
+            select new { t.PhotoId, t.BibNormalized, t.Source, t.Confidence }
         ).ToListAsync(cancellationToken);
 
         var tags = filteredPhotoIds is null
             ? rawTags
             : rawTags.Where(t => filteredPhotoIds.Contains(t.PhotoId)).ToList();
+
+        var tagsByPhoto = tags
+            .GroupBy(t => t.PhotoId)
+            .ToDictionary(g => g.Key, g => g.ToList());
 
         var rawDisputes = await db.PhotoDisputes.AsNoTracking()
             .Where(d => d.EventId == eventId)
@@ -316,8 +331,9 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
         var published = 0;
         long totalBytes = 0;
         var sizedCount = 0;
-        var cleanDurations = new List<double>();
-        var fallbackDurations = new List<double>();
+        var measuredSamples = new List<PhotoTimingSampleSnapshot>();
+        var legacyCleanSamples = new List<PhotoTimingSampleSnapshot>();
+        var legacyFallbackSamples = new List<PhotoTimingSampleSnapshot>();
         var lastHourProcessed = 0;
         var last24HoursProcessed = 0;
         var reasonCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -358,7 +374,8 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
             var publishTouched = r.IsPublished
                 && r.PublishedAtUtc is not null
                 && Math.Abs((r.UpdatedAtUtc - r.PublishedAtUtc.Value).TotalSeconds) <= 2;
-            var ocrTimeUtc = publishTouched ? r.CreatedAtUtc : r.UpdatedAtUtc;
+            var ocrTimeUtc = r.OcrCompletedAtUtc
+                ?? (publishTouched ? r.CreatedAtUtc : r.UpdatedAtUtc);
 
             var isTerminalOrProcessed = r.Status is PhotoStatus.Matched
                 or PhotoStatus.ManualCorrected
@@ -368,16 +385,85 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 or PhotoStatus.Failed;
             if (isTerminalOrProcessed)
             {
-                if (!publishTouched)
+                tagsByPhoto.TryGetValue(r.Id, out var photoTags);
+                var sampleBibs = photoTags is { Count: > 0 }
+                    ? photoTags.Select(t => t.BibNormalized).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                    : [];
+                var photoOcrTags = photoTags?.Where(t => t.Source == PhotoTagSource.Ocr).ToList();
+                double? avgPhotoConf = photoOcrTags is { Count: > 0 }
+                    ? Math.Round(photoOcrTags.Average(t => t.Confidence), 4)
+                    : null;
+                var statusLabel = r.Status.ToString().ToLowerInvariant();
+
+                if (r.OcrDurationMs is > 0)
                 {
-                    var secs = (r.UpdatedAtUtc - r.CreatedAtUtc).TotalSeconds;
+                    var secs = Math.Round(r.OcrDurationMs.Value / 1000.0, 3);
+                    measuredSamples.Add(new PhotoTimingSampleSnapshot(
+                        r.Id,
+                        r.OriginalFileName,
+                        statusLabel,
+                        r.IsPublished,
+                        sampleBibs,
+                        avgPhotoConf,
+                        r.CreatedAtUtc,
+                        r.OcrStartedAtUtc,
+                        r.OcrCompletedAtUtc ?? ocrTimeUtc,
+                        secs,
+                        "measured_ocr"));
+                }
+                else if (r.OcrStartedAtUtc.HasValue
+                         && r.OcrCompletedAtUtc.HasValue
+                         && r.OcrCompletedAtUtc.Value >= r.OcrStartedAtUtc.Value)
+                {
+                    var secs = Math.Round((r.OcrCompletedAtUtc.Value - r.OcrStartedAtUtc.Value).TotalSeconds, 3);
+                    if (secs <= 3600)
+                    {
+                        measuredSamples.Add(new PhotoTimingSampleSnapshot(
+                            r.Id,
+                            r.OriginalFileName,
+                            statusLabel,
+                            r.IsPublished,
+                            sampleBibs,
+                            avgPhotoConf,
+                            r.CreatedAtUtc,
+                            r.OcrStartedAtUtc,
+                            r.OcrCompletedAtUtc,
+                            secs,
+                            "measured_ocr"));
+                    }
+                }
+                else if (!publishTouched)
+                {
+                    var secs = Math.Round((r.UpdatedAtUtc - r.CreatedAtUtc).TotalSeconds, 3);
                     if (secs >= 0 && secs <= 3600)
                     {
-                        cleanDurations.Add(secs);
+                        legacyCleanSamples.Add(new PhotoTimingSampleSnapshot(
+                            r.Id,
+                            r.OriginalFileName,
+                            statusLabel,
+                            r.IsPublished,
+                            sampleBibs,
+                            avgPhotoConf,
+                            r.CreatedAtUtc,
+                            null,
+                            r.UpdatedAtUtc,
+                            secs,
+                            "legacy_updated_minus_created"));
                     }
                     else if (secs > 3600 && secs <= 86400)
                     {
-                        fallbackDurations.Add(secs);
+                        legacyFallbackSamples.Add(new PhotoTimingSampleSnapshot(
+                            r.Id,
+                            r.OriginalFileName,
+                            statusLabel,
+                            r.IsPublished,
+                            sampleBibs,
+                            avgPhotoConf,
+                            r.CreatedAtUtc,
+                            null,
+                            r.UpdatedAtUtc,
+                            secs,
+                            "legacy_updated_minus_created"));
                     }
                 }
 
@@ -431,15 +517,29 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 z.Discarded + (r.Status == PhotoStatus.Discarded ? 1 : 0));
         }
 
-        var durations = cleanDurations.Count > 0 ? cleanDurations : fallbackDurations;
-        durations.Sort();
-        var avgSec = durations.Count > 0 ? Math.Round(durations.Average(), 2) : 0d;
+        // Ưu tiên mẫu đo chuẩn từ OCR (measured_ocr) để không bị nhiễu bởi thời gian người dùng chờ bấm nút ở dữ liệu cũ;
+        // nếu giải chỉ có dữ liệu cũ trước nâng cấp thì fallback về legacy samples để luôn có số liệu đối chiếu minh bạch.
+        var activeSamples = measuredSamples.Count > 0
+            ? measuredSamples
+            : (legacyCleanSamples.Count > 0 ? legacyCleanSamples : legacyFallbackSamples);
+
+        var durations = activeSamples.Select(s => s.DurationSeconds).OrderBy(x => x).ToList();
+        var totalProcSec = durations.Count > 0 ? Math.Round(durations.Sum(), 3) : 0d;
+        var avgSec = durations.Count > 0 ? Math.Round(totalProcSec / durations.Count, 2) : 0d;
+        var minSec = durations.Count > 0 ? Math.Round(durations[0], 2) : 0d;
+        var maxSec = durations.Count > 0 ? Math.Round(durations[^1], 2) : 0d;
         var p50Sec = durations.Count > 0 ? Math.Round(Percentile(durations, 0.50), 2) : 0d;
         var p95Sec = durations.Count > 0 ? Math.Round(Percentile(durations, 0.95), 2) : 0d;
 
+        var recentSamples = activeSamples
+            .OrderByDescending(s => s.OcrCompletedAtUtc ?? s.CreatedAtUtc)
+            .Take(50)
+            .ToList();
+
         var ocrTags = tags.Where(t => t.Source == PhotoTagSource.Ocr).ToList();
         var manualTagCount = tags.Count - ocrTags.Count;
-        var avgConf = ocrTags.Count > 0 ? Math.Round(ocrTags.Average(t => t.Confidence), 4) : 0d;
+        var totalConfSum = ocrTags.Count > 0 ? Math.Round(ocrTags.Sum(t => t.Confidence), 4) : 0d;
+        var avgConf = ocrTags.Count > 0 ? Math.Round(totalConfSum / ocrTags.Count, 4) : 0d;
 
         var c95 = ocrTags.Count(t => t.Confidence >= 0.95);
         var c85 = ocrTags.Count(t => t.Confidence >= 0.85 && t.Confidence < 0.95);
@@ -511,7 +611,14 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                     kv.Value.Discarded,
                     kv.Value.Failed))
                 .ToList(),
-            AvailableDates: availableDates);
+            AvailableDates: availableDates,
+            TimingSampleCount: durations.Count,
+            MeasuredTimingSampleCount: measuredSamples.Count,
+            TotalProcessingSeconds: totalProcSec,
+            MinProcessingSeconds: minSec,
+            MaxProcessingSeconds: maxSec,
+            TotalOcrConfidenceSum: totalConfSum,
+            RecentProcessedSamples: recentSamples);
     }
 
     private static double Percentile(IReadOnlyList<double> sorted, double q)
@@ -579,6 +686,60 @@ public sealed class PhotoAssetRepository(PhotoDbContext db) : IPhotoAssetReposit
                 && x.IsPublished
                 && Searchable.Contains(x.Status)
                 && x.Tags.Any(t => t.BibNormalized == bib),
+                cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PhotoAsset>> SearchByEventAndBibsAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> bibsNormalized,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var bibs = bibsNormalized
+            .Select(b => b.Trim().ToUpperInvariant())
+            .Where(b => b.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (bibs.Length == 0)
+        {
+            return [];
+        }
+
+        return await db.Photos.AsNoTracking()
+            .Include(x => x.Tags)
+            .Where(x =>
+                x.EventId == eventId
+                && x.IsPublished
+                && Searchable.Contains(x.Status)
+                && x.Tags.Any(t => bibs.Contains(t.BibNormalized)))
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .Skip(skip)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<int> CountSearchByEventAndBibsAsync(
+        Guid eventId,
+        IReadOnlyCollection<string> bibsNormalized,
+        CancellationToken cancellationToken = default)
+    {
+        var bibs = bibsNormalized
+            .Select(b => b.Trim().ToUpperInvariant())
+            .Where(b => b.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (bibs.Length == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        return db.Photos.AsNoTracking()
+            .CountAsync(x =>
+                x.EventId == eventId
+                && x.IsPublished
+                && Searchable.Contains(x.Status)
+                && x.Tags.Any(t => bibs.Contains(t.BibNormalized)),
                 cancellationToken);
     }
 
@@ -726,4 +887,22 @@ public sealed class PhotoUnitOfWork(PhotoDbContext db) : IPhotoUnitOfWork
 {
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
         => db.SaveChangesAsync(cancellationToken);
+}
+
+public sealed class PhotoOcrConfigRepository(PhotoDbContext db) : IPhotoOcrConfigRepository
+{
+    public Task<PhotoOcrConfig?> GetSingletonAsync(CancellationToken cancellationToken = default)
+        => db.OcrConfigs.FirstOrDefaultAsync(x => x.Id == PhotoOcrConfig.SingletonId, cancellationToken);
+
+    public async Task AddAsync(PhotoOcrConfig config, CancellationToken cancellationToken = default)
+        => await db.OcrConfigs.AddAsync(config, cancellationToken);
+
+    public void Update(PhotoOcrConfig config)
+    {
+        var entry = db.Entry(config);
+        if (entry.State == EntityState.Detached)
+        {
+            db.OcrConfigs.Update(config);
+        }
+    }
 }

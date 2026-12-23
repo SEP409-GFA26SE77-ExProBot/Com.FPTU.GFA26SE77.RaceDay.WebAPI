@@ -60,6 +60,9 @@ public sealed class ReportPositionCommandHandler(
 
         var reporting = await access.GetReportingAccessAsync(request.EventId, request.UserId, cancellationToken);
         if (reporting is null) return null;
+        // Race-staff at checkpoints no longer send GPS: only photographers and the broom wagon do.
+        var assignments = reporting.Assignments.Where(PositioningAccess.SharesPosition).ToArray();
+        if (assignments.Length == 0 && !reporting.IsOrganizer) return null;
         if (!reporting.IsOrganizer && await checkIns.GetAsync(request.EventId, request.UserId, cancellationToken) is null)
         {
             return PositionReceipt.NotCheckedIn;
@@ -68,12 +71,13 @@ public sealed class ReportPositionCommandHandler(
         var point = new GeoPoint(lat, lng);
         var nearestEdge = double.PositiveInfinity;
         PositioningStaffAssignment? nearestAssignment = null;
-        var assignments = reporting.Assignments;
         IReadOnlyList<RaceCourseSnapshot>? routes = null;
-        if (assignments.Any(assignment => assignment.Stations.Any(station => HasGeometry(station.Id))))
+        // Out-of-zone alerts are for photographers only; race-staff positions are still shared but not zone-checked.
+        var zoned = assignments.Where(PositioningAccess.HasZoneAlerts).ToArray();
+        if (zoned.Any(assignment => assignment.Stations.Any(station => HasGeometry(station.Id))))
         {
             routes = await courses.ListAsync(request.EventId, cancellationToken);
-            foreach (var assignment in assignments)
+            foreach (var assignment in zoned)
             {
                 foreach (var station in assignment.Stations)
                 {
@@ -94,7 +98,7 @@ public sealed class ReportPositionCommandHandler(
             : null;
         var sample = new PositionSample(point, accuracy, capturedAt);
         var recorded = await tracker.RecordAsync(request.EventId, request.UserId, sample, alertZone, cancellationToken);
-        if (recorded.Accepted && assignments.Count > 0 && capturedAt >= now - ListLiveStaffPositionsQueryHandler.LiveSampleAge)
+        if (recorded.Accepted && assignments.Length > 0 && capturedAt >= now - ListLiveStaffPositionsQueryHandler.LiveSampleAge)
         {
             events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(request.UserId, assignments, sample));
         }
@@ -127,7 +131,8 @@ public sealed class ReportPositionCommandHandler(
             }
         }
 
-        return new PositionReceipt(nearestAssignment is null ? "unconfigured" : outside switch
+        return new PositionReceipt(zoned.Length == 0 && assignments.Length > 0 ? PositionReceipt.NotZoneChecked
+            : nearestAssignment is null ? "unconfigured" : outside switch
         {
             true => "outside",
             false => "inside",

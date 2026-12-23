@@ -12,6 +12,9 @@ using RaceDay.Modules.Event.Infrastructure.Persistence;
 using RaceDay.Modules.Event.Infrastructure.Registrations;
 using RaceDay.Modules.Event.Infrastructure.Repositories;
 using RaceDay.Modules.Iam.Application.Abstractions;
+using RaceDay.Modules.Iam.Application.Auth.Register;
+using RaceDay.Modules.Iam.Application.Users;
+using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Modules.Iam.Domain.Users;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
@@ -44,7 +47,7 @@ public class TicketClaimPersistenceTests
         var recipient = CreateAccount("runner", "runner@test.vn", verified: true);
         var wrong = CreateAccount("other", "other@test.vn", verified: true);
         var reg = EventRegistration.Create(race.Id, distance.Id, owner, "Runner", recipient.Email,
-            "0900000000", null, null, "001234567890", null, null, null, null, null, null, null,
+            "0900000000", new DateOnly(2000, 2, 3), "Female", "001234567890", null, null, null, null, null, null, null,
             null, "[]", null, null, true, group.Id, true);
         reg.RequireTicketClaim(recipient.Email);
         reg.MarkPaidPendingApproval();
@@ -59,7 +62,14 @@ public class TicketClaimPersistenceTests
         var users = Substitute.For<IUserRepository>();
         users.GetByIdAsync(wrong.Id, Arg.Any<CancellationToken>()).Returns(wrong);
         users.GetByIdAsync(recipient.Id, Arg.Any<CancellationToken>()).Returns(recipient);
-        var claim = new TicketClaims(db, users, current, new EventRegistrationRepository(db), config, Substitute.For<IMediator>());
+        var mediator = Substitute.For<IMediator>();
+        var claim = new TicketClaims(db, users, current, new EventRegistrationRepository(db), config, mediator);
+
+        await claim.RegisterAsync(original, "newrunner", "Password1!", default);
+        await mediator.Received(1).Send(Arg.Is<RegisterUserCommand>(command =>
+            command.FullName == "Runner" && command.Phone == "0900000000"
+            && command.DateOfBirth == new DateOnly(2000, 2, 3) && command.Gender == GenderDto.Female
+            && command.InvitationOnly), Arg.Any<CancellationToken>());
 
         await claim.ResendAsync(group.Id, reg.Id, default);
         await Assert.ThrowsAsync<DomainException>(() => claim.ContextAsync(original, default));
@@ -77,6 +87,16 @@ public class TicketClaimPersistenceTests
         Assert.Equal(recipient.Id, updated.ParticipantUserId);
         Assert.Equal(RegistrationStatus.PendingApproval, updated.Status);
         Assert.Null(RegistrationDtoMapper.ToDto(updated, viewerIsParticipant: true).QrPayload);
+        await users.Received(2).FillMissingProfileAsync(recipient.Id, Arg.Is<ClaimedRunnerProfile>(profile =>
+            profile.Email == recipient.Email && profile.Phone == "0900000000"
+            && profile.DateOfBirth == new DateOnly(2000, 2, 3) && profile.IdNumber == "001234567890"), default);
+        var profiles = new ClaimedRunnerProfileQuery(db);
+        Assert.Equal("001234567890", (await profiles.GetAsync(recipient.Id))!.IdNumber);
+        Assert.Null(await profiles.GetAsync(owner));
+        Assert.Null(await profiles.GetAsync(wrong.Id));
+        updated.SuspendTicket(owner, "Đối chiếu", DateTime.UtcNow);
+        await db.SaveChangesAsync();
+        Assert.Null(await profiles.GetAsync(recipient.Id));
 
         static User CreateAccount(string username, string email, bool verified)
         {

@@ -74,6 +74,15 @@ public static class PositioningModule
             return code is null ? Results.Forbid() : Results.Ok(code);
         }).WithSummary("BTC lấy mã QR check-in nhân sự hiện tại (đổi mỗi 60 giây).");
 
+        events.MapGet("/staff-check-ins", async (Guid eventId, ICurrentUserAccessor user, HttpContext context,
+            ISender sender, CancellationToken ct) =>
+        {
+            if (user.UserId is not Guid userId) return Results.Forbid();
+            context.Response.Headers.CacheControl = "no-store";
+            var list = await sender.Send(new ListStaffCheckInsQuery(eventId, userId), ct);
+            return list is null ? Results.Forbid() : Results.Ok(list);
+        }).WithSummary("BTC xem nhân sự đang check-in QR (ai không có trong danh sách là chưa check-in).");
+
         events.MapPost("/check-in", async (Guid eventId, StaffCheckInBody body, ICurrentUserAccessor user,
             ISender sender, CancellationToken ct) =>
         {

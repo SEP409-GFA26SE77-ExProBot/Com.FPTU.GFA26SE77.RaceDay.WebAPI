@@ -107,21 +107,8 @@ public sealed class CheckInRegistrationCommandHandler(
                  && captured.ToUniversalTime() >= now - MaxCapturedAge
             ? DateTime.SpecifyKind(captured.ToUniversalTime(), DateTimeKind.Utc)
             : now;
-        if (reg.RequiresTicketClaim)
-        {
-            if (!request.ConfirmPresence || request.ProxyName is not null || request.ProxyIdNumber is not null)
-                throw new DomainException("Cần xác nhận VĐV có mặt bằng giao diện check-in mới.");
-            if (race.Status == RaceEventStatus.Cancelled)
-                throw new DomainException("Giải đã hủy.");
-            var marked = reg.ConfirmPresence(userId, at);
-            if (marked)
-                await unitOfWork.SaveChangesAsync(cancellationToken);
-            var course = race.GetDistance(reg.DistanceId);
-            return new CheckInResultDto(reg.Id, reg.EventId, reg.BibNumber!, reg.FullName,
-                RegistrationDtoMapper.ToApiStatus(reg.Status), reg.PresentAtUtc!.Value, !marked,
-                course.Name, course.DistanceKm, reg.ShirtType, reg.ShirtSize, reg.ShirtColor,
-                KitCollectedAtUtc: reg.KitCollectedAtUtc, GroupId: reg.GroupId, IsProxy: reg.IsProxy, RequiresTicketClaim: true);
-        }
+        if (race.Status == RaceEventStatus.Cancelled)
+            throw new DomainException("Giải đã hủy.");
 
         var window = KitPickupPolicy.Resolve(race);
         var outside = !window.Contains(at);
@@ -188,7 +175,8 @@ public sealed class CheckInRegistrationCommandHandler(
             reg.KitOutsideWindowReason,
             reg.KitCollectedAtUtc,
             reg.GroupId,
-            reg.IsProxy);
+            reg.IsProxy,
+            reg.RequiresTicketClaim);
     }
 
     internal static async Task<EventRegistration> ResolveRegistrationAsync(

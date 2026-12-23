@@ -27,8 +27,9 @@ public sealed record StaffStationAssignment(string StationId, string? StationLab
 /// </summary>
 public sealed class EventStaffMember : AggregateRoot
 {
-    /// <summary>Mỗi nhân sự chỉ một vị trí mỗi giải (cả Photographer).</summary>
-    public const int MaxPhotographerStations = 1;
+    /// <summary>Photographer: 1 vị trí chính + tối đa 4 vị trí phụ (checkpoint cùng cự ly).</summary>
+    public const int MaxPhotographerStations = 5;
+    /// <summary>Race staff: đúng 1 vị trí.</summary>
     public const int MaxRaceStaffStations = 1;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -46,7 +47,13 @@ public sealed class EventStaffMember : AggregateRoot
     public string? StationId { get; private set; }
     public string? StationLabel { get; private set; }
 
-    /// <summary>jsonb: [{ "stationId", "stationLabel" }]. Tối đa 1 phần tử.</summary>
+    /// <summary>
+    /// Cự ly nhân sự phụ trách. Mỗi phân công chỉ thuộc 1 cự ly; mọi checkpoint (chính và phụ) phải thuộc cự ly này.
+    /// NULL = chưa gán cự ly (dữ liệu cũ hoặc chưa chọn).
+    /// </summary>
+    public Guid? DistanceId { get; private set; }
+
+    /// <summary>jsonb: [{ "stationId", "stationLabel" }]. Phần tử đầu là vị trí chính, sau đó là vị trí phụ (Photographer).</summary>
     public string StationsJson { get; private set; } = "[]";
 
     public DateTime CreatedAtUtc { get; private set; }
@@ -79,7 +86,8 @@ public sealed class EventStaffMember : AggregateRoot
     public static EventStaffMember Assign(
         Guid eventId,
         OrganizerStaff profile,
-        IReadOnlyList<StaffStationAssignment>? stations = null)
+        IReadOnlyList<StaffStationAssignment>? stations = null,
+        Guid? distanceId = null)
     {
         if (eventId == Guid.Empty)
         {
@@ -102,7 +110,7 @@ public sealed class EventStaffMember : AggregateRoot
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
-        member.AssignStations(stations ?? []);
+        member.AssignStations(stations ?? [], distanceId);
         return member;
     }
 
@@ -112,8 +120,12 @@ public sealed class EventStaffMember : AggregateRoot
         AssignStations(BuildInitial(stationId, stationLabel));
     }
 
-    /// <summary>Thay vị trí. Mọi vai trò tối đa 1 vị trí.</summary>
-    public void AssignStations(IReadOnlyList<StaffStationAssignment>? stations)
+    /// <summary>
+    /// Thay cự ly và vị trí. Phần tử đầu là vị trí chính (checkpoint hoặc nhiệm vụ), các phần tử sau là
+    /// vị trí phụ của Photographer (chỉ checkpoint). Mọi checkpoint phải thuộc cùng một cự ly.
+    /// <paramref name="distanceId"/> null: suy ra từ checkpoint, nếu chỉ có nhiệm vụ thì giữ cự ly hiện tại.
+    /// </summary>
+    public void AssignStations(IReadOnlyList<StaffStationAssignment>? stations, Guid? distanceId = null)
     {
         if (Status == EventStaffStatus.Revoked)
         {
@@ -121,12 +133,42 @@ public sealed class EventStaffMember : AggregateRoot
         }
 
         var normalized = NormalizeStationList(stations);
-        var max = Role == EventStaffRole.Photographer ? MaxPhotographerStations : MaxRaceStaffStations;
-        if (normalized.Count > max)
+        if (Role != EventStaffRole.Photographer && normalized.Count > MaxRaceStaffStations)
         {
             throw new DomainException("Mỗi nhân sự chỉ được gán 1 vị trí trong một giải.");
         }
 
+        if (normalized.Count > MaxPhotographerStations)
+        {
+            throw new DomainException(
+                $"Photographer tối đa 1 vị trí chính và {MaxPhotographerStations - 1} vị trí phụ.");
+        }
+
+        if (normalized.Skip(1).Any(s => MapStationDistance(s.StationId) is null))
+        {
+            throw new DomainException("Vị trí phụ phải là checkpoint trong cự ly được gán.");
+        }
+
+        var mapDistances = normalized
+            .Select(s => MapStationDistance(s.StationId))
+            .Where(d => d is not null)
+            .Select(d => d!.Value)
+            .Distinct()
+            .ToList();
+        if (mapDistances.Count > 1)
+        {
+            throw new DomainException("Mỗi nhân sự chỉ được gán trong 1 cự ly.");
+        }
+
+        var resolved = distanceId is { } d0 && d0 != Guid.Empty
+            ? d0
+            : mapDistances.Count == 1 ? mapDistances[0] : DistanceId;
+        if (mapDistances.Count == 1 && mapDistances[0] != resolved)
+        {
+            throw new DomainException("Checkpoint không thuộc cự ly được gán cho nhân sự.");
+        }
+
+        DistanceId = resolved;
         StationsJson = JsonSerializer.Serialize(normalized, JsonOpts);
         var primary = normalized.FirstOrDefault();
         StationId = primary?.StationId;
@@ -147,12 +189,23 @@ public sealed class EventStaffMember : AggregateRoot
         var next = current
             .Where(s => !s.StationId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (next.Count == current.Count)
+        var ownsDistance = DistanceId == distanceId;
+        if (next.Count == current.Count && !ownsDistance)
         {
             return false;
         }
 
-        AssignStations(next);
+        if (ownsDistance)
+        {
+            // Cự ly bị xoá: bỏ cự ly và mọi vị trí (vị trí phụ không đứng một mình được).
+            DistanceId = null;
+            next = [];
+        }
+
+        StationsJson = JsonSerializer.Serialize(next, JsonOpts);
+        StationId = next.FirstOrDefault()?.StationId;
+        StationLabel = next.FirstOrDefault()?.StationLabel;
+        UpdatedAtUtc = DateTime.UtcNow;
         return true;
     }
 
@@ -261,6 +314,18 @@ public sealed class EventStaffMember : AggregateRoot
         {
             return [];
         }
+    }
+
+    /// <summary>Cự ly của checkpoint dạng <c>map:{distanceId}:{checkpointId}</c>; nhiệm vụ (duty:…) trả null.</summary>
+    public static Guid? MapStationDistance(string? stationId)
+    {
+        if (string.IsNullOrWhiteSpace(stationId))
+        {
+            return null;
+        }
+
+        var parts = stationId.Trim().Split(':', 3);
+        return parts.Length == 3 && parts[0] == "map" && Guid.TryParse(parts[1], out var id) ? id : null;
     }
 
     private static string? NormalizeStationId(string? stationId)

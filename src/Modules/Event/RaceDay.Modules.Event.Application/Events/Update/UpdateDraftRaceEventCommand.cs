@@ -87,6 +87,11 @@ public sealed class UpdateDraftRaceEventCommandHandler(
             throw new DomainException("Bạn không phải chủ giải này.");
         }
 
+        if (request.Name is not null && !string.IsNullOrWhiteSpace(request.Name))
+        {
+            await RaceEventNames.EnsureAvailableAsync(events, request.Name, race.Id, cancellationToken);
+        }
+
         var hasScalarPatch =
             request.Name is not null
             || request.Tagline is not null

@@ -24,8 +24,11 @@ public static class DependencyInjection
 
         services.AddScoped<IPhotoAssetRepository, PhotoAssetRepository>();
         services.AddScoped<IPhotoDisputeRepository, PhotoDisputeRepository>();
+        services.AddScoped<IPhotoOcrConfigRepository, PhotoOcrConfigRepository>();
         services.AddScoped<IPhotoUnitOfWork, PhotoUnitOfWork>();
-        services.AddSingleton<IPhotoOcrSettings, PhotoOcrSettings>();
+        services.AddSingleton<PhotoOcrSettings>();
+        services.AddSingleton<IPhotoOcrSettings>(sp => sp.GetRequiredService<PhotoOcrSettings>());
+        services.AddSingleton<IPhotoOcrSettingsCache>(sp => sp.GetRequiredService<PhotoOcrSettings>());
 
         var ocrBase = configuration["Photo:Ocr:BaseUrl"];
         services.AddHttpClient<IOcrClient, OcrClient>(client =>
@@ -62,7 +65,23 @@ public sealed class PhotoDataSeeder(
         try
         {
             await db.Database.MigrateAsync(cancellationToken);
-            logger.LogInformation("Photo schema migrated.");
+            var cfgRepo = scope.ServiceProvider.GetRequiredService<IPhotoOcrConfigRepository>();
+            var settings = scope.ServiceProvider.GetRequiredService<IPhotoOcrSettings>();
+            var cache = scope.ServiceProvider.GetRequiredService<IPhotoOcrSettingsCache>();
+
+            var cfg = await cfgRepo.GetSingletonAsync(cancellationToken);
+            if (cfg is null)
+            {
+                cfg = Domain.PhotoOcrConfig.CreateDefault(
+                    settings.ThresholdAuto,
+                    settings.ThresholdReviewMin,
+                    settings.WorkerMaxParallel);
+                await cfgRepo.AddAsync(cfg, cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            cache.ApplySnapshot(cfg);
+            logger.LogInformation("Photo schema migrated and OCR config loaded.");
         }
         catch (Exception ex)
         {

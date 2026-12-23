@@ -11,4 +11,12 @@ public interface IFileStorage
         CancellationToken cancellationToken = default);
 }
 
+public interface IPrivateFileStorage
+{
+    Task PutAsync(string key, byte[] data, string mime, CancellationToken ct);
+    Task<string?> DigestAsync(string key, CancellationToken ct);
+    string SignGet(string key);
+    Task DeleteAsync(string key, CancellationToken ct);
+}
+
 public sealed record StoredFile(string FileName, string FileUrl, string ContentType, long SizeBytes);

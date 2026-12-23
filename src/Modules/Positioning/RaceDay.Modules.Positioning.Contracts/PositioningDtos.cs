@@ -7,6 +7,9 @@ public sealed record PositionReceipt(string ZoneStatus, string? BroomCheckpoint 
 {
     /// <summary>Staff has not checked in by QR; the sample was not recorded.</summary>
     public static readonly PositionReceipt NotCheckedIn = new("not-checked-in");
+
+    /// <summary>Broom wagon: the sample was recorded (live map, checkpoints) but no zone is checked.</summary>
+    public const string NotZoneChecked = "not-zone-checked";
 }
 
 public sealed record LiveStaffStation(string Id, string? Label);
