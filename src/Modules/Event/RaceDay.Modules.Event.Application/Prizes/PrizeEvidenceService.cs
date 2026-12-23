@@ -106,7 +106,8 @@ public sealed class PrizeEvidenceService(
         }
 
         var files = await store.FindByUrlsAsync(urls.ToArray(), ct);
-        if (files.Count != urls.Count || !urls.SetEquals(files.Select(f => f.FileUrl))) throw Invalid();
+        if (files.Count != urls.Count || !urls.SetEquals(files.Select(f => f.FileUrl ?? throw Invalid())))
+            throw Invalid();
         if (files.Any(f => f.UploaderId != user.UserId || f.AwardId != award.Id)) throw Denied();
         if (files.Any(f => f.Purpose != purpose || f.AttachedAtUtc != null)) throw Invalid();
         if (files.Any(f => f.Attempt != award.NotReceivedCount + 1))

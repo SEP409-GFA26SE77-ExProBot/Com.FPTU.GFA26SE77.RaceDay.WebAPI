@@ -56,6 +56,7 @@ public sealed class LocalFileStorage(
 /// </summary>
 public sealed class CloudflareR2FileStorage : IFileStorage, IPrivateFileStorage, IDisposable
 {
+    private readonly IConfiguration _configuration;
     private readonly ILogger<CloudflareR2FileStorage> _logger;
     private readonly Lazy<IAmazonS3> _client;
     private readonly string _bucket;
@@ -65,6 +66,7 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IPrivateFileStorage,
         IConfiguration configuration,
         ILogger<CloudflareR2FileStorage> logger)
     {
+        _configuration = configuration;
         _logger = logger;
         _bucket = configuration["Storage:R2:Bucket"]
             ?? throw new InvalidOperationException("Storage:R2:Bucket missing.");

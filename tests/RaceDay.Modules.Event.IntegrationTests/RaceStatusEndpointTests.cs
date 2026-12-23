@@ -15,6 +15,7 @@ using NSubstitute;
 using RaceDay.Modules.Event.Api;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Infrastructure.Events;
+using RaceDay.Modules.Event.Infrastructure.Persistence;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Web;
@@ -33,6 +34,8 @@ public class RaceStatusEndpointTests
         builder.Services.AddSingleton(mediator);
         builder.Services.AddSingleton(Substitute.For<IFileStorage>());
         // Other event endpoints take these as services; without them minimal APIs infer a body and refuse to build.
+        builder.Services.AddDbContext<EventDbContext>();
+        builder.Services.AddSingleton(Substitute.For<IKitPhotoStorage>());
         builder.Services.AddSingleton(Substitute.For<IRaceEventRepository>());
         builder.Services.AddSingleton(Substitute.For<ILeaderboardPdfService>());
         configure?.Invoke(builder.Services);
