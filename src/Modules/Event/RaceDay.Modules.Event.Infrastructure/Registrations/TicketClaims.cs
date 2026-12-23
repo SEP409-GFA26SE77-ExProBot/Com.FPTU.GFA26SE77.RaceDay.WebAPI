@@ -17,6 +17,7 @@ using RaceDay.Modules.Iam.Application.Abstractions;
 using RaceDay.Modules.Iam.Application.Auth.Register;
 using RaceDay.Modules.Iam.Application.Users;
 using RaceDay.Modules.Iam.Domain.Users;
+using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -40,7 +41,9 @@ public sealed class TicketClaims(EventDbContext db, IUserRepository accounts, IC
         var reg = await ReadAsync(token, ct);
         if (reg.ParticipantUserId.HasValue) throw new DomainException("Vé đã được nhận.");
         await mediator.Send(new RegisterUserCommand(reg.RecipientEmailNormalized!, username, password,
-            reg.FullName, null, null, GenderDto.Unknown) { InvitationOnly = true }, ct);
+            reg.FullName, reg.Phone, reg.DateOfBirth,
+            Enum.TryParse<GenderDto>(reg.Gender, true, out var gender) && Enum.IsDefined(gender)
+                ? gender : GenderDto.Unknown) { InvitationOnly = true }, ct);
     }
 
     public async Task<Guid> AcceptAsync(string token, CancellationToken ct)
@@ -51,19 +54,22 @@ public sealed class TicketClaims(EventDbContext db, IUserRepository accounts, IC
         if (account is not { EmailVerified: true, Status: UserStatus.Active }
             || TicketClaimPolicy.Normalize(account.Email) != reg.RecipientEmailNormalized)
             throw new DomainException("Hãy đăng nhập bằng tài khoản có email đã xác thực khớp với lời mời.");
-        if (reg.ParticipantUserId == actor) return reg.Id;
-
-        reg.ClaimTicket(actor, DateTime.UtcNow);
-        try
+        if (reg.ParticipantUserId != actor)
         {
-            await SaveAsync(ct);
+            reg.ClaimTicket(actor, DateTime.UtcNow);
+            try
+            {
+                await SaveAsync(ct);
+            }
+            catch (DomainException e) when (e.Code == "ticket_changed")
+            {
+                db.ChangeTracker.Clear();
+                reg = await ReadAsync(token, ct);
+                if (reg.ParticipantUserId != actor) throw;
+            }
         }
-        catch (DomainException e) when (e.Code == "ticket_changed")
-        {
-            db.ChangeTracker.Clear();
-            reg = await ReadAsync(token, ct);
-            if (reg.ParticipantUserId != actor) throw;
-        }
+        await accounts.FillMissingProfileAsync(actor, new ClaimedRunnerProfile(
+            reg.RecipientEmailNormalized!, reg.FullName, reg.Phone, reg.DateOfBirth, reg.Gender, reg.IdNumber), ct);
         return reg.Id;
     }
 

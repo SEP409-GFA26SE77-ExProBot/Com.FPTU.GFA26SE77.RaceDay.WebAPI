@@ -47,15 +47,21 @@ public static class DependencyInjection
         services.AddScoped<IOrganizerStaffRepository, OrganizerStaffRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeDisputeReader, PrizeDisputeReader>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
         services.AddScoped<IEventPrizeRepository, EventPrizeRepository>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeEvidenceStore, PrizeEvidenceStore>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.PrizeEvidenceService>();
         services.AddScoped<IEventPrizeAwardRepository, EventPrizeAwardRepository>();
         services.AddScoped<IRecentJoinedEventQuery, RaceDay.Modules.Event.Infrastructure.Events.RecentJoinedEventQuery>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<PackagePricingService>();
         services.AddScoped<IEventUnitOfWork, EventUnitOfWork>();
         services.AddScoped<Registrations.TicketClaims>();
+        services.AddScoped<RaceDay.Modules.Iam.Contracts.Profiles.IClaimedRunnerProfileQuery,
+            Registrations.ClaimedRunnerProfileQuery>();
         services.AddHostedService<Registrations.TicketClaimEmailWorker>();
+        services.AddHostedService<Registrations.ExpiredKitPhotoWorker>();
         services.AddScoped<INotificationDispatchStore, EfNotificationDispatchStore>();
         services.AddScoped<IUserNotificationRepository, EfUserNotificationRepository>();
         services.AddScoped<RaceNotificationService>();

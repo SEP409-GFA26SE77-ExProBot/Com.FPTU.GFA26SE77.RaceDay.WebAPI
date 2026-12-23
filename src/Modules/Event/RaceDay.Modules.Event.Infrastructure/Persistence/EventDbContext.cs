@@ -371,7 +371,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.QuotedPhaseKey).HasMaxLength(64);
             entity.Property(x => x.QuotedPhaseName).HasMaxLength(120);
 
-            entity.Property(x => x.CheckedInAtUtc);
+            entity.Property(x => x.CheckedInAtUtc).IsConcurrencyToken();
             entity.Property(x => x.CheckedInByUserId);
             entity.Property(x => x.KitProxyName).HasMaxLength(EventRegistration.KitProxyNameMaxLength);
             entity.Property(x => x.KitProxyIdNumber).HasMaxLength(30);
@@ -379,6 +379,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.StartedAtUtc);
             entity.Property(x => x.StartChipAtUtc);
             entity.Property(x => x.KitCollectedAtUtc);
+            entity.HasIndex(x => x.KitPhotoExpiresAtUtc);
             entity.Property(x => x.KitCollectedByUserId);
             entity.Property(x => x.KitNotReceivedReportedAtUtc);
             entity.Property(x => x.KitNotReceivedNote).HasMaxLength(EventRegistration.KitReasonMaxLength);
@@ -398,7 +399,6 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.RecipientEmailNormalized).HasMaxLength(100);
             entity.Property(x => x.TicketRevision).IsConcurrencyToken();
             entity.Property(x => x.ParticipantUserId).IsConcurrencyToken();
-            entity.Property(x => x.PresentAtUtc).IsConcurrencyToken();
             entity.Property(x => x.KitCollectedAtUtc).IsConcurrencyToken();
             const string active = "\"Status\" NOT IN ('Rejected', 'Cancelled')";
             entity.HasIndex(x => new { x.EventId, x.RecipientEmailNormalized }).IsUnique()
@@ -845,9 +845,26 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
         });
 
         // VĐV trúng giải + trạng thái trao thưởng (tạo khi công bố kết quả cự ly)
+        modelBuilder.Entity<PrizeEvidence>(entity =>
+        {
+            entity.ToTable("prize_evidence");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.AttachedAtUtc).IsConcurrencyToken();
+            entity.HasOne<EventPrizeAward>().WithMany(x => x.Evidence).HasForeignKey(x => x.AwardId);
+            entity.HasIndex(x => new { x.AwardId, x.Attempt });
+            entity.HasIndex(x => x.FileUrl).IsUnique();
+            entity.HasOne<PrizeEvidenceContent>().WithOne().HasForeignKey<PrizeEvidenceContent>(x => x.Id);
+        });
+        modelBuilder.Entity<PrizeEvidenceContent>().ToTable("prize_evidence_content");
+
         modelBuilder.Entity<EventPrizeAward>(entity =>
         {
             entity.ToTable("event_prize_awards");
+            entity.Ignore(x => x.CurrentAttempt);
+            entity.Property(x => x.Status).IsConcurrencyToken();
+            entity.Property(x => x.NotReceivedCount).IsConcurrencyToken();
+            entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.Gender).HasConversion<string>().HasMaxLength(10);
