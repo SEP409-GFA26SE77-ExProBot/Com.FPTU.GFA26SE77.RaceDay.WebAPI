@@ -2,11 +2,25 @@ using System.Text.RegularExpressions;
 
 namespace RaceDay.Modules.Photo.Application.Photos;
 
+public sealed record BibFusionParameters(
+    double WeightModel = BibConfidenceFusion.WeightModel,
+    double WeightMatch = BibConfidenceFusion.WeightMatch,
+    double MatchAutoMin = BibConfidenceFusion.MatchAutoMin,
+    double MatchReviewMin = BibConfidenceFusion.MatchReviewMin,
+    double AmbiguousPenalty = BibConfidenceFusion.AmbiguousPenalty,
+    double AmbiguousDelta = BibConfidenceFusion.AmbiguousDelta,
+    double ReportSoftCap = BibConfidenceFusion.ReportSoftCap,
+    double MatchBoostMax = BibConfidenceFusion.MatchBoostMax)
+{
+    public static readonly BibFusionParameters Default = new();
+}
+
 /// <summary>
 /// Strongest roster-aware confidence:
-/// final = 0.7 × model + 0.3 × match − penalty.
+/// final = w_model × model + w_match × match − penalty (default 0.7 × model + 0.3 × match − 0.08).
 /// Exact/full token → Matched path; fuzzy/partial → Review; weak → drop.
 /// Không đoán số bị che thành full bib (partial chỉ review nếu đủ giống).
+/// Các tham số được nạp động từ cấu hình hệ thống của Admin (PhotoOcrConfig).
 /// </summary>
 public static class BibConfidenceFusion
 {
@@ -30,26 +44,41 @@ public static class BibConfidenceFusion
     public const double MatchBoostMax = 0.04;
 
     public static double Fuse(double modelConfidence, double matchScore, bool ambiguous)
+        => Fuse(modelConfidence, matchScore, ambiguous, BibFusionParameters.Default);
+
+    public static double Fuse(
+        double modelConfidence,
+        double matchScore,
+        bool ambiguous,
+        BibFusionParameters? parameters)
     {
+        var p = parameters ?? BibFusionParameters.Default;
         var model = Math.Clamp(modelConfidence, 0, 1);
         if (model >= 0.999)
         {
-            model = 0.95;
+            model = p.ReportSoftCap;
         }
 
         var match = Math.Clamp(matchScore, 0, 1);
-        var final = WeightModel * model + WeightMatch * match
-                    - (ambiguous ? AmbiguousPenalty : 0);
-        // Match chỉ được nâng tối đa +4pp so với model — tránh 0.98 model + exact → 0.99
-        final = Math.Min(final, model + MatchBoostMax);
-        return Math.Clamp(Math.Round(final, 4), 0, ReportSoftCap);
+        var final = p.WeightModel * model + p.WeightMatch * match
+                    - (ambiguous ? p.AmbiguousPenalty : 0);
+        // Match chỉ được nâng tối đa +MatchBoostMax (mặc định +4pp) so với model — tránh overconfidence giả tạo.
+        final = Math.Min(final, model + p.MatchBoostMax);
+        return Math.Clamp(Math.Round(final, 4), 0, p.ReportSoftCap);
     }
 
     /// <summary>
     /// Best roster bib for an OCR token, with continuous match score.
     /// </summary>
     public static MatchHit? FindBest(string? ocrToken, IReadOnlySet<string> roster)
+        => FindBest(ocrToken, roster, BibFusionParameters.Default);
+
+    public static MatchHit? FindBest(
+        string? ocrToken,
+        IReadOnlySet<string> roster,
+        BibFusionParameters? parameters)
     {
+        var p = parameters ?? BibFusionParameters.Default;
         var cand = NormalizeAlnum(ocrToken);
         if (cand.Length == 0 || roster.Count == 0)
         {
@@ -81,15 +110,15 @@ public static class BibConfidenceFusion
 
         scored.Sort((a, b) => b.Score.CompareTo(a.Score));
         var best = scored[0];
-        if (best.Score < MatchReviewMin)
+        if (best.Score < p.MatchReviewMin)
         {
             return null;
         }
 
         var ambiguous = false;
         if (scored.Count > 1
-            && scored[1].Score >= MatchReviewMin
-            && best.Score - scored[1].Score < AmbiguousDelta
+            && scored[1].Score >= p.MatchReviewMin
+            && best.Score - scored[1].Score < p.AmbiguousDelta
             && !string.Equals(scored[1].Orig, best.Orig, StringComparison.OrdinalIgnoreCase))
         {
             ambiguous = true;
