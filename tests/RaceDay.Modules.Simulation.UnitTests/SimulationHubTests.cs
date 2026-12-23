@@ -171,6 +171,11 @@ public class SimulationHubTests
             Assert.Equal(created.RunId, rejoined.RunId);
             Assert.Equal(1, rejoined.Generation);
             Assert.Equal(latestBeforeDrop, rejoined.Version);
+            var rejoinedAthlete = Assert.Single(rejoined.Athletes);
+            Assert.Equal(2, rejoinedAthlete.TotalCheckpointCount);
+            Assert.Equal(rejoinedAthlete.Splits.Count, rejoinedAthlete.PassedCheckpointCount);
+            Assert.True(rejoinedAthlete.ProgressPercentage >= 0);
+            Assert.True(rejoinedAthlete.RemainingKm >= 0);
             await connection.InvokeAsync("LeaveRun", created.RunId);
             await connection.StopAsync();
 

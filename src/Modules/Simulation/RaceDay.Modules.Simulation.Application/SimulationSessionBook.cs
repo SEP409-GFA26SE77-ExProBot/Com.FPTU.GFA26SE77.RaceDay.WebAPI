@@ -687,26 +687,45 @@ public sealed partial class SimulationSessionBook
     private SimulationSnapshotDto Build(Session session)
     {
         var view = session.Engine.Capture();
-        var athletes = view.Athletes.Select(athlete => new SimulationAthleteDto(
-            athlete.RegistrationId,
-            athlete.Bib,
-            athlete.FullName,
-            athlete.ChipId,
-            athlete.BaseKmh,
-            athlete.SpeedKmh,
-            athlete.CourseKm,
-            athlete.Motion.ToString(),
-            athlete.Sos,
-            athlete.ValidFinish && athlete.Motion is not (AthleteMotion.Dnf or AthleteMotion.Dns or AthleteMotion.Dq),
-            athlete.ValidFinish && athlete.Motion is not (AthleteMotion.Dnf or AthleteMotion.Dns or AthleteMotion.Dq) && athlete.FinishSimSeconds is double seconds
-                ? SimulationClockMath.RoundSeconds(seconds)
-                : null,
-            athlete.FinishSimSeconds,
-            athlete.Splits.Select(split => new SimulationSplitDto(
-                split.CheckpointId,
-                split.Name,
-                split.Km,
-                SimulationClockMath.MicrosToSeconds(split.SimMicros))).ToList())).ToList();
+        var athletes = view.Athletes.Select(athlete =>
+        {
+            var progress = SimulationAthleteProgressCalculator.Compute(
+                athlete.CourseKm,
+                athlete.SpeedKmh,
+                athlete.Motion,
+                view.Phase,
+                session.DistanceKm,
+                session.Checkpoints,
+                athlete.Splits,
+                athlete.NextIndex);
+            return new SimulationAthleteDto(
+                athlete.RegistrationId,
+                athlete.Bib,
+                athlete.FullName,
+                athlete.ChipId,
+                athlete.BaseKmh,
+                athlete.SpeedKmh,
+                athlete.CourseKm,
+                athlete.Motion.ToString(),
+                athlete.Sos,
+                athlete.ValidFinish && athlete.Motion is not (AthleteMotion.Dnf or AthleteMotion.Dns or AthleteMotion.Dq),
+                athlete.ValidFinish && athlete.Motion is not (AthleteMotion.Dnf or AthleteMotion.Dns or AthleteMotion.Dq) && athlete.FinishSimSeconds is double seconds
+                    ? SimulationClockMath.RoundSeconds(seconds)
+                    : null,
+                athlete.FinishSimSeconds,
+                athlete.Splits.Select(split => new SimulationSplitDto(
+                    split.CheckpointId,
+                    split.Name,
+                    split.Km,
+                    SimulationClockMath.MicrosToSeconds(split.SimMicros))).ToList(),
+                progress.ProgressPercentage,
+                progress.RemainingKm,
+                progress.PaceMinutesPerKm,
+                progress.PassedCheckpointCount,
+                progress.TotalCheckpointCount,
+                progress.LastCheckpointId,
+                progress.NextCheckpointId);
+        }).ToList();
 
         var ranking = athletes
             .Where(athlete => athlete.ValidFinish && athlete.FinishSimSeconds is not null && athlete.ResultSeconds is not null)

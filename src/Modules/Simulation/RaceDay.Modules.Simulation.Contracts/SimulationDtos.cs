@@ -41,7 +41,14 @@ public sealed record SimulationAthleteDto(
     bool ValidFinish,
     long? ResultSeconds,
     double? FinishSimSeconds,
-    IReadOnlyList<SimulationSplitDto> Splits);
+    IReadOnlyList<SimulationSplitDto> Splits,
+    double ProgressPercentage = 0,
+    double RemainingKm = 0,
+    double? PaceMinutesPerKm = null,
+    int PassedCheckpointCount = 0,
+    int TotalCheckpointCount = 0,
+    string? LastCheckpointId = null,
+    string? NextCheckpointId = null);
 
 public sealed record SimulationRankDto(
     int Rank,

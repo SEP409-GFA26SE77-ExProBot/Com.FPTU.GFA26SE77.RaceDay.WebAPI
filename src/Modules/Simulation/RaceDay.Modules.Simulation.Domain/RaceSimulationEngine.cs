@@ -304,6 +304,7 @@ public sealed class RaceSimulationEngine
                 FinishSimSeconds = athlete.FinishSimMicros is long micros
                     ? SimulationClockMath.MicrosToSeconds(micros)
                     : null,
+                NextIndex = athlete.NextIndex,
                 Splits = athlete.Splits.ToList()
             }).ToList(),
             Log = _log.ToList()
