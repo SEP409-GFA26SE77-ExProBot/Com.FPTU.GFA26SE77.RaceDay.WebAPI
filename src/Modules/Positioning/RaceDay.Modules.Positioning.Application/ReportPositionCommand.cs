@@ -98,9 +98,17 @@ public sealed class ReportPositionCommandHandler(
             : null;
         var sample = new PositionSample(point, accuracy, capturedAt);
         var recorded = await tracker.RecordAsync(request.EventId, request.UserId, sample, alertZone, cancellationToken);
+        var zoneStatus = zoned.Length == 0 && assignments.Length > 0 ? PositionReceipt.NotZoneChecked
+            : nearestAssignment is null ? "unconfigured" : outside switch
+            {
+                true => "outside",
+                false => "inside",
+                null => "uncertain"
+            };
         if (recorded.Accepted && assignments.Length > 0 && capturedAt >= now - ListLiveStaffPositionsQueryHandler.LiveSampleAge)
         {
-            events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(request.UserId, assignments, sample));
+            events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(
+                request.UserId, assignments, sample, PhotographerZone.LiveGps, zoneStatus));
         }
         if (recorded.BecameOutside && nearestAssignment is not null)
         {
@@ -131,13 +139,7 @@ public sealed class ReportPositionCommandHandler(
             }
         }
 
-        return new PositionReceipt(zoned.Length == 0 && assignments.Length > 0 ? PositionReceipt.NotZoneChecked
-            : nearestAssignment is null ? "unconfigured" : outside switch
-        {
-            true => "outside",
-            false => "inside",
-            null => "uncertain"
-        }, broomCheckpoint);
+        return new PositionReceipt(zoneStatus, broomCheckpoint);
     }
 
     /// <summary>Course checkpoints (not the start) within <see cref="BroomArrivalRadiusMeters"/>, on every distance.</summary>

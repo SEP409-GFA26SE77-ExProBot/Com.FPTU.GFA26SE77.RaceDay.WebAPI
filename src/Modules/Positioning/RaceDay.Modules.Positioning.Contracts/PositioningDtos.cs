@@ -19,9 +19,11 @@ public sealed record LiveStaffPosition(
     string Name,
     IReadOnlyList<string> Roles,
     IReadOnlyList<LiveStaffStation> Stations,
-    double Latitude,
-    double Longitude,
-    DateTimeOffset CapturedAtUtc);
+    double? Latitude,
+    double? Longitude,
+    DateTimeOffset? CapturedAtUtc,
+    string ZoneStatus = "unavailable",
+    string GpsStatus = "missing");
 
 public sealed record LiveStaffPositionPage(IReadOnlyList<LiveStaffPosition> Items, int? NextOffset);
 

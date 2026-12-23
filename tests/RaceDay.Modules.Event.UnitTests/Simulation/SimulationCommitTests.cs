@@ -16,6 +16,8 @@ public class SimulationCommitTests
     private readonly Guid _distanceId = Guid.Parse("22222222-2222-2222-2222-222222222222");
     private readonly Guid _registrationId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1");
     private readonly DateTime _start = new(2026, 11, 7, 6, 30, 0, DateTimeKind.Utc);
+    private readonly Guid _runId = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1");
+    private readonly FakeHistory _history = new();
 
     [Theory]
     [InlineData(0.5, 1)]
@@ -89,7 +91,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Flag_off_or_missing_zone_writes_nothing()
     {
-        var writer = new FakeWriter();
+        var writer = new FakeAtomicWriter();
         var off = Committer(writer, enabled: false, zone: "UTC");
         var refused = await off.CommitAsync(Command(10));
         Assert.False(refused.Accepted);
@@ -105,16 +107,16 @@ public class SimulationCommitTests
     [Fact]
     public async Task Permission_and_ineligible_rows_do_not_write()
     {
-        var writer = new FakeWriter();
+        var writer = new FakeAtomicWriter();
         var denied = Committer(writer, enabled: true, zone: "UTC", allow: false, admin: true);
         await Assert.ThrowsAsync<DomainException>(() => denied.CommitAsync(Command(10)));
         Assert.Equal(0, writer.Calls);
 
         var committer = Committer(writer, enabled: true, zone: "UTC");
         var already = new HashSet<Guid> { _registrationId };
-        var repeated = await committer.CommitAsync(new SimulationCommitCommand(
-            _eventId, _distanceId, [new SimulationFinishDraft(_registrationId, 10, "A0042")], already));
-        Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, repeated.Items[0].Outcome);
+        var repeated = await committer.CommitAsync(Command(10, already));
+        Assert.Equal(SimulationCommitOutcomes.Unknown, repeated.Items[0].Outcome);
+        Assert.Equal(SimulationResultCommitter.HistoryMissingReason, repeated.Items[0].Reason);
         Assert.Single(already);
         Assert.Equal(0, writer.Calls);
 
@@ -142,7 +144,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Eligible_finish_stores_rounded_seconds_and_classifies_zero_rows()
     {
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var query = new FakeQuery(Row());
         var batch = await Committer(writer, query: query).CommitAsync(Command(90.5));
         Assert.True(batch.Accepted);
@@ -170,7 +172,7 @@ public class SimulationCommitTests
     public async Task Writer_failures_are_skipped_or_unknown_without_leaking_the_exception()
     {
         var logger = new CapturingLogger();
-        var writer = new FakeWriter { Error = new DomainException("Chỉ VĐV confirmed mới finish được.") };
+        var writer = new FakeAtomicWriter { Error = new DomainException("Chỉ VĐV confirmed mới finish được.") };
         var skipped = await Committer(writer, logger: logger).CommitAsync(Command(10));
         Assert.Equal(SimulationCommitOutcomes.Skipped, skipped.Items[0].Outcome);
         Assert.Equal("Chỉ VĐV confirmed mới finish được.", skipped.Items[0].Reason);
@@ -192,7 +194,7 @@ public class SimulationCommitTests
     {
         var other = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
         var movedDistance = Guid.Parse("33333333-3333-3333-3333-333333333333");
-        var writer = new FakeWriter { Rows = 0 };
+        var writer = new FakeAtomicWriter { Rows = 0 };
         var query = new FakeQuery(Row());
         query.Rows[other] = Row(other);
         query.Sequences[_registrationId] = new Queue<SimulationRegistrationState?>(
@@ -209,8 +211,11 @@ public class SimulationCommitTests
         var batch = await Committer(writer, query: query).CommitAsync(new SimulationCommitCommand(
             _eventId,
             _distanceId,
-            [new SimulationFinishDraft(_registrationId, 10, "A0042"), new SimulationFinishDraft(other, 12, "A0042")],
-            []));
+            [FinishDraft(_registrationId, 10, "A0042"), FinishDraft(other, 12, "A0042")],
+            [],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal(2, writer.Calls);
         Assert.Equal([_registrationId, other], writer.AttemptIds);
@@ -228,14 +233,17 @@ public class SimulationCommitTests
     [Fact]
     public async Task Snapshot_bib_A0042_is_not_written_after_the_registration_changes_to_Z9000()
     {
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var query = new FakeQuery(Row() with { Bib = "Z9000" });
         var committer = Committer(writer, query: query);
         var command = new SimulationCommitCommand(
             _eventId,
             _distanceId,
-            [new SimulationFinishDraft(_registrationId, 10, "A0042")],
-            []);
+            [FinishDraft(_registrationId, 10, "A0042")],
+            [],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2);
 
         var first = await committer.CommitAsync(command);
         var second = await committer.CommitAsync(command);
@@ -252,7 +260,7 @@ public class SimulationCommitTests
     public async Task Read_failure_keeps_the_written_registration_off_the_next_writer_call()
     {
         var other = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
-        var writer = new FakeWriter();
+        var writer = new FakeAtomicWriter();
         var logger = new CapturingLogger();
         var query = new FakeQuery(Row());
         query.Rows[other] = Row(other);
@@ -263,8 +271,11 @@ public class SimulationCommitTests
         var first = await committer.CommitAsync(new SimulationCommitCommand(
             _eventId,
             _distanceId,
-            [new SimulationFinishDraft(_registrationId, 10, "A0042"), new SimulationFinishDraft(other, 12, "A0042")],
-            []));
+            [FinishDraft(_registrationId, 10, "A0042"), FinishDraft(other, 12, "A0042")],
+            [],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, first.Items[0].Outcome);
         Assert.Equal(_registrationId, first.Items[0].RegistrationId);
@@ -282,8 +293,11 @@ public class SimulationCommitTests
         var second = await committer.CommitAsync(new SimulationCommitCommand(
             _eventId,
             _distanceId,
-            [new SimulationFinishDraft(other, 12, "A0042")],
-            committed));
+            [FinishDraft(other, 12, "A0042")],
+            committed,
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal([_registrationId, other], writer.AttemptIds);
         Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, second.Items.Single().Outcome);
@@ -293,7 +307,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Unknown_write_is_reread_and_not_claimed_when_a_result_exists()
     {
-        var writer = new FakeWriter { Error = new InvalidOperationException("timeout while committing") };
+        var writer = new FakeAtomicWriter { Error = new InvalidOperationException("timeout while committing") };
         var logger = new CapturingLogger();
         var query = new FakeQuery(Row());
         var committer = Committer(writer, query: query, logger: logger);
@@ -310,14 +324,17 @@ public class SimulationCommitTests
         var second = await committer.CommitAsync(new SimulationCommitCommand(
             _eventId,
             _distanceId,
-            [new SimulationFinishDraft(_registrationId, 10, "A0042")],
+            [FinishDraft(_registrationId, 10, "A0042")],
             [],
-            [_registrationId]));
+            [_registrationId],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal(SimulationCommitOutcomes.Unknown, second.Items[0].Outcome);
         Assert.NotEqual(SimulationCommitOutcomes.CommittedThisRun, second.Items[0].Outcome);
         Assert.NotEqual(SimulationCommitOutcomes.AlreadyRecordedElsewhere, second.Items[0].Outcome);
-        Assert.Equal(SimulationResultCommitter.ResultSourceUnknownReason, second.Items[0].Reason);
+        Assert.Equal(SimulationResultCommitter.HistoryMissingReason, second.Items[0].Reason);
         Assert.Equal(0, writer.Calls);
         Assert.Empty(writer.AttemptIds);
     }
@@ -325,7 +342,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Unknown_stays_unknown_when_the_next_call_is_cancelled_before_reread()
     {
-        var writer = new FakeWriter { Error = new InvalidOperationException("timeout while committing") };
+        var writer = new FakeAtomicWriter { Error = new InvalidOperationException("timeout while committing") };
         var query = new FakeQuery(Row());
         var committer = Committer(writer, query: query);
 
@@ -340,9 +357,12 @@ public class SimulationCommitTests
             new SimulationCommitCommand(
                 _eventId,
                 _distanceId,
-                [new SimulationFinishDraft(_registrationId, 10, "A0042")],
+                [FinishDraft(_registrationId, 10, "A0042")],
                 [],
-                [_registrationId]),
+                [_registrationId],
+                RunId: _runId,
+                DistanceKm: 5,
+                ExpectedCheckpointCount: 2),
             cancelled.Token);
 
         Assert.Equal(SimulationCommitOutcomes.Unknown, second.Items.Single().Outcome);
@@ -354,12 +374,15 @@ public class SimulationCommitTests
         var third = await committer.CommitAsync(new SimulationCommitCommand(
             _eventId,
             _distanceId,
-            [new SimulationFinishDraft(_registrationId, 10, "A0042")],
+            [FinishDraft(_registrationId, 10, "A0042")],
             [],
-            [_registrationId]));
+            [_registrationId],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal(SimulationCommitOutcomes.Unknown, third.Items.Single().Outcome);
-        Assert.Equal(SimulationResultCommitter.ResultSourceUnknownReason, third.Items.Single().Reason);
+        Assert.Equal(SimulationResultCommitter.HistoryMissingReason, third.Items.Single().Reason);
         Assert.NotEqual(SimulationCommitOutcomes.CommittedThisRun, third.Items.Single().Outcome);
         Assert.NotEqual(SimulationCommitOutcomes.AlreadyRecordedElsewhere, third.Items.Single().Outcome);
         Assert.Equal(writesAfterFirst, writer.Calls);
@@ -369,7 +392,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Gun_only_running_finish_is_committed_without_touching_start_fields()
     {
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var query = new FakeQuery(Row(race: "Running", gunStarted: _start));
         var batch = await Committer(writer, query: query).CommitAsync(Command(90.4));
 
@@ -382,7 +405,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Start_scan_discovered_before_write_is_skipped_and_a_later_scan_is_not_overwritten()
     {
-        var writer = new FakeWriter { Rows = 0 };
+        var writer = new FakeAtomicWriter { Rows = 0 };
         var passages = new FakePassageWriter();
         var query = new FakeQuery(Row());
         query.Sequences[_registrationId] = new Queue<SimulationRegistrationState?>(
@@ -395,8 +418,11 @@ public class SimulationCommitTests
             new SimulationCommitCommand(
                 _eventId,
                 _distanceId,
-                [new SimulationFinishDraft(_registrationId, 10, "A0042", [new SimulationSplitDraft("cp", 8)])],
-                []));
+                [FinishDraft(_registrationId, 10, "A0042", [new SimulationSplitDraft("cp", 8)])],
+                [],
+                RunId: _runId,
+                DistanceKm: 5,
+                ExpectedCheckpointCount: 2));
 
         Assert.Equal(SimulationCommitOutcomes.Skipped, blocked.Items.Single().Outcome);
         Assert.Equal(SimulationEligibility.RealStartScanBlockedMessage, blocked.Items.Single().Reason);
@@ -412,8 +438,11 @@ public class SimulationCommitTests
             new SimulationCommitCommand(
                 _eventId,
                 _distanceId,
-                [new SimulationFinishDraft(_registrationId, 12, "A0042", [new SimulationSplitDraft("cp", 9)])],
-                []));
+                [FinishDraft(_registrationId, 12, "A0042", [new SimulationSplitDraft("cp", 9)])],
+                [],
+                RunId: _runId,
+                DistanceKm: 5,
+                ExpectedCheckpointCount: 2));
 
         Assert.Equal(1, writer.Calls);
         Assert.Equal(SimulationCommitOutcomes.Skipped, raced.Items.Single().Outcome);
@@ -426,7 +455,7 @@ public class SimulationCommitTests
     {
         var other = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
         var cancelled = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3");
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var query = new FakeQuery(Row(race: "Running", gunStarted: _start));
         query.Rows[other] = Row(other, chip: _start);
         query.Rows[cancelled] = Row(cancelled, status: "Cancelled");
@@ -435,11 +464,14 @@ public class SimulationCommitTests
             _eventId,
             _distanceId,
             [
-                new SimulationFinishDraft(_registrationId, 10, "A0042"),
-                new SimulationFinishDraft(other, 11, "A0042"),
-                new SimulationFinishDraft(cancelled, 12, "A0042")
+                FinishDraft(_registrationId, 10, "A0042"),
+                FinishDraft(other, 11, "A0042"),
+                FinishDraft(cancelled, 12, "A0042")
             ],
-            []));
+            [],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, batch.Items[0].Outcome);
         Assert.Equal(SimulationCommitOutcomes.Skipped, batch.Items[1].Outcome);
@@ -450,7 +482,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Published_leaderboard_refuses_the_batch_and_writes_no_passage()
     {
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var passages = new FakePassageWriter();
         var publication = new FakePublication(EventDistance.ResultsLockedMessage("5K"));
         var status = new DomainDecisionWriter(GunOnlyRegistration());
@@ -467,7 +499,10 @@ public class SimulationCommitTests
                         [new SimulationSplitDraft("finish", 10)],
                         new SimulationStatusDraft(Guid.NewGuid(), "DNF", "Stopped", Guid.NewGuid(), "cp", _start))
                 ],
-                []));
+                [],
+                RunId: _runId,
+                DistanceKm: 5,
+                ExpectedCheckpointCount: 2));
 
         Assert.False(batch.Accepted);
         Assert.Equal(EventDistance.ResultsLockedMessage("5K"), batch.RefusalReason);
@@ -480,7 +515,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Publish_between_check_and_update_skips_without_a_new_passage()
     {
-        var writer = new FakeWriter { Rows = 0 };
+        var writer = new FakeAtomicWriter { Rows = 0 };
         var passages = new FakePassageWriter();
         var publication = new FakePublication { LockFromCall = 2 };
         var query = new FakeQuery(Row());
@@ -489,8 +524,11 @@ public class SimulationCommitTests
             new SimulationCommitCommand(
                 _eventId,
                 _distanceId,
-                [new SimulationFinishDraft(_registrationId, 10, "A0042", [new SimulationSplitDraft("finish", 10)])],
-                []));
+                [FinishDraft(_registrationId, 10, "A0042", [new SimulationSplitDraft("finish", 10)])],
+                [],
+                RunId: _runId,
+                DistanceKm: 5,
+                ExpectedCheckpointCount: 2));
 
         Assert.True(batch.Accepted);
         Assert.Equal(SimulationCommitOutcomes.Skipped, batch.Items.Single().Outcome);
@@ -502,7 +540,7 @@ public class SimulationCommitTests
     [Fact]
     public async Task Publication_of_another_distance_does_not_block_this_commit()
     {
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var otherDistance = Guid.Parse("33333333-3333-3333-3333-333333333333");
         var publication = new FakePublication { LockedDistanceId = otherDistance };
         var batch = await Committer(writer, publication: publication).CommitAsync(Command(10));
@@ -519,7 +557,7 @@ public class SimulationCommitTests
         var other = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
         var gun = GunOnlyRegistration();
         var gunAt = gun.StartedAtUtc;
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var status = new DomainDecisionWriter(gun);
         var query = new FakeQuery(Row(other));
         query.Rows[_registrationId] = Row(race: "Running", gunStarted: gunAt);
@@ -533,9 +571,12 @@ public class SimulationCommitTests
                     10,
                     "A0042",
                     Decision: new SimulationStatusDraft(Guid.NewGuid(), "DNS", "Không xuất phát", Guid.NewGuid(), "cp-1", _start)),
-                new SimulationFinishDraft(other, 12, "A0042")
+                FinishDraft(other, 12, "A0042")
             ],
-            []));
+            [],
+            RunId: _runId,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2));
 
         Assert.Equal(SimulationCommitOutcomes.Skipped, batch.Items[0].Outcome);
         Assert.Equal(EventRegistration.SimulationDecisionBlockedMessage, batch.Items[0].Reason);
@@ -549,18 +590,15 @@ public class SimulationCommitTests
     [Fact]
     public async Task Retry_of_an_already_stored_finish_does_not_write_again()
     {
-        var writer = new FakeWriter { Rows = 1 };
+        var writer = new FakeAtomicWriter { Rows = 1 };
         var query = new FakeQuery(Row(status: "Finished", race: "Finished", result: 91, gunStarted: _start));
         var batch = await Committer(writer, query: query).CommitAsync(Command(91));
 
         Assert.Equal(SimulationCommitOutcomes.AlreadyRecordedElsewhere, batch.Items.Single().Outcome);
         Assert.Equal(0, writer.Calls);
 
-        var again = await Committer(writer, query: query).CommitAsync(new SimulationCommitCommand(
-            _eventId,
-            _distanceId,
-            [new SimulationFinishDraft(_registrationId, 91, "A0042")],
-            [_registrationId]));
+        _history.SeedActive(_runId, _registrationId, 91, _start);
+        var again = await Committer(writer, query: query).CommitAsync(Command(91, [_registrationId]));
         Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, again.Items.Single().Outcome);
         Assert.Equal(0, writer.Calls);
     }
@@ -582,7 +620,7 @@ public class SimulationCommitTests
     }
 
     private SimulationResultCommitter Committer(
-        FakeWriter writer,
+        FakeAtomicWriter writer,
         bool enabled = true,
         string? zone = "UTC",
         bool allow = true,
@@ -591,21 +629,33 @@ public class SimulationCommitTests
         CapturingLogger? logger = null,
         FakePassageWriter? passages = null,
         ISimulationResultsPublicationQuery? publication = null,
-        ISimulationStatusWriter? statusWriter = null)
+        ISimulationStatusWriter? statusWriter = null,
+        FakeHistory? history = null)
         => new(
             new FakeGate(enabled, zone),
             new FakeStart(_start),
             query ?? new FakeQuery(Row()),
             writer,
-            passages ?? new FakePassageWriter(),
+            history ?? _history,
             new FakeUser(Guid.NewGuid(), admin),
             new FakeAccess(allow),
             logger ?? new CapturingLogger(),
             publication ?? new FakePublication(),
             statusWriter);
 
-    private SimulationCommitCommand Command(double elapsed)
-        => new(_eventId, _distanceId, [new SimulationFinishDraft(_registrationId, elapsed, "A0042")], []);
+    private SimulationCommitCommand Command(double elapsed, IReadOnlyCollection<Guid>? already = null)
+        => new(
+            _eventId,
+            _distanceId,
+            [FinishDraft(_registrationId, elapsed, "A0042")],
+            already ?? [],
+            RunId: _runId,
+            Seed: 7,
+            DistanceKm: 5,
+            ExpectedCheckpointCount: 2);
+
+    private static SimulationFinishDraft FinishDraft(Guid registrationId, double elapsed, string bib, IReadOnlyList<SimulationSplitDraft>? splits = null)
+        => new(registrationId, elapsed, bib, splits, RunnerName: "An", FinishSimMicroseconds: (long)(elapsed * 1_000_000));
 
     private SimulationRegistrationState Row(
         Guid? id = null,
@@ -754,7 +804,7 @@ public class SimulationCommitTests
         }
     }
 
-    private sealed class FakeWriter : ISimulationFinishWriter
+    private sealed class FakeAtomicWriter : ISimulationAtomicFinishWriter
     {
         public int Calls { get; set; }
         public int Rows { get; set; } = 1;
@@ -770,32 +820,63 @@ public class SimulationCommitTests
         public string? LastBib { get; private set; }
         public bool? StartedAtWasSet => null;
 
-        public Task<int> WriteAsync(
-            Guid registrationId,
-            Guid eventId,
-            Guid distanceId,
-            string bib,
-            DateTime finishUtc,
-            long resultSeconds,
+        public Task<int> CommitAsync(
+            SimulationAtomicFinishRequest request,
             CancellationToken cancellationToken = default)
         {
             Calls++;
-            AttemptIds.Add(registrationId);
-            EventIds.Add(eventId);
-            DistanceIds.Add(distanceId);
-            Bibs.Add(bib);
-            LastEventId = eventId;
-            LastDistanceId = distanceId;
-            LastBib = bib;
+            AttemptIds.Add(request.RegistrationId);
+            EventIds.Add(request.EventId);
+            DistanceIds.Add(request.DistanceId);
+            Bibs.Add(request.Bib);
+            LastEventId = request.EventId;
+            LastDistanceId = request.DistanceId;
+            LastBib = request.Bib;
             if (Error is not null)
             {
                 throw Error;
             }
 
-            LastFinish = finishUtc;
-            LastSeconds = resultSeconds;
+            LastFinish = request.FinishedAtUtc;
+            LastSeconds = request.ResultSeconds;
             return Task.FromResult(Rows);
         }
+    }
+
+    private sealed class FakeHistory : ISimulationHistoryLookup
+    {
+        private readonly Dictionary<(Guid RunId, Guid RegistrationId), SimulationHistorySnapshot> _rows = [];
+        public Exception? Error { get; set; }
+
+        public void SeedActive(Guid runId, Guid registrationId, long seconds, DateTime finishedAtUtc)
+            => Seed(runId, registrationId, RaceDay.Modules.Event.Domain.Simulation.SimulationRunResultStatus.Active, seconds, finishedAtUtc);
+
+        public void Seed(
+            Guid runId,
+            Guid registrationId,
+            RaceDay.Modules.Event.Domain.Simulation.SimulationRunResultStatus status,
+            long seconds,
+            DateTime finishedAtUtc)
+            => _rows[(runId, registrationId)] = new SimulationHistorySnapshot(
+                Guid.NewGuid(), runId, registrationId, status, seconds, finishedAtUtc);
+
+        public Task<SimulationHistorySnapshot?> FindAsync(
+            Guid runId, Guid registrationId, CancellationToken cancellationToken = default)
+        {
+            if (Error is not null)
+            {
+                throw Error;
+            }
+
+            _rows.TryGetValue((runId, registrationId), out var row);
+            return Task.FromResult(row);
+        }
+
+        public Task<SimulationHistorySnapshot?> FindActiveAsync(
+            Guid registrationId, CancellationToken cancellationToken = default)
+            => Task.FromResult(_rows.Values.FirstOrDefault(row =>
+                row.RegistrationId == registrationId
+                && row.Status == RaceDay.Modules.Event.Domain.Simulation.SimulationRunResultStatus.Active));
     }
 
     private sealed class CapturingLogger : ILogger<SimulationResultCommitter>

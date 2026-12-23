@@ -60,6 +60,7 @@ public sealed class SimulationAthleteView
     public bool Sos { get; init; }
     public bool ValidFinish { get; init; }
     public double? FinishSimSeconds { get; init; }
+    public long? FinishSimMicros { get; init; }
     public int NextIndex { get; init; }
     public IReadOnlyList<SimulationSplit> Splits { get; init; } = [];
 }

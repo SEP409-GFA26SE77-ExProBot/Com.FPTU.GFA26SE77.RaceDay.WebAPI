@@ -146,20 +146,26 @@ public class SimulationSessionBookTests
 
         gateway.Handler = command =>
         {
-            Assert.Single(command.Drafts);
-            Assert.Equal(pending, command.Drafts[0].RegistrationId);
+            Assert.Contains(command.Drafts, draft => draft.RegistrationId == pending);
+            Assert.Contains(pending, command.Drafts.Select(draft => draft.RegistrationId));
             return Task.FromResult(new SimulationCommitBatch(true, null,
-            [
-                new SimulationCommitItemResult(pending, SimulationCommitOutcomes.CommittedThisRun, null, 1)
-            ]));
+                command.Drafts.Select(draft =>
+                    new SimulationCommitItemResult(draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, 1)).ToList()));
         };
         var second = await book.CommitAsync(created.RunId);
         Assert.Equal("Committed", second.Snapshot.CommitState);
         Assert.Equal(2, gateway.Calls);
 
         var calls = gateway.Calls;
+        gateway.Handler = command =>
+        {
+            Assert.All(command.Drafts, draft => Assert.Contains(draft.RegistrationId, command.AlreadyCommittedByThisRun));
+            return Task.FromResult(new SimulationCommitBatch(true, null,
+                command.Drafts.Select(draft =>
+                    new SimulationCommitItemResult(draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, 1)).ToList()));
+        };
         var repeat = await book.CommitAsync(created.RunId);
-        Assert.Equal(calls, gateway.Calls);
+        Assert.Equal(calls + 1, gateway.Calls);
         Assert.All(repeat.Items, item => Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, item.Outcome));
     }
 
@@ -185,7 +191,7 @@ public class SimulationSessionBookTests
         release.TrySetResult();
         await Task.WhenAll(first, second);
         Assert.Equal(1, gateway.MaxConcurrency);
-        Assert.Equal(1, gateway.Calls);
+        Assert.Equal(2, gateway.Calls);
     }
 
     [Fact]
@@ -268,6 +274,13 @@ public class SimulationSessionBookTests
         gateway.Handler = command =>
         {
             seen.Add(command);
+            Assert.Equal(created.RunId, command.RunId);
+            Assert.True(command.ExpectedCheckpointCount >= 2);
+            Assert.All(command.Drafts.Where(draft => draft.Decision is null), draft =>
+            {
+                Assert.NotNull(draft.FinishSimMicroseconds);
+                Assert.All(draft.Splits ?? [], split => Assert.NotNull(split.SimMicroseconds));
+            });
             if (seen.Count == 1)
             {
                 return Task.FromResult(new SimulationCommitBatch(true, null,
@@ -281,11 +294,13 @@ public class SimulationSessionBookTests
                 ]));
             }
 
-            Assert.DoesNotContain(command.Drafts, draft => draft.RegistrationId == _a);
+            Assert.Contains(command.Drafts, draft => draft.RegistrationId == _a);
             Assert.Contains(command.Drafts, draft => draft.RegistrationId == _b);
+            Assert.Contains(_a, command.AlreadyCommittedByThisRun);
             Assert.Contains(_b, command.UnresolvedRegistrationIds ?? []);
             return Task.FromResult(new SimulationCommitBatch(true, null,
             [
+                new SimulationCommitItemResult(_a, SimulationCommitOutcomes.CommittedThisRun, null, 1),
                 new SimulationCommitItemResult(
                     _b,
                     SimulationCommitOutcomes.Unknown,
@@ -301,7 +316,7 @@ public class SimulationSessionBookTests
         var second = await book.CommitAsync(created.RunId);
         Assert.Equal(2, seen.Count);
         Assert.Contains(second.Items, item => item.RegistrationId == _a && item.Outcome == SimulationCommitOutcomes.CommittedThisRun);
-        Assert.DoesNotContain(seen[1].Drafts, draft => draft.RegistrationId == _a);
+        Assert.Contains(seen[1].Drafts, draft => draft.RegistrationId == _a);
     }
 
     [Fact]

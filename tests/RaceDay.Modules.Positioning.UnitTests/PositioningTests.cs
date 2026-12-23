@@ -133,7 +133,9 @@ public sealed class PositioningTests
                 .Returns(new PositionSample(new GeoPoint(21, 105), 3, capturedAt));
         }
 
-        var query = new ListLiveStaffPositionsQueryHandler(fixture.Access, fixture.Staff, fixture.Tracker, new FixedClock());
+        var courses = Substitute.For<IEventCoursesReadQuery>();
+        courses.ListAsync(EventId, Arg.Any<CancellationToken>()).Returns(Array.Empty<RaceCourseSnapshot>());
+        var query = new ListLiveStaffPositionsQueryHandler(fixture.Access, fixture.Staff, fixture.Tracker, courses, new FixedClock());
         Assert.Null(await query.Handle(new(EventId, Guid.NewGuid(), 0), CancellationToken.None));
         var result = await query.Handle(new(EventId, StaffId, 0), CancellationToken.None);
         Assert.NotNull(result);
@@ -141,6 +143,47 @@ public sealed class PositioningTests
         // otherStaffId is race-staff at a checkpoint: not shown even with a fresh sample.
         var only = Assert.Single(result.Items);
         Assert.True(only.UserId == StaffId && only.Roles.Single() == "photographer" && only.Latitude == 21);
+        Assert.Equal("Photo", only.Name);
+        Assert.Equal("live", only.GpsStatus);
+    }
+
+    [Fact]
+    public async Task ListLivePositions_IncludesPhotographerNameZoneAndMissingGps()
+    {
+        var fixture = new Fixture(["duty:float"]);
+        var missingId = Guid.NewGuid();
+        fixture.Staff.ListActiveAsync(EventId, null, Arg.Any<CancellationToken>()).Returns(
+        [
+            new PositioningStaffAssignment(Guid.NewGuid(), StaffId, "Lan", "photographer", [new("duty:float", "Course")]),
+            new PositioningStaffAssignment(Guid.NewGuid(), missingId, "Mai", "photographer", [new("duty:float", "Course")])
+        ]);
+        fixture.Tracker.GetLatestAsync(EventId, StaffId, Arg.Any<CancellationToken>())
+            .Returns(new PositionSample(new GeoPoint(0, 0), 5, Now));
+        fixture.Tracker.GetLatestAsync(EventId, missingId, Arg.Any<CancellationToken>())
+            .Returns((PositionSample?)null);
+        var courses = Substitute.For<IEventCoursesReadQuery>();
+        courses.ListAsync(EventId, Arg.Any<CancellationToken>()).Returns(
+        [
+            new RaceCourseSnapshot(EventId, DistanceId, "Course", 5,
+                [new RaceCoursePoint(0, 0), new RaceCoursePoint(0, 0.01)],
+                [new RaceCourseCheckpoint("checkpoint", "Checkpoint", 1, 0, 0, "cp")])
+        ]);
+
+        var query = new ListLiveStaffPositionsQueryHandler(
+            fixture.Access, fixture.Staff, fixture.Tracker, courses, new FixedClock());
+        Assert.Null(await query.Handle(new(EventId, Guid.NewGuid(), 0), CancellationToken.None));
+        var result = await query.Handle(new(EventId, OrganizerId, 0), CancellationToken.None);
+        Assert.NotNull(result);
+        Assert.Equal(2, result.Items.Count);
+        var live = result.Items.Single(item => item.UserId == StaffId);
+        Assert.Equal("Lan", live.Name);
+        Assert.Equal("inside", live.ZoneStatus);
+        Assert.Equal("live", live.GpsStatus);
+        var missing = result.Items.Single(item => item.UserId == missingId);
+        Assert.Equal("Mai", missing.Name);
+        Assert.Null(missing.Latitude);
+        Assert.Equal("missing", missing.GpsStatus);
+        Assert.Equal("unavailable", missing.ZoneStatus);
     }
 
     [Fact]

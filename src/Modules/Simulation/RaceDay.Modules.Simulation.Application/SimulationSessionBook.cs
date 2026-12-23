@@ -344,23 +344,20 @@ public sealed partial class SimulationSessionBook
                     throw new DomainException("Cần xử lý báo cáo vi phạm trước khi ghi kết quả.");
 
                 drafts = view.Athletes
-                    .Where(athlete => HasResult(session, athlete)
-                                      && !session.Committed.Contains(athlete.RegistrationId))
+                    .Where(athlete => HasResult(session, athlete))
                     .Select(athlete => new SimulationFinishDraft(
                         athlete.RegistrationId,
                         athlete.FinishSimSeconds ?? view.SimulatedSeconds,
                         athlete.Bib,
-                        athlete.Splits
-                            .Select(split => new SimulationSplitDraft(
-                                split.CheckpointId,
-                                SimulationClockMath.MicrosToSeconds(split.SimMicros)))
-                            .ToList(),
-                        StatusDraft(session, athlete)))
+                        MapHistorySplits(session, athlete),
+                        StatusDraft(session, athlete),
+                        athlete.FullName,
+                        athlete.FinishSimMicros ?? athlete.Splits.LastOrDefault()?.SimMicros))
                     .ToList();
                 if (drafts.Count == 0)
                 {
                     session.CommitState = ComputeCommitState(session, view);
-                    return new SimulationCommitResponseDto(true, null, CommittedItems(session, view), Build(session));
+                    return new SimulationCommitResponseDto(true, null, [], Build(session));
                 }
 
                 previousState = session.CommitState;
@@ -378,7 +375,15 @@ public sealed partial class SimulationSessionBook
             {
                 batch = await _commits.CommitAsync(
                     new SimulationCommitCommand(
-                        session.EventId, session.DistanceId, drafts, alreadyCommitted, unresolved),
+                        session.EventId,
+                        session.DistanceId,
+                        drafts,
+                        alreadyCommitted,
+                        unresolved,
+                        session.RunId,
+                        session.Seed,
+                        session.DistanceKm,
+                        session.Checkpoints.Count),
                     cancellationToken);
             }
             catch
@@ -412,10 +417,12 @@ public sealed partial class SimulationSessionBook
                         }
                         else if (item.Outcome == SimulationCommitOutcomes.Unknown)
                         {
+                            session.Committed.Remove(item.RegistrationId);
                             session.Unresolved.Add(item.RegistrationId);
                         }
                         else
                         {
+                            session.Committed.Remove(item.RegistrationId);
                             session.Unresolved.Remove(item.RegistrationId);
                         }
                     }
@@ -430,21 +437,10 @@ public sealed partial class SimulationSessionBook
                 session.HoldProtectionDuringCommit = false;
                 session.Version++;
                 snapshot = Build(session);
-                var already = alreadyCommitted.ToHashSet();
-                items = view.Athletes
-                    .Where(athlete => HasResult(session, athlete)
-                                      && already.Contains(athlete.RegistrationId))
-                    .Select(athlete => new SimulationCommitItemDto(
-                        athlete.RegistrationId,
-                        SimulationCommitOutcomes.CommittedThisRun,
-                        null,
-                        athlete.FinishSimSeconds is double seconds ? SimulationClockMath.RoundSeconds(seconds) : null))
-                    .ToList();
-                if (batch.Accepted)
-                {
-                    items.AddRange(batch.Items.Select(item =>
-                        new SimulationCommitItemDto(item.RegistrationId, item.Outcome, item.Reason, item.ResultSeconds)));
-                }
+                items = batch.Accepted
+                    ? batch.Items.Select(item =>
+                        new SimulationCommitItemDto(item.RegistrationId, item.Outcome, item.Reason, item.ResultSeconds)).ToList()
+                    : [];
             }
 
             await _broadcaster.PublishAsync(snapshot, cancellationToken);
@@ -630,6 +626,27 @@ public sealed partial class SimulationSessionBook
         => (athlete.ValidFinish && athlete.Motion == AthleteMotion.Finished)
             || session.Decisions.Any(x => x.RegistrationId == athlete.RegistrationId && x.Resolution == "Approved");
 
+    private static IReadOnlyList<SimulationSplitDraft> MapHistorySplits(
+        Session session,
+        SimulationAthleteView athlete)
+    {
+        var course = session.Checkpoints;
+        return athlete.Splits
+            .Select((split, index) =>
+            {
+                var checkpoint = course.FirstOrDefault(item => item.Id == split.CheckpointId);
+                return new SimulationSplitDraft(
+                    split.CheckpointId,
+                    SimulationClockMath.MicrosToSeconds(split.SimMicros),
+                    split.SimMicros,
+                    split.Name,
+                    checkpoint?.Type ?? "",
+                    split.Km,
+                    index);
+            })
+            .ToList();
+    }
+
     private static SimulationStatusDraft? StatusDraft(Session session, SimulationAthleteView athlete)
     {
         var decision = session.Decisions.LastOrDefault(x => x.RegistrationId == athlete.RegistrationId && x.Resolution == "Approved");
@@ -656,19 +673,6 @@ public sealed partial class SimulationSessionBook
         }
 
         return committed == valid.Count ? "Committed" : "Partial";
-    }
-
-    private static List<SimulationCommitItemDto> CommittedItems(Session session, SimulationEngineView view)
-    {
-        return view.Athletes
-            .Where(athlete => HasResult(session, athlete)
-                              && session.Committed.Contains(athlete.RegistrationId))
-            .Select(athlete => new SimulationCommitItemDto(
-                athlete.RegistrationId,
-                SimulationCommitOutcomes.CommittedThisRun,
-                null,
-                athlete.ValidFinish && athlete.FinishSimSeconds is double seconds ? SimulationClockMath.RoundSeconds(seconds) : null))
-            .ToList();
     }
 
     private static SimulationPreviewDto ToPreview(SimulationField field, Guid? activeRunId)

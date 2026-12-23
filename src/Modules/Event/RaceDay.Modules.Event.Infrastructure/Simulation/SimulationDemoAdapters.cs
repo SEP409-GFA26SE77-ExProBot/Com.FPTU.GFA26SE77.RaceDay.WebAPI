@@ -329,7 +329,7 @@ public sealed class EfSimulationPassageWriter(EventDbContext db, ISimulationDemo
     }
 
     /// <summary>Stable Guid when EventCheckpoint.ExternalId is missing for a map-course id.</summary>
-    internal static Guid StableCheckpointId(Guid distanceId, string externalId)
+    public static Guid StableCheckpointId(Guid distanceId, string externalId)
     {
         var bytes = MD5.HashData(Encoding.UTF8.GetBytes($"{distanceId:N}:{externalId}"));
         return new Guid(bytes);

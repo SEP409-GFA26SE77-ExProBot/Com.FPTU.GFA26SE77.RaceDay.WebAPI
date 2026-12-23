@@ -2,11 +2,13 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using RaceDay.Modules.Event.Contracts.Simulation;
 using RaceDay.Modules.Simulation.Application;
 using RaceDay.Modules.Simulation.Contracts;
 using RaceDay.Modules.Simulation.Infrastructure;
@@ -81,6 +83,7 @@ public static class SimulationModule
             .RequireAuthorization(AuthPolicies.HumanUser);
 
         api.MapStaffSimulationEndpoints();
+        MapHistoryEndpoints(api);
 
         api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}", async (
             Guid eventId,
@@ -214,6 +217,87 @@ public static class SimulationModule
         });
 
         return app;
+    }
+
+    private static void MapHistoryEndpoints(RouteGroupBuilder api)
+    {
+        api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}/history/runs", async (
+            Guid eventId,
+            Guid distanceId,
+            int? page,
+            int? pageSize,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            await authorizer.EnsureCanManageAsync(eventId, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            var (p, size) = NormalizePage(page, pageSize);
+            var result = await history.ListCommittedRunsAsync(eventId, distanceId, p, size, ct);
+            return result is null ? Results.NotFound(new { error = "Không tìm thấy cự ly." }) : Results.Ok(result);
+        }).WithSummary("Danh sách lượt giả lập đã Commit theo giải và cự ly.");
+
+        api.MapGet("/runs/{runId:guid}/history", async (
+            Guid runId,
+            int? page,
+            int? pageSize,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            var eventId = await history.FindEventIdByRunAsync(runId, ct);
+            if (eventId is null) return Results.NotFound(new { error = "Không tìm thấy lịch sử lượt giả lập." });
+            await authorizer.EnsureCanManageAsync(eventId.Value, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            var (p, size) = NormalizePage(page, pageSize);
+            var result = await history.ListRunResultsAsync(runId, p, size, ct);
+            return result is null ? Results.NotFound(new { error = "Không tìm thấy lịch sử lượt giả lập." }) : Results.Ok(result);
+        }).WithSummary("Kết quả VĐV đã Commit của một RunId.");
+
+        api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}/registrations/{registrationId:guid}/history", async (
+            Guid eventId,
+            Guid distanceId,
+            Guid registrationId,
+            Guid? runId,
+            int? page,
+            int? pageSize,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            await authorizer.EnsureCanManageAsync(eventId, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            var (p, size) = NormalizePage(page, pageSize);
+            var result = await history.GetRunnerHistoryAsync(eventId, distanceId, registrationId, runId, p, size, ct);
+            return result is null
+                ? Results.NotFound(new { error = "Không tìm thấy lịch sử giả lập của VĐV." })
+                : Results.Ok(result);
+        }).WithSummary("Lịch sử giả lập đã Commit của một VĐV trong giải và cự ly.");
+
+        api.MapGet("/runs/{runId:guid}/registrations/{registrationId:guid}/history", async (
+            Guid runId,
+            Guid registrationId,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            var detail = await history.GetRunnerCheckpointsAsync(runId, registrationId, ct);
+            if (detail is null) return Results.NotFound(new { error = "Không tìm thấy lịch sử checkpoint." });
+            await authorizer.EnsureCanManageAsync(detail.EventId, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(detail);
+        }).WithSummary("Checkpoint đã lưu của một VĐV trong một RunId.");
+    }
+
+    private static (int Page, int PageSize) NormalizePage(int? page, int? pageSize)
+    {
+        var p = page is null or < 1 ? 1 : page.Value;
+        var size = pageSize is null or < 1 ? 20 : Math.Min(pageSize.Value, 100);
+        return (p, size);
     }
 
     private static async Task<IResult> Mutate(
