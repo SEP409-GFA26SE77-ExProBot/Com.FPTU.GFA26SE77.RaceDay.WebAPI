@@ -58,7 +58,7 @@ public sealed class EfSimulationStatusWriter(
                 distance.Id == x.DistanceId && distance.EventId == x.EventId && distance.ResultsPublished));
         if (decision.AutomaticCheckInDns)
         {
-            update = update.Where(x => x.RequiresTicketClaim ? x.PresentAtUtc == null : x.CheckedInAtUtc == null);
+            update = update.Where(x => x.CheckedInAtUtc == null);
         }
 
         var affected = await update.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RaceStatus, target)

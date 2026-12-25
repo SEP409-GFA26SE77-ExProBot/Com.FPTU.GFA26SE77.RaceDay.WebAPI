@@ -23,7 +23,11 @@ public sealed class ChipFinishLeaderboardTests : IAsyncLifetime
         await _connection.OpenAsync();
         await using var db = Db();
         // Production JSON defaults use PostgreSQL casts; SQLite accepts the JSON literal itself.
-        var schema = db.Database.GenerateCreateScript().Replace("::jsonb", "", StringComparison.Ordinal);
+        var schema = db.Database.GenerateCreateScript()
+            .Replace("'[]'::jsonb", "'[]'", StringComparison.Ordinal)
+            .Replace("'{}'::jsonb", "'{}'", StringComparison.Ordinal)
+            .Replace("{", "{{", StringComparison.Ordinal)
+            .Replace("}", "}}", StringComparison.Ordinal);
         await db.Database.ExecuteSqlRawAsync(schema);
         var race = RaceEvent.CreateDraft(Guid.NewGuid(), "RFID race", "Da Nang", new DateOnly(2026, 12, 1),
             new GeoPoint(16, 108), OrganizerInfo.Create("Organizer", "org@test.vn", "0900000000"), 50);

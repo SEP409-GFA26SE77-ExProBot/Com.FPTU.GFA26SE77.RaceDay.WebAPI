@@ -843,7 +843,8 @@ public static class EventModule
         userApi.MapPost("/check-in/{registrationId:guid}/kit/photo",
             [RequestSizeLimit(KitPhotoPolicy.MaxBytes + 64 * 1024)] async (
                 Guid registrationId, Guid eventId, IFormFile file, [FromForm] string? outsideWindowReason,
-                IMediator mediator, EventDbContext db, IKitPhotoStorage storage, ILoggerFactory logs, CancellationToken ct) =>
+                IMediator mediator, [FromServices] EventDbContext db, [FromServices] IKitPhotoStorage storage,
+                [FromServices] ILoggerFactory logs, CancellationToken ct) =>
             {
                 if (file.Length is <= 0 or > KitPhotoPolicy.MaxBytes)
                     return Results.BadRequest(new { message = "Ảnh nhận kit phải có dung lượng tối đa 2 MB." });

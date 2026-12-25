@@ -117,7 +117,7 @@ public class DashboardTests
         await connection.OpenAsync();
         await using var db = new EventDbContext(new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection).Options);
         // The production model has a PostgreSQL-only jsonb default; adapt DDL only for this SQLite fixture.
-        await db.Database.ExecuteSqlRawAsync(db.Database.GenerateCreateScript().Replace("'[]'::jsonb", "'[]'"));
+        await db.Database.ExecuteSqlRawAsync(SqliteSchema(db));
         var owner = Guid.NewGuid();
         var race = Race(owner);
         var foreign = Race(Guid.NewGuid());
@@ -184,7 +184,7 @@ public class DashboardTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = new EventDbContext(new DbContextOptionsBuilder<EventDbContext>().UseSqlite(connection).Options);
-        await db.Database.ExecuteSqlRawAsync(db.Database.GenerateCreateScript().Replace("'[]'::jsonb", "'[]'"));
+        await db.Database.ExecuteSqlRawAsync(SqliteSchema(db));
         var owner = Guid.NewGuid();
         var cases = new (RaceEventStatus Status, DateOnly Date, DateOnly? End, bool Ended)[]
         {
@@ -298,4 +298,12 @@ public class DashboardTests
         Assert.Equal(-10, result.Series.Single(x => x.Currency == "USD").NetCashFlow);
         Assert.All(result.Series, s => Assert.Equal(0, s.Days[1].NetCashFlow));
     }
+
+    // ExecuteSqlRaw treats { } as format placeholders; JSON defaults in the create script must be escaped.
+    private static string SqliteSchema(EventDbContext db) =>
+        db.Database.GenerateCreateScript()
+            .Replace("'[]'::jsonb", "'[]'", StringComparison.Ordinal)
+            .Replace("'{}'::jsonb", "'{}'", StringComparison.Ordinal)
+            .Replace("{", "{{", StringComparison.Ordinal)
+            .Replace("}", "}}", StringComparison.Ordinal);
 }

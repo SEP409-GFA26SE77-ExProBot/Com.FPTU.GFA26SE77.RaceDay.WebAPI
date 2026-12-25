@@ -44,7 +44,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
                 registration.ResultSeconds,
                 registration.RequiresTicketClaim,
                 registration.CheckedInAtUtc,
-                registration.PresentAtUtc,
+                PresentAtUtc = registration.RequiresTicketClaim ? registration.CheckedInAtUtc : null,
                 registration.KitCollectedAtUtc
             })
             .ToListAsync(cancellationToken);
@@ -90,7 +90,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
                 registration.ResultSeconds,
                 registration.RequiresTicketClaim,
                 registration.CheckedInAtUtc,
-                registration.PresentAtUtc,
+                PresentAtUtc = registration.RequiresTicketClaim ? registration.CheckedInAtUtc : null,
                 registration.KitCollectedAtUtc
             })
             .FirstOrDefaultAsync(cancellationToken);
@@ -139,7 +139,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
                 registration.ResultSeconds,
                 registration.RequiresTicketClaim,
                 registration.CheckedInAtUtc,
-                registration.PresentAtUtc,
+                PresentAtUtc = registration.RequiresTicketClaim ? registration.CheckedInAtUtc : null,
                 registration.KitCollectedAtUtc
             })
             .ToListAsync(cancellationToken);
@@ -187,7 +187,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
                 registration.Id,
                 registration.RequiresTicketClaim,
                 registration.CheckedInAtUtc,
-                registration.PresentAtUtc))
+                registration.RequiresTicketClaim ? registration.CheckedInAtUtc : null))
             .ToListAsync(cancellationToken);
     }
 

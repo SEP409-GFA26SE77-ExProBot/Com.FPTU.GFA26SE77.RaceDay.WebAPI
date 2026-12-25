@@ -934,5 +934,18 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
 
         modelBuilder.ApplyConfiguration(new SimulationRunResultConfiguration());
         modelBuilder.ApplyConfiguration(new SimulationRunCheckpointHistoryConfiguration());
+
+        // SQLite tests call EnsureCreated / GenerateCreateScript. Postgres defaults such as
+        // '{}'::jsonb are not valid SQLite DDL ("unrecognized token ':'").
+        if (Database.ProviderName?.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            foreach (var property in modelBuilder.Model.GetEntityTypes().SelectMany(entity => entity.GetProperties()))
+            {
+                if (property.GetDefaultValueSql()?.Contains("::", StringComparison.Ordinal) == true)
+                {
+                    property.SetDefaultValueSql(null);
+                }
+            }
+        }
     }
 }
