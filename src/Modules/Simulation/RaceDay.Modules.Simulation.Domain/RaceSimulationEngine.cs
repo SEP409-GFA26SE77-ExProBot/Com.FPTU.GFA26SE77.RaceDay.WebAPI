@@ -465,7 +465,9 @@ public sealed class RaceSimulationEngine
     }
 
     private int Owners(string chipId)
-        => _athletes.Count(athlete => string.Equals(athlete.ChipId, chipId, StringComparison.Ordinal));
+        => _athletes.Count(athlete =>
+            athlete.Motion is not AthleteMotion.Dns
+            && string.Equals(athlete.ChipId, chipId, StringComparison.Ordinal));
 
     private double TargetKmh(Athlete athlete, long period)
     {

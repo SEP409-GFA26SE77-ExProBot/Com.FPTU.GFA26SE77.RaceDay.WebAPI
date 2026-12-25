@@ -135,7 +135,7 @@ public sealed class PositioningTests
 
         var courses = Substitute.For<IEventCoursesReadQuery>();
         courses.ListAsync(EventId, Arg.Any<CancellationToken>()).Returns(Array.Empty<RaceCourseSnapshot>());
-        var query = new ListLiveStaffPositionsQueryHandler(fixture.Access, fixture.Staff, fixture.Tracker, courses, new FixedClock());
+        var query = new ListLiveStaffPositionsQueryHandler(fixture.Access, fixture.Staff, fixture.Tracker, courses, fixture.CheckIns, new FixedClock());
         Assert.Null(await query.Handle(new(EventId, Guid.NewGuid(), 0), CancellationToken.None));
         var result = await query.Handle(new(EventId, StaffId, 0), CancellationToken.None);
         Assert.NotNull(result);
@@ -170,7 +170,7 @@ public sealed class PositioningTests
         ]);
 
         var query = new ListLiveStaffPositionsQueryHandler(
-            fixture.Access, fixture.Staff, fixture.Tracker, courses, new FixedClock());
+            fixture.Access, fixture.Staff, fixture.Tracker, courses, fixture.CheckIns, new FixedClock());
         Assert.Null(await query.Handle(new(EventId, Guid.NewGuid(), 0), CancellationToken.None));
         var result = await query.Handle(new(EventId, OrganizerId, 0), CancellationToken.None);
         Assert.NotNull(result);

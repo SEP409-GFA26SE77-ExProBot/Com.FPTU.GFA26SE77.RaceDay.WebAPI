@@ -26,7 +26,47 @@ public sealed record SimulationRegistrationState(
     DateTime? FinishedAtUtc,
     long? ResultSeconds,
     DateTime? StartChipAtUtc = null,
-    bool HasRealStartScan = false);
+    bool HasRealStartScan = false,
+    bool RequiresTicketClaim = false,
+    DateTime? CheckedInAtUtc = null,
+    DateTime? PresentAtUtc = null,
+    DateTime? KitCollectedAtUtc = null)
+{
+    /// <summary>Individual: CheckedInAtUtc. Group ticket: PresentAtUtc. Kit collection is not attendance.</summary>
+    public bool IsCheckedIn => RequiresTicketClaim ? PresentAtUtc is not null : CheckedInAtUtc is not null;
+}
+
+/// <summary>Displayed registration of one distance, including read-only official outcomes.</summary>
+public sealed record SimulationParticipantState(
+    Guid RegistrationId,
+    Guid EventId,
+    Guid DistanceId,
+    string Bib,
+    string FullName,
+    string Status,
+    string RaceStatus,
+    DateTime? GunStartedAtUtc,
+    DateTime? FinishedAtUtc,
+    long? ResultSeconds,
+    DateTime? StartChipAtUtc,
+    bool HasRealStartScan,
+    bool RequiresTicketClaim,
+    DateTime? CheckedInAtUtc,
+    DateTime? PresentAtUtc,
+    DateTime? KitCollectedAtUtc,
+    bool Eligible)
+{
+    public bool IsCheckedIn => RequiresTicketClaim ? PresentAtUtc is not null : CheckedInAtUtc is not null;
+}
+
+public sealed record SimulationAttendanceState(
+    Guid RegistrationId,
+    bool RequiresTicketClaim,
+    DateTime? CheckedInAtUtc,
+    DateTime? PresentAtUtc)
+{
+    public bool IsCheckedIn => RequiresTicketClaim ? PresentAtUtc is not null : CheckedInAtUtc is not null;
+}
 
 public interface ISimulationCandidateQuery
 {
@@ -39,6 +79,19 @@ public interface ISimulationCandidateQuery
     Task<SimulationRegistrationState?> GetAsync(
         Guid registrationId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Confirmed or Finished registrations with a BIB on this distance, including official results.</summary>
+    Task<IReadOnlyList<SimulationParticipantState>> ListDisplayedAsync(
+        Guid eventId,
+        Guid distanceId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<SimulationParticipantState>>([]);
+
+    /// <summary>Batch attendance for the current roster. Throws if the store cannot be read.</summary>
+    Task<IReadOnlyList<SimulationAttendanceState>> ListAttendanceAsync(
+        IReadOnlyCollection<Guid> registrationIds,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<SimulationAttendanceState>>([]);
 }
 
 public sealed record OfficialStartClocks(
@@ -89,7 +142,8 @@ public sealed record SimulationFinishDraft(
     long? FinishSimMicroseconds = null);
 
 public sealed record SimulationStatusDraft(
-    Guid RunId, string Status, string Reason, Guid ActorId, string CheckpointId, DateTime ChangedAtUtc);
+    Guid RunId, string Status, string Reason, Guid ActorId, string CheckpointId, DateTime ChangedAtUtc,
+    bool AutomaticCheckInDns = false);
 
 /// <summary>Actor id is taken from the server user, never from this command.</summary>
 public sealed record SimulationCommitCommand(

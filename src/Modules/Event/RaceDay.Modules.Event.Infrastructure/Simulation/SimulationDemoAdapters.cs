@@ -41,7 +41,11 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
                 GunStartedAtUtc = registration.StartedAtUtc,
                 registration.StartChipAtUtc,
                 registration.FinishedAtUtc,
-                registration.ResultSeconds
+                registration.ResultSeconds,
+                registration.RequiresTicketClaim,
+                registration.CheckedInAtUtc,
+                registration.PresentAtUtc,
+                registration.KitCollectedAtUtc
             })
             .ToListAsync(cancellationToken);
 
@@ -60,7 +64,8 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
             .Select(row => Map(
                 row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
                 row.Status, row.RaceStatus, row.GunStartedAtUtc, row.StartChipAtUtc,
-                row.FinishedAtUtc, row.ResultSeconds, hasRealStartScan: false))
+                row.FinishedAtUtc, row.ResultSeconds, hasRealStartScan: false,
+                row.RequiresTicketClaim, row.CheckedInAtUtc, row.PresentAtUtc, row.KitCollectedAtUtc))
             .ToList();
     }
 
@@ -82,7 +87,11 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
                 GunStartedAtUtc = registration.StartedAtUtc,
                 registration.StartChipAtUtc,
                 registration.FinishedAtUtc,
-                registration.ResultSeconds
+                registration.ResultSeconds,
+                registration.RequiresTicketClaim,
+                registration.CheckedInAtUtc,
+                registration.PresentAtUtc,
+                registration.KitCollectedAtUtc
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -98,7 +107,88 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
         return Map(
             row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
             row.Status, row.RaceStatus, row.GunStartedAtUtc, row.StartChipAtUtc,
-            row.FinishedAtUtc, row.ResultSeconds, blocked.Contains(row.Id));
+            row.FinishedAtUtc, row.ResultSeconds, blocked.Contains(row.Id),
+            row.RequiresTicketClaim, row.CheckedInAtUtc, row.PresentAtUtc, row.KitCollectedAtUtc);
+    }
+
+    public async Task<IReadOnlyList<SimulationParticipantState>> ListDisplayedAsync(
+        Guid eventId,
+        Guid distanceId,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await db.Registrations.AsNoTracking()
+            .Where(registration => registration.EventId == eventId
+                                   && registration.DistanceId == distanceId
+                                   && registration.BibNumber != null
+                                   && registration.BibNumber != ""
+                                   && (registration.Status == RegistrationStatus.Confirmed
+                                       || registration.Status == RegistrationStatus.Finished))
+            .OrderBy(registration => registration.Id)
+            .Select(registration => new
+            {
+                registration.Id,
+                registration.EventId,
+                registration.DistanceId,
+                registration.BibNumber,
+                registration.FullName,
+                registration.Status,
+                registration.RaceStatus,
+                GunStartedAtUtc = registration.StartedAtUtc,
+                registration.StartChipAtUtc,
+                registration.FinishedAtUtc,
+                registration.ResultSeconds,
+                registration.RequiresTicketClaim,
+                registration.CheckedInAtUtc,
+                registration.PresentAtUtc,
+                registration.KitCollectedAtUtc
+            })
+            .ToListAsync(cancellationToken);
+
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var blocked = await startScans.FindRegistrationsWithScansAsync(
+            rows.Select(row => row.Id).ToArray(),
+            await StartCheckpointIdsAsync(distanceId, cancellationToken),
+            cancellationToken);
+
+        return rows.Select(row =>
+        {
+            var scan = blocked.Contains(row.Id);
+            var state = Map(
+                row.Id, row.EventId, row.DistanceId, row.BibNumber, row.FullName,
+                row.Status, row.RaceStatus, row.GunStartedAtUtc, row.StartChipAtUtc,
+                row.FinishedAtUtc, row.ResultSeconds, scan,
+                row.RequiresTicketClaim, row.CheckedInAtUtc, row.PresentAtUtc, row.KitCollectedAtUtc);
+            return new SimulationParticipantState(
+                state.RegistrationId, state.EventId, state.DistanceId, state.Bib, state.FullName,
+                state.Status, state.RaceStatus, state.GunStartedAtUtc, state.FinishedAtUtc, state.ResultSeconds,
+                state.StartChipAtUtc, state.HasRealStartScan, state.RequiresTicketClaim, state.CheckedInAtUtc,
+                state.PresentAtUtc, state.KitCollectedAtUtc,
+                SimulationEligibility.CanEnter(state, eventId, distanceId));
+        }).ToList();
+    }
+
+    public async Task<IReadOnlyList<SimulationAttendanceState>> ListAttendanceAsync(
+        IReadOnlyCollection<Guid> registrationIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (registrationIds.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = registrationIds.Distinct().ToArray();
+        return await db.Registrations.AsNoTracking()
+            .Where(registration => ids.Contains(registration.Id))
+            .Select(registration => new SimulationAttendanceState(
+                registration.Id,
+                registration.RequiresTicketClaim,
+                registration.CheckedInAtUtc,
+                registration.PresentAtUtc))
+            .ToListAsync(cancellationToken);
     }
 
     private Task<List<Guid>> StartCheckpointIdsAsync(Guid distanceId, CancellationToken cancellationToken)
@@ -119,7 +209,11 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
         DateTime? startChipAtUtc,
         DateTime? finishedAtUtc,
         long? resultSeconds,
-        bool hasRealStartScan)
+        bool hasRealStartScan,
+        bool requiresTicketClaim = false,
+        DateTime? checkedInAtUtc = null,
+        DateTime? presentAtUtc = null,
+        DateTime? kitCollectedAtUtc = null)
         => new(
             id,
             eventId,
@@ -132,7 +226,11 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
             finishedAtUtc,
             resultSeconds,
             startChipAtUtc,
-            hasRealStartScan);
+            hasRealStartScan,
+            requiresTicketClaim,
+            checkedInAtUtc,
+            presentAtUtc,
+            kitCollectedAtUtc);
 }
 
 public sealed class SimulationOfficialStartSource(EventDbContext db) : ISimulationOfficialStartSource

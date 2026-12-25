@@ -132,8 +132,11 @@ public sealed class EfSimulationHistoryReadQuery(EventDbContext db) : ISimulatio
 
         var checkpoints = await LoadCheckpointsAsync(rows.Select(row => row.Id).ToList(), cancellationToken);
         var runs = rows.Select(row => ToHistoryRun(row, checkpoints)).ToList();
+        // Official status belongs to the registration, not to the current page or RunId filter.
+        var officialHistory = await FindOfficialHistoryAsync(
+            eventId, distanceId, registrationId, registration.ResultSeconds, registration.FinishedAtUtc, cancellationToken);
         var officialStatus = ResolveOfficialHistoryStatus(
-            registration.ResultSeconds, registration.FinishedAtUtc, rows, total);
+            registration.ResultSeconds, registration.FinishedAtUtc, officialHistory);
 
         return new SimulationRunnerHistoryPage(
             eventId,
@@ -291,29 +294,46 @@ public sealed class EfSimulationHistoryReadQuery(EventDbContext db) : ISimulatio
             : SimulationHistoryCompleteness.Incomplete;
     }
 
+    /// <summary>
+    /// Loads at most one Active history row for this registration. Pagination and RunId filters
+    /// must not change which history is compared with the official result.
+    /// An Active row is used only when <see cref="SimulationRunResult.MatchesOfficial"/> holds.
+    /// </summary>
+    private async Task<SimulationRunResult?> FindOfficialHistoryAsync(
+        Guid eventId,
+        Guid distanceId,
+        Guid registrationId,
+        long? officialSeconds,
+        DateTime? officialFinished,
+        CancellationToken cancellationToken)
+    {
+        if (officialSeconds is null || officialFinished is null)
+        {
+            return null;
+        }
+
+        var active = await db.SimulationRunResults.AsNoTracking()
+            .Where(row => row.EventId == eventId
+                          && row.DistanceId == distanceId
+                          && row.RegistrationId == registrationId
+                          && row.Status == SimulationRunResultStatus.Active)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return active is not null && active.MatchesOfficial(officialSeconds, officialFinished)
+            ? active
+            : null;
+    }
+
     private static string ResolveOfficialHistoryStatus(
         long? officialSeconds,
         DateTime? officialFinished,
-        IReadOnlyList<SimulationRunResult> pageRows,
-        int totalHistory)
+        SimulationRunResult? officialHistory)
     {
-        if (totalHistory == 0)
+        if (officialSeconds is null || officialFinished is null || officialHistory is null)
         {
-            return officialSeconds is null && officialFinished is null
-                ? SimulationHistoryCompleteness.Unavailable
-                : SimulationHistoryCompleteness.Unavailable;
+            return SimulationHistoryCompleteness.Unavailable;
         }
 
-        var active = pageRows.FirstOrDefault(row => row.Status == SimulationRunResultStatus.Active);
-        if (active is null)
-        {
-            return officialSeconds is null
-                ? SimulationHistoryCompleteness.Complete
-                : SimulationHistoryCompleteness.Unavailable;
-        }
-
-        return active.MatchesOfficial(officialSeconds, officialFinished)
-            ? Completeness(active, active.RecordedCheckpointCount)
-            : SimulationHistoryCompleteness.Incomplete;
+        return Completeness(officialHistory, officialHistory.RecordedCheckpointCount);
     }
 }

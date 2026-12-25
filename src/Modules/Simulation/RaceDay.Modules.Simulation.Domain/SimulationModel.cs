@@ -10,6 +10,43 @@ public enum SimulationPhase
     Finished
 }
 
+/// <summary>RAM-only run mode. Standard keeps the existing engine roster. CheckInOnly uses attendance.</summary>
+public enum SimulationMode
+{
+    Standard = 0,
+    CheckInOnly = 1
+}
+
+public static class SimulationModes
+{
+    public const string StandardName = "Standard";
+    public const string CheckInOnlyName = "CheckInOnly";
+
+    public static SimulationMode Parse(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return SimulationMode.Standard;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Equals(StandardName, StringComparison.OrdinalIgnoreCase) || trimmed == "0")
+        {
+            return SimulationMode.Standard;
+        }
+
+        if (trimmed.Equals(CheckInOnlyName, StringComparison.OrdinalIgnoreCase) || trimmed == "1")
+        {
+            return SimulationMode.CheckInOnly;
+        }
+
+        throw new DomainException("Chế độ giả lập không được hỗ trợ.");
+    }
+
+    public static string ToApi(SimulationMode mode)
+        => mode == SimulationMode.CheckInOnly ? CheckInOnlyName : StandardName;
+}
+
 public enum AthleteMotion
 {
     Racing,

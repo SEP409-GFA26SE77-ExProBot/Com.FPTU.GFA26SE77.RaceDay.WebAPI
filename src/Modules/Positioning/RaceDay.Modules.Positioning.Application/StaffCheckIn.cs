@@ -106,10 +106,29 @@ public sealed class StaffCheckInCommandHandler(
 
 public sealed record StaffCheckOutCommand(Guid EventId, Guid UserId) : IRequest;
 
-public sealed class StaffCheckOutCommandHandler(IStaffCheckInStore checkIns) : IRequestHandler<StaffCheckOutCommand>
+public sealed class StaffCheckOutCommandHandler(
+    IStaffCheckInStore checkIns,
+    IPositionTracker tracker,
+    IPositionEventPublisher events,
+    IEventPositioningAccessQuery staff) : IRequestHandler<StaffCheckOutCommand>
 {
-    public Task Handle(StaffCheckOutCommand request, CancellationToken cancellationToken)
-        => checkIns.RemoveAsync(request.EventId, request.UserId, cancellationToken);
+    public async Task Handle(StaffCheckOutCommand request, CancellationToken cancellationToken)
+    {
+        // Drop check-in first so a GPS report that is already in flight fails the re-check and cannot stay live.
+        await checkIns.RemoveAsync(request.EventId, request.UserId, cancellationToken);
+        await tracker.ClearAsync(request.EventId, request.UserId, cancellationToken);
+
+        var assignments = (await staff.ListActiveAsync(request.EventId, request.UserId, cancellationToken))
+            .Where(PositioningAccess.SharesPosition)
+            .ToArray();
+        if (assignments.Length == 0)
+        {
+            return;
+        }
+
+        events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(
+            request.UserId, assignments, sample: null, PhotographerZone.MissingGps, PhotographerZone.Unavailable));
+    }
 }
 
 public static class StaffCheckInRules

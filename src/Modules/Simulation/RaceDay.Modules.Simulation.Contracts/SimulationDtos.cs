@@ -20,7 +20,14 @@ public sealed record SimulationPreviewDto(
     string? CourseError,
     IReadOnlyList<SimulationPointDto> Polyline,
     IReadOnlyList<SimulationCheckpointDto> Checkpoints,
-    Guid? ActiveRunId);
+    Guid? ActiveRunId,
+    string Mode = "Standard",
+    int TotalParticipants = 0,
+    int CheckedInCount = 0,
+    int NotCheckedInCount = 0,
+    int EligibleRunnerCount = 0,
+    int ExcludedCount = 0,
+    int AutomaticDnsCount = 0);
 
 public sealed record SimulationSplitDto(
     string CheckpointId,
@@ -48,7 +55,12 @@ public sealed record SimulationAthleteDto(
     int PassedCheckpointCount = 0,
     int TotalCheckpointCount = 0,
     string? LastCheckpointId = null,
-    string? NextCheckpointId = null);
+    string? NextCheckpointId = null,
+    bool IsCheckedIn = false,
+    bool SimulationEligible = true,
+    string? ExclusionReason = null,
+    bool AutomaticDns = false,
+    string? SimulationStatus = null);
 
 public sealed record SimulationRankDto(
     int Rank,
@@ -98,7 +110,40 @@ public sealed record SimulationSnapshotDto(
     IReadOnlyList<SimulationDecisionDto>? Decisions = null, bool DecisionsEditable = true,
     bool AutoDnsProtectionActive = false,
     DateTime? AutoDnsProtectionExpiresAtUtc = null,
-    bool AutoDnsProtectionExpired = false);
+    bool AutoDnsProtectionExpired = false,
+    string Mode = "Standard",
+    int TotalParticipants = 0,
+    int CheckedInCount = 0,
+    int NotCheckedInCount = 0,
+    int EligibleRunnerCount = 0,
+    int ExcludedCount = 0,
+    int AutomaticDnsCount = 0);
+
+/// <summary>Paginated roster row. Read-only participants are listed here, not on every SignalR snapshot.</summary>
+public sealed record SimulationParticipantDto(
+    Guid RegistrationId,
+    string Bib,
+    string Name,
+    bool IsCheckedIn,
+    bool SimulationEligible,
+    string? ExclusionReason,
+    bool AutomaticDns,
+    string SimulationStatus,
+    bool ReadOnly);
+
+public sealed record SimulationParticipantPageDto(
+    Guid RunId,
+    string Mode,
+    int Page,
+    int PageSize,
+    int Total,
+    int TotalParticipants,
+    int CheckedInCount,
+    int NotCheckedInCount,
+    int EligibleRunnerCount,
+    int ExcludedCount,
+    int AutomaticDnsCount,
+    IReadOnlyList<SimulationParticipantDto> Items);
 
 public sealed record SimulationDecisionDto(
     Guid Id, Guid RegistrationId, string Bib, string PreviousStatus, string Status,

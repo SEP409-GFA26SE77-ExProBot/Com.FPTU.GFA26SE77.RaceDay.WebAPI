@@ -245,9 +245,18 @@ public sealed class SimulationResultCommitter(
             {
                 try
                 {
+                    var decisionDraft = draft;
+                    if (draft.Decision.AutomaticCheckInDns && draft.Decision.ActorId == Guid.Empty)
+                    {
+                        decisionDraft = draft with
+                        {
+                            Decision = draft.Decision with { ActorId = userId }
+                        };
+                    }
+
                     items.Add(statusWriter is null
                         ? Skipped(draft.RegistrationId, "Chưa cấu hình ghi trạng thái giả lập.")
-                        : await statusWriter.WriteAsync(command.EventId, command.DistanceId, draft, cancellationToken));
+                        : await statusWriter.WriteAsync(command.EventId, command.DistanceId, decisionDraft, cancellationToken));
                 }
                 catch (DomainException ex) { items.Add(Skipped(draft.RegistrationId, ex.Message)); }
                 catch (Exception ex)

@@ -24,6 +24,23 @@ public sealed class SimulationField
     public required IReadOnlyList<SimulationCoursePoint> Polyline { get; init; }
     public required IReadOnlyList<SimulationCourseCheckpoint> Checkpoints { get; init; }
     public required IReadOnlyList<SimulationAthleteSeed> Eligible { get; init; }
+    public IReadOnlyList<SimulationParticipantSeed> Participants { get; init; } = [];
+}
+
+public sealed record SimulationParticipantSeed(
+    Guid RegistrationId,
+    string Bib,
+    string FullName,
+    bool IsCheckedIn,
+    bool Eligible,
+    string? ExclusionReason,
+    bool ReadOnly);
+
+public interface ISimulationAttendanceSource
+{
+    Task<IReadOnlyList<RaceDay.Modules.Event.Contracts.Simulation.SimulationAttendanceState>> LoadAttendanceAsync(
+        IReadOnlyCollection<Guid> registrationIds,
+        CancellationToken cancellationToken = default);
 }
 
 public interface ISimulationCommitGateway

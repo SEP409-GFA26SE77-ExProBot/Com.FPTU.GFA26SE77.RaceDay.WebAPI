@@ -13,6 +13,7 @@ public sealed class ListLiveStaffPositionsQueryHandler(
     IEventPositioningAccessQuery staff,
     IPositionTracker tracker,
     IEventCoursesReadQuery courses,
+    IStaffCheckInStore checkIns,
     TimeProvider clock) : IRequestHandler<ListLiveStaffPositionsQuery, LiveStaffPositionPage?>
 {
     private const int PageSize = 100;
@@ -34,7 +35,11 @@ public sealed class ListLiveStaffPositionsQueryHandler(
         {
             var samples = await Task.WhenAll(batch.Select(async person =>
             {
-                var sample = await tracker.GetLatestAsync(request.EventId, person.Key, cancellationToken);
+                var checkedIn = await checkIns.GetAsync(request.EventId, person.Key, cancellationToken) is not null;
+                // A sample from a finished check-in session is not a current position.
+                var sample = checkedIn
+                    ? await tracker.GetLatestAsync(request.EventId, person.Key, cancellationToken)
+                    : null;
                 return (Person: person, Sample: sample);
             }));
 

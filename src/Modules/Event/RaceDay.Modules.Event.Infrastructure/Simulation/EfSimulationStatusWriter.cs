@@ -47,20 +47,37 @@ public sealed class EfSimulationStatusWriter(
         if (blocked is not null)
             return Result(SimulationCommitOutcomes.Skipped, blocked);
 
+        if (decision.AutomaticCheckInDns && IsCheckedIn(row))
+            return Result(SimulationCommitOutcomes.Skipped, LateCheckInSkipReason);
+
         var audit = row.ApplySimulationDecision(target, decision.Reason, decision.ActorId,
             decision.ChangedAtUtc, decision.RunId, decision.CheckpointId);
-        var affected = await db.Registrations
+        var update = db.Registrations
             .Where(SimulationEligibility.CanUpdateRaceDecision(row.Id, eventId, distanceId, draft.Bib))
             .Where(x => !db.Distances.Any(distance =>
-                distance.Id == x.DistanceId && distance.EventId == x.EventId && distance.ResultsPublished))
-            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RaceStatus, target)
+                distance.Id == x.DistanceId && distance.EventId == x.EventId && distance.ResultsPublished));
+        if (decision.AutomaticCheckInDns)
+        {
+            update = update.Where(x => x.RequiresTicketClaim ? x.PresentAtUtc == null : x.CheckedInAtUtc == null);
+        }
+
+        var affected = await update.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RaceStatus, target)
                 .SetProperty(x => x.UpdatedAtUtc, DateTime.UtcNow), cancellationToken);
         if (affected != 1)
         {
             var lockedNow = await publication.PublishedLockReasonAsync(eventId, distanceId, cancellationToken);
-            return Result(
-                lockedNow is null ? SimulationCommitOutcomes.Retryable : SimulationCommitOutcomes.Skipped,
-                lockedNow ?? "Đăng ký vừa thay đổi, hãy tải lại.");
+            if (lockedNow is not null)
+                return Result(SimulationCommitOutcomes.Skipped, lockedNow);
+
+            if (decision.AutomaticCheckInDns)
+            {
+                var again = await db.Registrations.AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.Id == draft.RegistrationId, cancellationToken);
+                if (again is not null && IsCheckedIn(again))
+                    return Result(SimulationCommitOutcomes.Skipped, LateCheckInSkipReason);
+            }
+
+            return Result(SimulationCommitOutcomes.Retryable, "Đăng ký vừa thay đổi, hãy tải lại.");
         }
 
         db.RaceStatusChanges.Add(audit);
@@ -79,4 +96,10 @@ public sealed class EfSimulationStatusWriter(
         SimulationCommitItemResult Result(string outcome, string? reason = null)
             => new(draft.RegistrationId, outcome, reason, null);
     }
+
+    public const string LateCheckInSkipReason =
+        "VĐV đã check-in sau khi giả lập bắt đầu. Không ghi DNS tự động.";
+
+    private static bool IsCheckedIn(EventRegistration row)
+        => row.AttendanceAtUtc is not null;
 }

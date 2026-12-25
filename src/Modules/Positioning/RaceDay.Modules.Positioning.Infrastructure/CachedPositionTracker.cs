@@ -30,6 +30,20 @@ public sealed class CachedPositionTracker(ICacheService cache) : IPositionTracke
     public async Task<PositionSample?> GetLatestAsync(Guid eventId, Guid userId, CancellationToken ct)
         => (await cache.GetAsync<LatestPosition>(PositionKey(eventId, userId), ct))?.Sample;
 
+    public async Task ClearAsync(Guid eventId, Guid userId, CancellationToken ct)
+    {
+        var gate = _locks[(uint)HashCode.Combine(eventId, userId) % _locks.Length];
+        await gate.WaitAsync(ct);
+        try
+        {
+            await cache.RemoveAsync(PositionKey(eventId, userId), ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private static string PositionKey(Guid eventId, Guid userId) => $"positioning:{eventId:N}:{userId:N}";
 
     public void Dispose()

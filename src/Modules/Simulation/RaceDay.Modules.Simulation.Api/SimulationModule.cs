@@ -27,7 +27,9 @@ public static class SimulationModule
         _ = configuration;
         services.TryAddSingleton(TimeProvider.System);
         services.AddSignalR();
-        services.AddSingleton<ISimulationFieldSource, ScopedSimulationFieldSource>();
+        services.AddSingleton<ScopedSimulationFieldSource>();
+        services.AddSingleton<ISimulationFieldSource>(sp => sp.GetRequiredService<ScopedSimulationFieldSource>());
+        services.AddSingleton<ISimulationAttendanceSource>(sp => sp.GetRequiredService<ScopedSimulationFieldSource>());
         services.AddSingleton<ISimulationCommitGateway, ScopedSimulationCommitGateway>();
         services.AddSingleton<SignalRSimulationBroadcaster>();
         services.AddSingleton<SimulationTimelineFeed>();
@@ -88,12 +90,13 @@ public static class SimulationModule
         api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}", async (
             Guid eventId,
             Guid distanceId,
+            string? mode,
             SimulationSessionBook book,
             ISimulationAuthorizer authorizer,
             CancellationToken ct) =>
         {
             await authorizer.EnsureCanManageAsync(eventId, ct);
-            return Results.Ok(await book.PreviewAsync(eventId, distanceId, ct));
+            return Results.Ok(await book.PreviewAsync(eventId, distanceId, ct, mode));
         }).WithSummary("Đọc course, số VĐV hợp lệ và activeRunId của lượt hiện tại. Không tạo lượt.");
 
         api.MapPost("/events/{eventId:guid}/distances/{distanceId:guid}/runs", async (
@@ -106,7 +109,7 @@ public static class SimulationModule
         {
             await authorizer.EnsureCanManageAsync(eventId, ct);
             var body = await ReadOptional<CreateRunBody>(request, ct);
-            return Results.Ok(await book.CreateAsync(eventId, distanceId, body?.RunnerCount, body?.Seed, ct));
+            return Results.Ok(await book.CreateAsync(eventId, distanceId, body?.RunnerCount, body?.Seed, ct, ModeText(body?.Mode)));
         }).WithSummary("Tạo lượt nháp, hoặc trả lượt đang có của cùng event và cự ly.");
 
         api.MapGet("/runs/{runId:guid}", async (
@@ -116,6 +119,19 @@ public static class SimulationModule
             CancellationToken ct) =>
             Results.Ok(await SimulationAccess.ReadAsync(book, authorizer, runId, ct)))
             .WithSummary("Đọc snapshot mới nhất. Dùng sau reconnect.");
+
+        api.MapGet("/runs/{runId:guid}/participants", async (
+            Guid runId,
+            int? page,
+            int? pageSize,
+            SimulationSessionBook book,
+            ISimulationAuthorizer authorizer,
+            CancellationToken ct) =>
+        {
+            await SimulationAccess.AuthorizeAsync(book, authorizer, runId, ct);
+            var (p, size) = NormalizePage(page, pageSize);
+            return Results.Ok(book.ListParticipants(runId, p, size));
+        }).WithSummary("Danh sách VĐV của lượt, gồm người chỉ xem. Phân trang, không gửi kèm snapshot 250ms.");
 
         api.MapPost("/runs/{runId:guid}/start", (Guid runId, SimulationSessionBook book, ISimulationAuthorizer authorizer, CancellationToken ct) =>
             Mutate(runId, book, authorizer, () => book.StartAsync(runId, ct), ct));
@@ -152,7 +168,7 @@ public static class SimulationModule
         {
             var body = await ReadOptional<RunControlBody>(request, ct);
             return await Mutate(runId, book, authorizer,
-                () => book.NewRunAsync(runId, body?.ConfirmDiscard ?? false, body?.Seed, body?.RunnerCount, ct), ct);
+                () => book.NewRunAsync(runId, body?.ConfirmDiscard ?? false, body?.Seed, body?.RunnerCount, ct, ModeText(body?.Mode)), ct);
         });
         api.MapPost("/runs/{runId:guid}/commit", (
             Guid runId,
@@ -355,7 +371,27 @@ public static class SimulationModule
         }
     }
 
-    private sealed record CreateRunBody(int? RunnerCount, int? Seed);
+    private static string? ModeText(JsonElement? mode)
+    {
+        if (mode is null || mode.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        if (mode.Value.ValueKind == JsonValueKind.Number && mode.Value.TryGetInt32(out var numeric))
+        {
+            return numeric.ToString();
+        }
+
+        if (mode.Value.ValueKind == JsonValueKind.String)
+        {
+            return mode.Value.GetString();
+        }
+
+        throw new DomainException("Chế độ giả lập không được hỗ trợ.");
+    }
+
+    private sealed record CreateRunBody(int? RunnerCount, int? Seed, JsonElement? Mode = null);
 
     private sealed record PlaybackBody(double Rate);
 
@@ -365,5 +401,5 @@ public static class SimulationModule
 
     private sealed record PassageBody(string CheckpointId);
 
-    private sealed record RunControlBody(bool ConfirmDiscard, int? Seed, int? RunnerCount);
+    private sealed record RunControlBody(bool ConfirmDiscard, int? Seed, int? RunnerCount, JsonElement? Mode = null);
 }
