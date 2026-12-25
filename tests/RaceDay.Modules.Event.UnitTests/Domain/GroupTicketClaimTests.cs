@@ -28,7 +28,7 @@ public class GroupTicketClaimTests
     }
 
     [Fact]
-    public void Five_kits_collected_by_proxy_and_three_actual_attendees_are_independent()
+    public void Group_members_must_check_in_before_collecting_their_kits()
     {
         var now = DateTime.UtcNow;
         var staff = Guid.NewGuid();
@@ -36,7 +36,6 @@ public class GroupTicketClaimTests
         {
             var reg = NewProxy();
             reg.Confirm($"100{index}");
-            reg.ConfirmKitCollected(staff, now, "Người nhận hộ", "123456789");
             reg.ClaimTicket(Guid.NewGuid(), now);
             return reg;
         }).ToList();
@@ -45,10 +44,15 @@ public class GroupTicketClaimTests
         {
             Assert.True(reg.ConfirmPresence(staff, now));
             Assert.False(reg.ConfirmPresence(staff, now.AddMinutes(1)));
+            Assert.Equal(now, reg.CheckedInAtUtc);
+            Assert.Equal(staff, reg.CheckedInByUserId);
+            Assert.True(reg.ConfirmKitCollected(staff, now.AddMinutes(2)));
         }
 
-        Assert.Equal(5, members.Count(m => m.KitCollectedAtUtc.HasValue));
+        Assert.Equal(3, members.Count(m => m.KitCollectedAtUtc.HasValue));
         Assert.Equal(3, members.Count(m => m.AttendanceAtUtc.HasValue));
+        foreach (var reg in members.Skip(3))
+            Assert.Throws<DomainException>(() => reg.ConfirmKitCollected(staff, now));
         Assert.All(members, m => Assert.False(m.MarkGunStart(now)));
     }
 
@@ -69,6 +73,39 @@ public class GroupTicketClaimTests
         Assert.NotEqual(revision, reg.TicketRevision);
         Assert.Null(reg.RunnerUserId);
         Assert.Throws<DomainException>(() => reg.ConfirmPresence(actor, now));
+    }
+
+    [Fact]
+    public void Reissue_clears_shared_check_in_and_requires_the_new_recipient_to_claim()
+    {
+        var reg = NewProxy();
+        var actor = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        reg.ClaimTicket(Guid.NewGuid(), now);
+        reg.Confirm("1001");
+        reg.CheckIn(actor, now);
+        reg.SuspendTicket(actor, "Đổi người nhận", now);
+        reg.ReissueTicket(actor, "new@example.com", "Đã đối chiếu", now, now.AddHours(24));
+
+        Assert.Null(reg.CheckedInAtUtc);
+        Assert.Null(reg.CheckedInByUserId);
+        Assert.Throws<DomainException>(() => reg.CheckIn(actor, now));
+        reg.ClaimTicket(Guid.NewGuid(), now);
+        Assert.True(reg.CheckIn(actor, now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void Unclaimed_or_suspended_email_tickets_cannot_use_the_shared_check_in()
+    {
+        var reg = NewProxy();
+        var actor = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        reg.Confirm("1001");
+        Assert.Throws<DomainException>(() => reg.CheckIn(actor, now));
+        reg.ClaimTicket(Guid.NewGuid(), now);
+        reg.SuspendTicket(actor, "Đối chiếu", now);
+        Assert.Throws<DomainException>(() => reg.CheckIn(actor, now));
+        Assert.Null(reg.CheckedInAtUtc);
     }
 
     private static EventRegistration NewProxy()

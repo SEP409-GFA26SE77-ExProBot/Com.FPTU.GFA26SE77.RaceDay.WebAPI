@@ -190,7 +190,8 @@ public sealed class PhotoOcrWorker(
                         .Select(t => new OcrResultTagDto(t.Bib, t.Confidence, t.Bbox))
                         .ToList(),
                     enqueued.DuplicateOf,
-                    enqueued.Reasons), cancellationToken);
+                    enqueued.Reasons,
+                    enqueued.LatencyMs), cancellationToken);
             }
             else if (!string.IsNullOrWhiteSpace(enqueued.RemoteJobId))
             {

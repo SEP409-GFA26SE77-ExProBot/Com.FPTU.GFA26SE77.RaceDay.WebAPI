@@ -23,7 +23,11 @@ public sealed record EventReportDto(
     DateTime CreatedAtUtc,
     DateTime? HandledAtUtc,
     string? ReporterName = null,
-    string? ReporterEmail = null);
+    string? ReporterEmail = null) : RaceDay.Modules.Event.Application.Prizes.IPrizeCaseDto
+{
+    public string[] PaymentEvidenceLinks { get; set; } = [];
+    public string[] DisputeEvidenceLinks { get; set; } = [];
+}
 
 public sealed record MyEventReportsDto(bool CanReport, string? CannotReportReason, IReadOnlyList<EventReportDto> Items);
 

@@ -17,5 +17,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Modules/Event/RaceDay.Modules.Event.Infrastructure/RaceDay.Modules.Event.Infrastructure.csproj" />
     <ProjectReference Include="../../src/Modules/Event/RaceDay.Modules.Event.Api/RaceDay.Modules.Event.Api.csproj" />
+    <ProjectReference Include="../../src/Modules/Iam/RaceDay.Modules.Iam.Infrastructure/RaceDay.Modules.Iam.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

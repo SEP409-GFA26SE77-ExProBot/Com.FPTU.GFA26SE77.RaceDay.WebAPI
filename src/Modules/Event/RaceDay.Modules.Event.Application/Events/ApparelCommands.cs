@@ -8,18 +8,15 @@ using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.Events;
 
-public sealed record EventShirtSizeDto(
-    string Size,
-    decimal ChestWidth,
-    decimal ShirtLength,
-    decimal SleeveLength);
-
+/// <summary>
+/// ImageUrl: một ảnh chứa cả mặt trước và mặt sau áo. SizeChartImageUrl: ảnh bảng size do BTC tự thiết kế.
+/// Cả hai là URL công khai trên Cloudflare R2 (trình duyệt tải thẳng qua presigned URL).
+/// </summary>
 public sealed record EventShirtDesignDto(
     string Name,
     string? Description,
     string? ImageUrl,
-    string? BackImageUrl,
-    IReadOnlyList<EventShirtSizeDto>? AvailableSizes = null);
+    string? SizeChartImageUrl);
 
 public sealed record EventBibDesignDto(
     string Name,
@@ -114,23 +111,12 @@ public sealed class ReplaceEventApparelCommandValidator
             RuleFor(x => x.Shirt!.Description).MaximumLength(1000);
             RuleFor(x => x.Shirt!.ImageUrl).Must(IsWebUrl)
                 .When(x => !string.IsNullOrWhiteSpace(x.Shirt!.ImageUrl))
-                .WithMessage("Ảnh mặt trước phải là URL http/https hợp lệ.");
+                .WithMessage("Hình ảnh áo phải là URL http/https hợp lệ.");
             RuleFor(x => x.Shirt!.ImageUrl).MaximumLength(1000);
-            RuleFor(x => x.Shirt!.BackImageUrl).Must(IsWebUrl)
-                .When(x => !string.IsNullOrWhiteSpace(x.Shirt!.BackImageUrl))
-                .WithMessage("Ảnh mặt sau phải là URL http/https hợp lệ.");
-            RuleFor(x => x.Shirt!.BackImageUrl).MaximumLength(1000);
-            RuleFor(x => x.Shirt!.AvailableSizes)
-                .Must(sizes => sizes is null || sizes.Count <= 20)
-                .WithMessage("Tối đa 20 size áo.");
-            RuleForEach(x => x.Shirt!.AvailableSizes!)
-                .SetValidator(new EventShirtSizeDtoValidator())
-                .When(x => x.Shirt!.AvailableSizes is not null);
-            RuleFor(x => x.Shirt!.AvailableSizes)
-                .Must(sizes => sizes is null
-                    || sizes.Select(size => size?.Size?.Trim() ?? string.Empty)
-                        .Distinct(StringComparer.OrdinalIgnoreCase).Count() == sizes.Count)
-                .WithMessage("Size áo không được trùng.");
+            RuleFor(x => x.Shirt!.SizeChartImageUrl).Must(IsWebUrl)
+                .When(x => !string.IsNullOrWhiteSpace(x.Shirt!.SizeChartImageUrl))
+                .WithMessage("Ảnh bảng size phải là URL http/https hợp lệ.");
+            RuleFor(x => x.Shirt!.SizeChartImageUrl).MaximumLength(1000);
         });
 
         When(x => x.Bib is not null, () =>
@@ -147,17 +133,6 @@ public sealed class ReplaceEventApparelCommandValidator
     private static bool IsWebUrl(string? value)
         => Uri.TryCreate(value, UriKind.Absolute, out var uri)
            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
-}
-
-public sealed class EventShirtSizeDtoValidator : AbstractValidator<EventShirtSizeDto>
-{
-    public EventShirtSizeDtoValidator()
-    {
-        RuleFor(x => x.Size).NotEmpty().MaximumLength(20);
-        RuleFor(x => x.ChestWidth).InclusiveBetween(1m, 200m);
-        RuleFor(x => x.ShirtLength).InclusiveBetween(1m, 200m);
-        RuleFor(x => x.SleeveLength).InclusiveBetween(1m, 200m);
-    }
 }
 
 public sealed class ReplaceEventApparelCommandHandler(
@@ -182,10 +157,7 @@ public sealed class ReplaceEventApparelCommandHandler(
             throw new DomainException("Bạn không phải chủ giải này.");
         }
 
-        var shirt = request.Shirt is null
-            ? null
-            : request.Shirt with { AvailableSizes = request.Shirt.AvailableSizes ?? [] };
-        var apparel = new StoredEventApparel(shirt, request.Bib);
+        var apparel = new StoredEventApparel(request.Shirt, request.Bib);
         race.SetApparelJson(JsonSerializer.Serialize(apparel, JsonOptions));
 
         events.Update(race);
@@ -194,5 +166,73 @@ public sealed class ReplaceEventApparelCommandHandler(
             "RaceEvent", race.Id, apparel, cancellationToken);
 
         return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib);
+    }
+}
+
+/// <summary>
+/// Tải một ảnh race-kit qua API (giống luồng ảnh Photographer): API nhận file rồi đẩy lên storage (R2).
+/// Kind: shirt (ảnh áo 2 mặt), size-chart (ảnh bảng size), bib (mẫu BIB). DB chỉ lưu FileUrl trả về.
+/// </summary>
+public sealed record UploadApparelImageCommand(
+    Guid EventId,
+    string Kind,
+    Stream Content,
+    string FileName,
+    string ContentType,
+    long SizeBytes) : IRequest<StoredFile>;
+
+public sealed class UploadApparelImageCommandValidator
+    : AbstractValidator<UploadApparelImageCommand>
+{
+    public const long MaxBytes = 10 * 1024 * 1024;
+
+    public static readonly IReadOnlySet<string> Kinds =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "shirt", "size-chart", "bib" };
+
+    public static readonly IReadOnlySet<string> ImageTypes =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "image/jpeg", "image/png", "image/webp" };
+
+    public UploadApparelImageCommandValidator()
+    {
+        RuleFor(x => x.EventId).NotEmpty();
+        RuleFor(x => x.Kind).Must(kind => Kinds.Contains(kind ?? string.Empty))
+            .WithMessage("Loại ảnh không hợp lệ. Dùng: shirt | size-chart | bib.");
+        RuleFor(x => x.ContentType).Must(type => ImageTypes.Contains(type ?? string.Empty))
+            .WithMessage("Chỉ nhận ảnh JPG, PNG hoặc WEBP.");
+        RuleFor(x => x.SizeBytes).InclusiveBetween(1, MaxBytes)
+            .WithMessage("Ảnh phải nhỏ hơn hoặc bằng 10 MB.");
+    }
+}
+
+public sealed class UploadApparelImageCommandHandler(
+    IRaceEventRepository events,
+    ICurrentUserAccessor currentUser,
+    IFileStorage storage)
+    : IRequestHandler<UploadApparelImageCommand, StoredFile>
+{
+    public async Task<StoredFile> Handle(
+        UploadApparelImageCommand request,
+        CancellationToken cancellationToken)
+    {
+        var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giải.");
+
+        if (!currentUser.IsAdmin && race.OrganizerUserId != userId)
+        {
+            throw new DomainException("Bạn không phải chủ giải này.");
+        }
+
+        var contentType = request.ContentType.ToLowerInvariant();
+        var extension = contentType switch
+        {
+            "image/png" => ".png",
+            "image/webp" => ".webp",
+            _ => ".jpg"
+        };
+        var folder = $"event-apparel/{race.Id:N}/{request.Kind.ToLowerInvariant()}";
+
+        return await storage.UploadAsync(
+            request.Content, "image" + extension, contentType, folder, cancellationToken);
     }
 }

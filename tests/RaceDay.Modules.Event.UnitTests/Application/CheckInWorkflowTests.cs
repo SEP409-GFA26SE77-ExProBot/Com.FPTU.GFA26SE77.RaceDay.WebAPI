@@ -17,6 +17,72 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 public class CheckInWorkflowTests
 {
     [Fact]
+    public async Task Email_check_in_uses_the_shared_window_timestamp_and_kit_sequence()
+    {
+        var h = new Harness();
+        var now = DateTime.UtcNow;
+        h.Registration.RequireTicketClaim(h.Registration.Email);
+        h.Registration.ClaimTicket(Guid.NewGuid(), now);
+        var staffId = Guid.NewGuid();
+        h.Current.UserId.Returns(staffId);
+        h.Staff.ExistsActiveStaffUserAsync(h.Race.Id, staffId, default).Returns(true);
+        h.Race.SetKitPickup(VietnamNow(2), VietnamNow(5), null);
+
+        var outside = await Assert.ThrowsAsync<DomainException>(() =>
+            h.CheckIn.Handle(new(h.Race.Id, "21K0001", null), default));
+        Assert.Equal("KIT_OUTSIDE_WINDOW", outside.Code);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+        Assert.Throws<DomainException>(() => h.Registration.ConfirmKitCollected(staffId, now));
+
+        var result = await h.CheckIn.Handle(
+            new(h.Race.Id, "21K0001", null, OutsideWindowReason: "BTC cho phép"), default);
+        Assert.True(result.RequiresTicketClaim);
+        Assert.Equal(h.Registration.CheckedInAtUtc, result.CheckedInAtUtc);
+        Assert.Equal(staffId, h.Registration.CheckedInByUserId);
+        Assert.Null(h.Registration.KitCollectedAtUtc);
+        var replay = await h.CheckIn.Handle(new(h.Race.Id, "21K0001", null), default);
+        Assert.True(replay.AlreadyCheckedIn);
+        Assert.Equal(result.CheckedInAtUtc, replay.CheckedInAtUtc);
+        Assert.True(h.Registration.ConfirmKitCollected(staffId, now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public async Task Kit_photo_is_required_on_first_confirmation_and_private_to_the_runner()
+    {
+        var h = new Harness();
+        h.Registration.CheckIn(h.OrganizerId);
+        var storage = Substitute.For<IKitPhotoStorage>();
+        var handler = new ConfirmKitCollectedCommandHandler(h.Events, h.Registrations, h.Staff,
+            h.Current, h.UnitOfWork, photoPolicy: new KitPhotoPolicy(true), photoStorage: storage);
+        var command = new ConfirmKitCollectedCommand(h.Race.Id, h.Registration.Id);
+        var missing = await Assert.ThrowsAsync<DomainException>(() => handler.Handle(command, default));
+        Assert.Equal("KIT_PHOTO_REQUIRED", missing.Code);
+        Assert.Null(h.Registration.KitCollectedAtUtc);
+
+        var bytes = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP8zwACTGCSAQANHQEDgslx/wAAAABJRU5ErkJggg==");
+        var photo = new KitPhotoUpload(Guid.NewGuid(), bytes);
+        var result = await handler.Handle(command with { Photo = photo }, default);
+        Assert.False(result.AlreadyConfirmed);
+        Assert.Equal(photo.Key, h.Registration.KitPhotoKey);
+        Assert.Equal(result.KitCollectedAtUtc, (await handler.Handle(command, default)).KitCollectedAtUtc);
+        await storage.Received(1).SaveAsync(photo.Key, bytes, Arg.Any<CancellationToken>());
+
+        var reader = new GetKitPhotoQueryHandler(h.Registrations, h.Events, h.Staff, h.Current, storage);
+        var query = new GetKitPhotoQuery(h.Registration.Id);
+        h.Staff.ListActiveByUserIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns([]);
+        h.Current.UserId.Returns(Guid.NewGuid());
+        Assert.Null(await reader.Handle(query, default));
+        await storage.DidNotReceive().ReadAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+
+        storage.ReadAsync(photo.Key, Arg.Any<CancellationToken>()).Returns(bytes);
+        h.Current.UserId.Returns(h.Registration.RunnerUserId);
+        var image = await reader.Handle(query, default);
+        Assert.Equal("image/png", image?.ContentType);
+        Assert.Equal(bytes, image?.Bytes);
+    }
+
+    [Fact]
     public async Task Group_roster_returns_each_member_and_pending_status_without_sensitive_fields()
     {
         var h = new Harness();
