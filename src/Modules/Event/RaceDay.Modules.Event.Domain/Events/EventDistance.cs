@@ -561,10 +561,12 @@ public sealed class EventDistance : Entity
     {
         if (ResultsPublished)
         {
-            throw new DomainException(
-                $"Kết quả cự ly «{Name}» đã công bố. Hãy hủy công bố trước khi sửa thành tích hoặc trạng thái thi đấu.");
+            throw new DomainException(ResultsLockedMessage(Name));
         }
     }
+
+    public static string ResultsLockedMessage(string distanceName)
+        => $"Kết quả cự ly «{distanceName}» đã công bố. Hãy hủy công bố trước khi sửa thành tích hoặc trạng thái thi đấu.";
 
     /// <summary>Ghép prefix + số 4 chữ số (1 → 0001).</summary>
     public static string FormatBib(string? prefix, int sequence)

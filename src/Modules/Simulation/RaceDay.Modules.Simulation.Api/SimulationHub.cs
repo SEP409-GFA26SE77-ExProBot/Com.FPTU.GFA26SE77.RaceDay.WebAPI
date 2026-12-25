@@ -16,6 +16,8 @@ public interface ISimulationClient
     Task Snapshot(SimulationSnapshotDto snapshot);
 
     Task RunReplaced(SimulationRunReplacedDto notice);
+
+    Task RunEnded(SimulationRunEndedDto notice);
 }
 
 [Authorize(Policy = AuthPolicies.HumanUser)]
@@ -99,5 +101,11 @@ public sealed class SignalRSimulationBroadcaster(IHubContext<SimulationHub, ISim
         _sent.TryRemove(notice.PreviousRunId, out _);
         _sent[notice.RunId] = 0;
         await hub.Clients.Group(GroupName(notice.PreviousRunId)).RunReplaced(notice);
+    }
+
+    public async Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
+    {
+        _sent.TryRemove(notice.RunId, out _);
+        await hub.Clients.Group(GroupName(notice.RunId)).RunEnded(notice);
     }
 }

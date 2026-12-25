@@ -41,4 +41,27 @@ public class SimulationDecisionTests
         Assert.Throws<DomainException>(() => registration.ApplySimulationDecision(RaceStatus.DQ,
             "Violation", Guid.NewGuid(), DateTime.UtcNow, Guid.NewGuid(), "cp"));
     }
+
+    [Theory]
+    [InlineData(RaceStatus.DNS)]
+    [InlineData(RaceStatus.DNF)]
+    [InlineData(RaceStatus.DQ)]
+    public void Gun_only_runner_keeps_the_gun_marker_when_a_simulated_decision_is_refused(RaceStatus target)
+    {
+        var registration = RaceStatusTests.Registration();
+        var at = DateTime.UtcNow;
+        Assert.True(registration.CheckIn(Guid.NewGuid(), at));
+        Assert.True(registration.ConfirmKitCollected(Guid.NewGuid(), at));
+        Assert.True(registration.MarkGunStart(at));
+        var gun = registration.StartedAtUtc;
+
+        var error = Assert.Throws<DomainException>(() => registration.ApplySimulationDecision(
+            target, "Simulated", Guid.NewGuid(), at, Guid.NewGuid(), "cp-1"));
+
+        Assert.Equal(EventRegistration.SimulationDecisionBlockedMessage, error.Message);
+        Assert.Equal(RaceStatus.Running, registration.RaceStatus);
+        Assert.Equal(gun, registration.StartedAtUtc);
+        Assert.Null(registration.StartChipAtUtc);
+        Assert.Equal(RegistrationStatus.Confirmed, registration.Status);
+    }
 }

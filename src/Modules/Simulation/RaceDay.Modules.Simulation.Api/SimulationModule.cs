@@ -2,10 +2,13 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using RaceDay.Modules.Event.Contracts.Simulation;
 using RaceDay.Modules.Simulation.Application;
 using RaceDay.Modules.Simulation.Contracts;
 using RaceDay.Modules.Simulation.Infrastructure;
@@ -22,8 +25,11 @@ public static class SimulationModule
     public static IServiceCollection AddSimulationModule(this IServiceCollection services, IConfiguration configuration)
     {
         _ = configuration;
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSignalR();
-        services.AddSingleton<ISimulationFieldSource, ScopedSimulationFieldSource>();
+        services.AddSingleton<ScopedSimulationFieldSource>();
+        services.AddSingleton<ISimulationFieldSource>(sp => sp.GetRequiredService<ScopedSimulationFieldSource>());
+        services.AddSingleton<ISimulationAttendanceSource>(sp => sp.GetRequiredService<ScopedSimulationFieldSource>());
         services.AddSingleton<ISimulationCommitGateway, ScopedSimulationCommitGateway>();
         services.AddSingleton<SignalRSimulationBroadcaster>();
         services.AddSingleton<SimulationTimelineFeed>();
@@ -32,6 +38,7 @@ public static class SimulationModule
             sp.GetRequiredService<SimulationTimelineFeed>()));
         services.AddSingleton<ISimulationJournalGateway, ScopedSimulationJournalGateway>();
         services.AddSingleton<SimulationSessionBook>();
+        services.AddSingleton<IActiveSimulationRoster, ActiveSimulationRoster>();
         services.AddScoped<ISimulationAuthorizer, SimulationAuthorizer>();
         services.AddScoped<IStaffCheckpointWorkspace, StaffCheckpointWorkspace>();
         services.AddHostedService<SimulationClockHostedService>();
@@ -78,16 +85,18 @@ public static class SimulationModule
             .RequireAuthorization(AuthPolicies.HumanUser);
 
         api.MapStaffSimulationEndpoints();
+        MapHistoryEndpoints(api);
 
         api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}", async (
             Guid eventId,
             Guid distanceId,
+            string? mode,
             SimulationSessionBook book,
             ISimulationAuthorizer authorizer,
             CancellationToken ct) =>
         {
             await authorizer.EnsureCanManageAsync(eventId, ct);
-            return Results.Ok(await book.PreviewAsync(eventId, distanceId, ct));
+            return Results.Ok(await book.PreviewAsync(eventId, distanceId, ct, mode));
         }).WithSummary("Đọc course, số VĐV hợp lệ và activeRunId của lượt hiện tại. Không tạo lượt.");
 
         api.MapPost("/events/{eventId:guid}/distances/{distanceId:guid}/runs", async (
@@ -100,7 +109,7 @@ public static class SimulationModule
         {
             await authorizer.EnsureCanManageAsync(eventId, ct);
             var body = await ReadOptional<CreateRunBody>(request, ct);
-            return Results.Ok(await book.CreateAsync(eventId, distanceId, body?.RunnerCount, body?.Seed, ct));
+            return Results.Ok(await book.CreateAsync(eventId, distanceId, body?.RunnerCount, body?.Seed, ct, ModeText(body?.Mode)));
         }).WithSummary("Tạo lượt nháp, hoặc trả lượt đang có của cùng event và cự ly.");
 
         api.MapGet("/runs/{runId:guid}", async (
@@ -110,6 +119,19 @@ public static class SimulationModule
             CancellationToken ct) =>
             Results.Ok(await SimulationAccess.ReadAsync(book, authorizer, runId, ct)))
             .WithSummary("Đọc snapshot mới nhất. Dùng sau reconnect.");
+
+        api.MapGet("/runs/{runId:guid}/participants", async (
+            Guid runId,
+            int? page,
+            int? pageSize,
+            SimulationSessionBook book,
+            ISimulationAuthorizer authorizer,
+            CancellationToken ct) =>
+        {
+            await SimulationAccess.AuthorizeAsync(book, authorizer, runId, ct);
+            var (p, size) = NormalizePage(page, pageSize);
+            return Results.Ok(book.ListParticipants(runId, p, size));
+        }).WithSummary("Danh sách VĐV của lượt, gồm người chỉ xem. Phân trang, không gửi kèm snapshot 250ms.");
 
         api.MapPost("/runs/{runId:guid}/start", (Guid runId, SimulationSessionBook book, ISimulationAuthorizer authorizer, CancellationToken ct) =>
             Mutate(runId, book, authorizer, () => book.StartAsync(runId, ct), ct));
@@ -146,13 +168,32 @@ public static class SimulationModule
         {
             var body = await ReadOptional<RunControlBody>(request, ct);
             return await Mutate(runId, book, authorizer,
-                () => book.NewRunAsync(runId, body?.ConfirmDiscard ?? false, body?.Seed, body?.RunnerCount, ct), ct);
+                () => book.NewRunAsync(runId, body?.ConfirmDiscard ?? false, body?.Seed, body?.RunnerCount, ct, ModeText(body?.Mode)), ct);
         });
         api.MapPost("/runs/{runId:guid}/commit", (
             Guid runId,
             SimulationSessionBook book,
             ISimulationAuthorizer authorizer,
             CancellationToken ct) => Commit(runId, book, authorizer, ct));
+        api.MapPost("/runs/{runId:guid}/end", async (
+            Guid runId,
+            HttpRequest request,
+            SimulationSessionBook book,
+            ISimulationAuthorizer authorizer,
+            CancellationToken ct) =>
+        {
+            var body = await ReadOptional<EndSimulationRunRequest>(request, ct);
+            var eventId = book.EventIdOf(runId) ?? throw new DomainException("Không tìm thấy lượt giả lập.");
+            await authorizer.EnsureCanManageAsync(eventId, ct);
+            try
+            {
+                return Results.Ok(await book.EndAsync(runId, body?.ConfirmDiscard ?? false, ct));
+            }
+            catch (SimulationBusyException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+            }
+        }).WithSummary("Kết thúc phiên giả lập hiện tại. Không tạo lượt mới. Cần confirmDiscard khi còn dữ liệu chưa lưu.");
 
         api.MapPost("/runs/{runId:guid}/athletes/{registrationId:guid}/speed", async (
             Guid runId,
@@ -192,6 +233,87 @@ public static class SimulationModule
         });
 
         return app;
+    }
+
+    private static void MapHistoryEndpoints(RouteGroupBuilder api)
+    {
+        api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}/history/runs", async (
+            Guid eventId,
+            Guid distanceId,
+            int? page,
+            int? pageSize,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            await authorizer.EnsureCanManageAsync(eventId, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            var (p, size) = NormalizePage(page, pageSize);
+            var result = await history.ListCommittedRunsAsync(eventId, distanceId, p, size, ct);
+            return result is null ? Results.NotFound(new { error = "Không tìm thấy cự ly." }) : Results.Ok(result);
+        }).WithSummary("Danh sách lượt giả lập đã Commit theo giải và cự ly.");
+
+        api.MapGet("/runs/{runId:guid}/history", async (
+            Guid runId,
+            int? page,
+            int? pageSize,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            var eventId = await history.FindEventIdByRunAsync(runId, ct);
+            if (eventId is null) return Results.NotFound(new { error = "Không tìm thấy lịch sử lượt giả lập." });
+            await authorizer.EnsureCanManageAsync(eventId.Value, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            var (p, size) = NormalizePage(page, pageSize);
+            var result = await history.ListRunResultsAsync(runId, p, size, ct);
+            return result is null ? Results.NotFound(new { error = "Không tìm thấy lịch sử lượt giả lập." }) : Results.Ok(result);
+        }).WithSummary("Kết quả VĐV đã Commit của một RunId.");
+
+        api.MapGet("/events/{eventId:guid}/distances/{distanceId:guid}/registrations/{registrationId:guid}/history", async (
+            Guid eventId,
+            Guid distanceId,
+            Guid registrationId,
+            Guid? runId,
+            int? page,
+            int? pageSize,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            await authorizer.EnsureCanManageAsync(eventId, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            var (p, size) = NormalizePage(page, pageSize);
+            var result = await history.GetRunnerHistoryAsync(eventId, distanceId, registrationId, runId, p, size, ct);
+            return result is null
+                ? Results.NotFound(new { error = "Không tìm thấy lịch sử giả lập của VĐV." })
+                : Results.Ok(result);
+        }).WithSummary("Lịch sử giả lập đã Commit của một VĐV trong giải và cự ly.");
+
+        api.MapGet("/runs/{runId:guid}/registrations/{registrationId:guid}/history", async (
+            Guid runId,
+            Guid registrationId,
+            [FromServices] ISimulationAuthorizer authorizer,
+            [FromServices] ISimulationHistoryReadQuery history,
+            HttpContext context,
+            CancellationToken ct) =>
+        {
+            var detail = await history.GetRunnerCheckpointsAsync(runId, registrationId, ct);
+            if (detail is null) return Results.NotFound(new { error = "Không tìm thấy lịch sử checkpoint." });
+            await authorizer.EnsureCanManageAsync(detail.EventId, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(detail);
+        }).WithSummary("Checkpoint đã lưu của một VĐV trong một RunId.");
+    }
+
+    private static (int Page, int PageSize) NormalizePage(int? page, int? pageSize)
+    {
+        var p = page is null or < 1 ? 1 : page.Value;
+        var size = pageSize is null or < 1 ? 20 : Math.Min(pageSize.Value, 100);
+        return (p, size);
     }
 
     private static async Task<IResult> Mutate(
@@ -249,7 +371,27 @@ public static class SimulationModule
         }
     }
 
-    private sealed record CreateRunBody(int? RunnerCount, int? Seed);
+    private static string? ModeText(JsonElement? mode)
+    {
+        if (mode is null || mode.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        if (mode.Value.ValueKind == JsonValueKind.Number && mode.Value.TryGetInt32(out var numeric))
+        {
+            return numeric.ToString();
+        }
+
+        if (mode.Value.ValueKind == JsonValueKind.String)
+        {
+            return mode.Value.GetString();
+        }
+
+        throw new DomainException("Chế độ giả lập không được hỗ trợ.");
+    }
+
+    private sealed record CreateRunBody(int? RunnerCount, int? Seed, JsonElement? Mode = null);
 
     private sealed record PlaybackBody(double Rate);
 
@@ -259,5 +401,5 @@ public static class SimulationModule
 
     private sealed record PassageBody(string CheckpointId);
 
-    private sealed record RunControlBody(bool ConfirmDiscard, int? Seed, int? RunnerCount);
+    private sealed record RunControlBody(bool ConfirmDiscard, int? Seed, int? RunnerCount, JsonElement? Mode = null);
 }

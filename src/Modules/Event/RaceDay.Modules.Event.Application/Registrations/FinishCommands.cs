@@ -1,5 +1,6 @@
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -32,7 +33,9 @@ public sealed class FinishRegistrationCommandHandler(
     IEventStaffMemberRepository staff,
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
-    IEventBus? eventBus = null) : IRequestHandler<FinishRegistrationCommand, FinishResultDto>
+    IEventBus? eventBus = null,
+    ISimulationHistoryLifecycle? history = null,
+    IOfficialRegistrationSnapshotQuery? snapshots = null) : IRequestHandler<FinishRegistrationCommand, FinishResultDto>
 {
     public async Task<FinishResultDto> Handle(
         FinishRegistrationCommand request,
@@ -96,9 +99,27 @@ public sealed class FinishRegistrationCommandHandler(
         }
 
         var resultSeconds = ResultTime.RoundBetween(startAtUtc, passedAtUtc);
+        if (snapshots is not null)
+        {
+            var current = await snapshots.GetAsync(reg.Id, cancellationToken);
+            if (current is not null
+                && (current.UpdatedAtUtc != reg.UpdatedAtUtc
+                    || current.ResultSeconds != reg.ResultSeconds
+                    || current.FinishedAtUtc != reg.FinishedAtUtc))
+            {
+                throw new DomainException("Kết quả đã thay đổi. Tải lại trước khi ghi.");
+            }
+        }
+
         bool alreadyFinished = !reg.Finish(passedAtUtc, resultSeconds);
 
         registrations.Update(reg);
+        if (!alreadyFinished && history is not null)
+        {
+            await history.AlignActiveWithOfficialAsync(
+                reg.Id, reg.ResultSeconds, reg.FinishedAtUtc, userId, cancellationToken);
+        }
+
         await unitOfWork.SaveChangesAsync(cancellationToken);
         if (!alreadyFinished)
         {

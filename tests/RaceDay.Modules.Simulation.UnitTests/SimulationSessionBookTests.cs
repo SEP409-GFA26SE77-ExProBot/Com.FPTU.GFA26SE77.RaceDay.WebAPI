@@ -75,6 +75,25 @@ public class SimulationSessionBookTests
     }
 
     [Fact]
+    public async Task Reset_keeps_the_loaded_roster_and_new_run_reads_eligibility_again()
+    {
+        var (book, fields, _) = NewBook();
+        var created = await book.CreateAsync(_eventId, _distanceId, null, 42);
+        Assert.Equal(["A001", "A002"], created.Athletes.Select(athlete => athlete.Bib));
+
+        fields.Next = FieldWith(new SimulationAthleteSeed(_a, "B100", "Chi", "chip-c"));
+
+        var reset = await book.ResetAsync(created.RunId, confirmDiscard: false);
+        Assert.Equal(42, reset.Seed);
+        Assert.Equal(["A001", "A002"], reset.Athletes.Select(athlete => athlete.Bib));
+        Assert.NotEqual(created.RunId, reset.RunId);
+
+        var again = await book.NewRunAsync(reset.RunId, confirmDiscard: false, seed: 7, runnerCount: null);
+        Assert.Equal(["B100"], again.Athletes.Select(athlete => athlete.Bib));
+        Assert.Equal(7, again.Seed);
+    }
+
+    [Fact]
     public async Task New_run_keeps_the_old_run_when_the_field_is_invalid()
     {
         var (book, fields, _) = NewBook();
@@ -127,20 +146,26 @@ public class SimulationSessionBookTests
 
         gateway.Handler = command =>
         {
-            Assert.Single(command.Drafts);
-            Assert.Equal(pending, command.Drafts[0].RegistrationId);
+            Assert.Contains(command.Drafts, draft => draft.RegistrationId == pending);
+            Assert.Contains(pending, command.Drafts.Select(draft => draft.RegistrationId));
             return Task.FromResult(new SimulationCommitBatch(true, null,
-            [
-                new SimulationCommitItemResult(pending, SimulationCommitOutcomes.CommittedThisRun, null, 1)
-            ]));
+                command.Drafts.Select(draft =>
+                    new SimulationCommitItemResult(draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, 1)).ToList()));
         };
         var second = await book.CommitAsync(created.RunId);
         Assert.Equal("Committed", second.Snapshot.CommitState);
         Assert.Equal(2, gateway.Calls);
 
         var calls = gateway.Calls;
+        gateway.Handler = command =>
+        {
+            Assert.All(command.Drafts, draft => Assert.Contains(draft.RegistrationId, command.AlreadyCommittedByThisRun));
+            return Task.FromResult(new SimulationCommitBatch(true, null,
+                command.Drafts.Select(draft =>
+                    new SimulationCommitItemResult(draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, 1)).ToList()));
+        };
         var repeat = await book.CommitAsync(created.RunId);
-        Assert.Equal(calls, gateway.Calls);
+        Assert.Equal(calls + 1, gateway.Calls);
         Assert.All(repeat.Items, item => Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, item.Outcome));
     }
 
@@ -166,7 +191,7 @@ public class SimulationSessionBookTests
         release.TrySetResult();
         await Task.WhenAll(first, second);
         Assert.Equal(1, gateway.MaxConcurrency);
-        Assert.Equal(1, gateway.Calls);
+        Assert.Equal(2, gateway.Calls);
     }
 
     [Fact]
@@ -249,6 +274,13 @@ public class SimulationSessionBookTests
         gateway.Handler = command =>
         {
             seen.Add(command);
+            Assert.Equal(created.RunId, command.RunId);
+            Assert.True(command.ExpectedCheckpointCount >= 2);
+            Assert.All(command.Drafts.Where(draft => draft.Decision is null), draft =>
+            {
+                Assert.NotNull(draft.FinishSimMicroseconds);
+                Assert.All(draft.Splits ?? [], split => Assert.NotNull(split.SimMicroseconds));
+            });
             if (seen.Count == 1)
             {
                 return Task.FromResult(new SimulationCommitBatch(true, null,
@@ -262,11 +294,13 @@ public class SimulationSessionBookTests
                 ]));
             }
 
-            Assert.DoesNotContain(command.Drafts, draft => draft.RegistrationId == _a);
+            Assert.Contains(command.Drafts, draft => draft.RegistrationId == _a);
             Assert.Contains(command.Drafts, draft => draft.RegistrationId == _b);
+            Assert.Contains(_a, command.AlreadyCommittedByThisRun);
             Assert.Contains(_b, command.UnresolvedRegistrationIds ?? []);
             return Task.FromResult(new SimulationCommitBatch(true, null,
             [
+                new SimulationCommitItemResult(_a, SimulationCommitOutcomes.CommittedThisRun, null, 1),
                 new SimulationCommitItemResult(
                     _b,
                     SimulationCommitOutcomes.Unknown,
@@ -282,7 +316,7 @@ public class SimulationSessionBookTests
         var second = await book.CommitAsync(created.RunId);
         Assert.Equal(2, seen.Count);
         Assert.Contains(second.Items, item => item.RegistrationId == _a && item.Outcome == SimulationCommitOutcomes.CommittedThisRun);
-        Assert.DoesNotContain(seen[1].Drafts, draft => draft.RegistrationId == _a);
+        Assert.Contains(seen[1].Drafts, draft => draft.RegistrationId == _a);
     }
 
     [Fact]
@@ -375,6 +409,22 @@ public class SimulationSessionBookTests
         var gateway = new RecordingGateway();
         var book = new SimulationSessionBook(fields, gateway, broadcaster ?? new NoopSimulationBroadcaster(), new TestSimulationJournal());
         return (book, fields, gateway);
+    }
+
+    private SimulationField FieldWith(params SimulationAthleteSeed[] athletes)
+    {
+        var field = ValidField();
+        return new SimulationField
+        {
+            EventId = field.EventId,
+            DistanceId = field.DistanceId,
+            Title = field.Title,
+            DistanceKm = field.DistanceKm,
+            CourseError = field.CourseError,
+            Polyline = field.Polyline,
+            Checkpoints = field.Checkpoints,
+            Eligible = athletes
+        };
     }
 
     private SimulationField ValidField()

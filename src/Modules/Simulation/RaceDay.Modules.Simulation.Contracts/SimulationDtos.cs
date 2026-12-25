@@ -20,7 +20,14 @@ public sealed record SimulationPreviewDto(
     string? CourseError,
     IReadOnlyList<SimulationPointDto> Polyline,
     IReadOnlyList<SimulationCheckpointDto> Checkpoints,
-    Guid? ActiveRunId);
+    Guid? ActiveRunId,
+    string Mode = "Standard",
+    int TotalParticipants = 0,
+    int CheckedInCount = 0,
+    int NotCheckedInCount = 0,
+    int EligibleRunnerCount = 0,
+    int ExcludedCount = 0,
+    int AutomaticDnsCount = 0);
 
 public sealed record SimulationSplitDto(
     string CheckpointId,
@@ -41,7 +48,19 @@ public sealed record SimulationAthleteDto(
     bool ValidFinish,
     long? ResultSeconds,
     double? FinishSimSeconds,
-    IReadOnlyList<SimulationSplitDto> Splits);
+    IReadOnlyList<SimulationSplitDto> Splits,
+    double ProgressPercentage = 0,
+    double RemainingKm = 0,
+    double? PaceMinutesPerKm = null,
+    int PassedCheckpointCount = 0,
+    int TotalCheckpointCount = 0,
+    string? LastCheckpointId = null,
+    string? NextCheckpointId = null,
+    bool IsCheckedIn = false,
+    bool SimulationEligible = true,
+    string? ExclusionReason = null,
+    bool AutomaticDns = false,
+    string? SimulationStatus = null);
 
 public sealed record SimulationRankDto(
     int Rank,
@@ -88,7 +107,43 @@ public sealed record SimulationSnapshotDto(
     IReadOnlyList<SimulationRankDto> Ranking,
     IReadOnlyList<SimulationCheckpointLeaderDto> CheckpointLeaders,
     IReadOnlyList<SimulationLogDto> Log,
-    IReadOnlyList<SimulationDecisionDto>? Decisions = null, bool DecisionsEditable = true);
+    IReadOnlyList<SimulationDecisionDto>? Decisions = null, bool DecisionsEditable = true,
+    bool AutoDnsProtectionActive = false,
+    DateTime? AutoDnsProtectionExpiresAtUtc = null,
+    bool AutoDnsProtectionExpired = false,
+    string Mode = "Standard",
+    int TotalParticipants = 0,
+    int CheckedInCount = 0,
+    int NotCheckedInCount = 0,
+    int EligibleRunnerCount = 0,
+    int ExcludedCount = 0,
+    int AutomaticDnsCount = 0);
+
+/// <summary>Paginated roster row. Read-only participants are listed here, not on every SignalR snapshot.</summary>
+public sealed record SimulationParticipantDto(
+    Guid RegistrationId,
+    string Bib,
+    string Name,
+    bool IsCheckedIn,
+    bool SimulationEligible,
+    string? ExclusionReason,
+    bool AutomaticDns,
+    string SimulationStatus,
+    bool ReadOnly);
+
+public sealed record SimulationParticipantPageDto(
+    Guid RunId,
+    string Mode,
+    int Page,
+    int PageSize,
+    int Total,
+    int TotalParticipants,
+    int CheckedInCount,
+    int NotCheckedInCount,
+    int EligibleRunnerCount,
+    int ExcludedCount,
+    int AutomaticDnsCount,
+    IReadOnlyList<SimulationParticipantDto> Items);
 
 public sealed record SimulationDecisionDto(
     Guid Id, Guid RegistrationId, string Bib, string PreviousStatus, string Status,
@@ -132,3 +187,25 @@ public sealed record SimulationRunReplacedDto(
     Guid RunId,
     int Generation,
     long Version);
+
+/// <summary>Sent on the run hub group when the organizer ends the session. No replacement run is created.</summary>
+public sealed record SimulationRunEndedDto(
+    Guid RunId,
+    Guid EventId,
+    Guid DistanceId,
+    DateTime EndedAtUtc,
+    string Reason);
+
+public sealed record EndSimulationRunRequest(bool ConfirmDiscard = false);
+
+/// <summary>
+/// End Session result. <see cref="RequiresConfirmation"/> is true when the RAM draft is still held.
+/// </summary>
+public sealed record EndSimulationRunResponse(
+    bool Ended,
+    bool RequiresConfirmation,
+    string? Message,
+    Guid RunId,
+    Guid EventId,
+    Guid DistanceId,
+    DateTime? EndedAtUtc = null);

@@ -24,6 +24,23 @@ public sealed class SimulationField
     public required IReadOnlyList<SimulationCoursePoint> Polyline { get; init; }
     public required IReadOnlyList<SimulationCourseCheckpoint> Checkpoints { get; init; }
     public required IReadOnlyList<SimulationAthleteSeed> Eligible { get; init; }
+    public IReadOnlyList<SimulationParticipantSeed> Participants { get; init; } = [];
+}
+
+public sealed record SimulationParticipantSeed(
+    Guid RegistrationId,
+    string Bib,
+    string FullName,
+    bool IsCheckedIn,
+    bool Eligible,
+    string? ExclusionReason,
+    bool ReadOnly);
+
+public interface ISimulationAttendanceSource
+{
+    Task<IReadOnlyList<RaceDay.Modules.Event.Contracts.Simulation.SimulationAttendanceState>> LoadAttendanceAsync(
+        IReadOnlyCollection<Guid> registrationIds,
+        CancellationToken cancellationToken = default);
 }
 
 public interface ISimulationCommitGateway
@@ -36,6 +53,9 @@ public interface ISimulationBroadcaster
     Task PublishAsync(SimulationSnapshotDto snapshot, CancellationToken cancellationToken = default);
 
     Task PublishReplacedAsync(SimulationRunReplacedDto notice, CancellationToken cancellationToken = default);
+
+    Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }
 
 public sealed class NoopSimulationBroadcaster : ISimulationBroadcaster
@@ -44,6 +64,9 @@ public sealed class NoopSimulationBroadcaster : ISimulationBroadcaster
         => Task.CompletedTask;
 
     public Task PublishReplacedAsync(SimulationRunReplacedDto notice, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    public Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
         => Task.CompletedTask;
 }
 
