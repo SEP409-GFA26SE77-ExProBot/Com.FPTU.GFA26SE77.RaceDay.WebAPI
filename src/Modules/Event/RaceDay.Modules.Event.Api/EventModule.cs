@@ -989,7 +989,8 @@ public static class EventModule
             Results.Ok(await claims.ContextAsync(body.Token ?? "", ct)));
         publicApi.MapPost("/ticket-claims/register", async (TicketSignup body, [FromServices] TicketClaims claims, CancellationToken ct) =>
         {
-            await claims.RegisterAsync(body.Token ?? "", body.Username ?? "", body.Password ?? "", ct);
+            await claims.RegisterAsync(body.Token ?? "", body.Username ?? "", body.Password ?? "", ct,
+                body.FullName, body.Phone);
             return Results.NoContent();
         });
         userApi.MapPost("/ticket-claims/accept", async (TicketToken body, [FromServices] TicketClaims claims, CancellationToken ct) =>
@@ -1282,7 +1283,7 @@ public static class EventModule
     }
 
     private sealed record TicketToken(string? Token);
-    private sealed record TicketSignup(string? Token, string? Username, string? Password);
+    private sealed record TicketSignup(string? Token, string? Username, string? Password, string? FullName, string? Phone);
     private sealed record TicketCorrection(string? Email, string? Reason, bool Reissue = false);
 
     private static async Task DeleteUnattachedKitPhotoAsync(Guid key, Guid registrationId,

@@ -32,16 +32,17 @@ public sealed class TicketClaims(EventDbContext db, IUserRepository accounts, IC
     {
         var reg = await ReadAsync(token, ct);
         var account = await accounts.GetByEmailAsync(reg.RecipientEmailNormalized!, ct);
-        return new { email = reg.RecipientEmailNormalized, account = account is null ? "new"
+        return new { email = reg.RecipientEmailNormalized, reg.FullName, reg.Phone, account = account is null ? "new"
             : account.Status == UserStatus.Locked ? "locked" : account.EmailVerified ? "existing" : "pending" };
     }
 
-    public async Task RegisterAsync(string token, string username, string password, CancellationToken ct)
+    public async Task RegisterAsync(string token, string username, string password, CancellationToken ct,
+        string? fullName = null, string? phone = null)
     {
         var reg = await ReadAsync(token, ct);
         if (reg.ParticipantUserId.HasValue) throw new DomainException("Vé đã được nhận.");
         await mediator.Send(new RegisterUserCommand(reg.RecipientEmailNormalized!, username, password,
-            reg.FullName, reg.Phone, reg.DateOfBirth,
+            fullName?.Trim() ?? reg.FullName, phone is null ? reg.Phone : string.IsNullOrWhiteSpace(phone) ? null : phone.Trim(), reg.DateOfBirth,
             Enum.TryParse<GenderDto>(reg.Gender, true, out var gender) && Enum.IsDefined(gender)
                 ? gender : GenderDto.Unknown) { InvitationOnly = true }, ct);
     }
