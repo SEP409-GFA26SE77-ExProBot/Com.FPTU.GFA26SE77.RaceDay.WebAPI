@@ -60,7 +60,7 @@ flowchart TD
     E --> H["Tự duyệt hoặc chờ BTC duyệt từng hồ sơ"]
     F --> I["Thành viên mở link, lấy ngữ cảnh lời mời"]
     I --> J{"Trạng thái tài khoản?"}
-    J -->|new| K["Tự chọn username và password"]
+    J -->|new| K["Form đăng ký chung: điền sẵn thông tin, tự chọn username và password"]
     K --> L["Nhập OTP xác thực email"]
     J -->|pending| L
     L --> M["Đăng nhập"]
@@ -99,16 +99,20 @@ Email chứa link dạng:
 https://<USER_WEB_ORIGIN>/claim-ticket#<token>
 ```
 
-Client lấy token sau dấu `#`, gọi `ticket-claims/context` để nhận `{ email, account }`.
+Client lấy token sau dấu `#`, gọi `ticket-claims/context` để nhận `{ email, fullName, phone, account }`.
 
 | `account` | Cách xử lý |
 |---|---|
-| `new` | Gọi API đăng ký theo lời mời với token, username và password. Email và họ tên lấy từ lời mời ở server. Sau đó xác minh OTP và đăng nhập. |
+| `new` | Mở form đăng ký tài khoản hiện có, điền sẵn họ tên, email, điện thoại. Họ tên và điện thoại được sửa; email chỉ đọc. Tự chọn username, password, xác nhận password; gửi đăng ký theo lời mời, sau đó xác minh OTP và đăng nhập. |
 | `pending` | Tái sử dụng tài khoản chưa xác thực: nhập OTP hoặc gửi lại OTP. Không gọi đăng ký lại để đổi username/password của tài khoản này. |
 | `existing` | Đăng nhập bằng tài khoản hiện có, hoặc dùng phiên đúng tài khoản đang mở. |
 | `locked` | Thông báo tài khoản bị khóa, hướng dẫn liên hệ hỗ trợ. |
 
 Sau xác minh và đăng nhập, gọi `ticket-claims/accept` với Bearer token của VĐV và token lời mời. Server đọc trạng thái IAM hiện tại: tài khoản phải active, `EmailVerified = true` và email chuẩn hóa khớp email đích. Sai tài khoản thì đổi tài khoản, giữ lời mời để tiếp tục.
+
+UserWeb và RunnerMobile dùng lại form đăng ký, xác thực và đăng nhập chung, không có form tạo tài khoản riêng trong màn nhận vé. Lời mời được giữ qua các bước; đúng tài khoản đã xác thực thì tự nhận vé và mở chi tiết, không cần bấm nhận vé lần nữa. UserWeb dùng `/register?claim=1`, `/verify-email?claim=1` và `/login?from=%2Fclaim-ticket`; token vẫn được giữ trong cookie HttpOnly của BFF, không đưa vào query đăng ký/đăng nhập.
+
+Họ tên và điện thoại sửa trong form chỉ lưu vào tài khoản, không thay đổi hồ sơ đăng ký giải trên vé. Để trống điện thoại tùy chọn được giữ nguyên khi nhận vé hoặc đọc hồ sơ sau đó. Nếu email đích sai, đại diện/người có quyền sửa email nhận vé rồi gửi lại lời mời qua chức năng hiện có.
 
 Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đổi người mua và không tự duyệt hồ sơ. Gọi accept lại bằng cùng tài khoản trả lại cùng `registrationId` nếu link vẫn hợp lệ; hết hạn hoặc bị đổi phiên bản thì link không còn dùng được.
 
@@ -192,10 +196,10 @@ Các bước nhận vé lần lượt dùng các body:
 Body trên dùng cho context và accept; accept phải thêm header `Authorization: Bearer <access-token>`.
 
 ```json
-{ "token": "<token>", "username": "runner.new", "password": "<mat-khau-tu-chon>" }
+{ "token": "<token>", "username": "runner.new", "password": "<mat-khau-tu-chon>", "fullName": "Nguyễn Văn An", "phone": "0901234567" }
 ```
 
-Body đăng ký lời mời không nhận email thay thế từ client. Mật khẩu tối thiểu 8 ký tự; username tuân theo validation IAM.
+Body đăng ký lời mời không nhận email thay thế từ client. `fullName` và `phone` là giá trị đã kiểm tra/chỉnh sửa trong form; `phone: ""` bỏ trống điện thoại. Client cũ không gửi hai trường này vẫn dùng dữ liệu từ vé. Mật khẩu tối thiểu 8 ký tự; username tuân theo validation IAM.
 
 ```json
 { "email": "runner@example.com", "otp": "123456" }
