@@ -103,17 +103,30 @@ public static class SimulationCommitClassifier
             return SimulationCommitOutcomes.AlreadyRecordedElsewhere;
         }
 
-        if (row.Status != nameof(RegistrationStatus.Confirmed)
-            || row.RaceStatus is nameof(RaceStatus.DNS) or nameof(RaceStatus.DNF) or nameof(RaceStatus.DQ)
-            || row.StartedAtUtc is not null
-            || row.RaceStatus != nameof(RaceStatus.NotStarted)
-            || string.IsNullOrWhiteSpace(row.Bib))
+        if (!SimulationEligibility.CanCommitFinish(row, eventId, distanceId))
         {
             return SimulationCommitOutcomes.Skipped;
         }
 
         return null;
     }
+
+    public static string FinishSkipReason(SimulationRegistrationState row)
+        => row.HasRealStartScan
+            ? SimulationEligibility.RealStartScanBlockedMessage
+            : "Đăng ký không còn đủ điều kiện ghi finish demo.";
+}
+
+/// <summary>
+/// Null when this distance is missing or its leaderboard is still editable.
+/// Otherwise the same message as <see cref="EventDistance.EnsureResultsEditable"/>.
+/// </summary>
+public interface ISimulationResultsPublicationQuery
+{
+    Task<string?> PublishedLockReasonAsync(
+        Guid eventId,
+        Guid distanceId,
+        CancellationToken cancellationToken = default);
 }
 
 public interface ISimulationFinishWriter
@@ -122,7 +135,7 @@ public interface ISimulationFinishWriter
     /// Returns 1 when the conditional update wrote the finish.
     /// eventId, distanceId and bib are part of the update predicate.
     /// bib is the simulation run's original bib, not a later value read from the registration.
-    /// Does not set StartedAtUtc.
+    /// Does not set gun time or chip time. Gun-only Running may match. A published leaderboard does not.
     /// </summary>
     Task<int> WriteAsync(
         Guid registrationId,
@@ -154,11 +167,12 @@ public sealed class SimulationResultCommitter(
     ISimulationDemoGate gate,
     ISimulationOfficialStartSource starts,
     ISimulationCandidateQuery candidates,
-    ISimulationFinishWriter writer,
-    ISimulationPassageWriter passages,
+    ISimulationAtomicFinishWriter atomicFinish,
+    ISimulationHistoryLookup history,
     ICurrentUserAccessor currentUser,
     IEventSosOpsAccessQuery access,
     ILogger<SimulationResultCommitter> logger,
+    ISimulationResultsPublicationQuery publication,
     ISimulationStatusWriter? statusWriter = null) : ISimulationResultCommitPort
 {
     public const string ChangedDistanceOrEventReason =
@@ -169,6 +183,21 @@ public sealed class SimulationResultCommitter(
 
     public const string ResultSourceUnknownReason =
         "Đã có kết quả nhưng không xác định được nguồn ghi. Giữ nguyên dữ liệu.";
+
+    public const string HistoryInvalidatedReason =
+        "History của lượt này đã bị vô hiệu. Không khôi phục kết quả.";
+
+    public const string HistorySupersededReason =
+        "History của lượt này đã bị thay thế. Không ghi đè kết quả hiện tại.";
+
+    public const string HistoryConflictReason =
+        "History Active không khớp kết quả chính thức. Không tự sửa dữ liệu.";
+
+    public const string HistoryMissingReason =
+        "Cache Commit không có History của lượt này. Không xác nhận thành công.";
+
+    public const string MissingRunIdReason =
+        "Thiếu RunId máy chủ. Không ghi Finish giả lập.";
 
     public async Task<SimulationCommitBatch> CommitAsync(
         SimulationCommitCommand command,
@@ -186,6 +215,12 @@ public sealed class SimulationResultCommitter(
             return new SimulationCommitBatch(false, reason, []);
         }
 
+        var published = await publication.PublishedLockReasonAsync(command.EventId, command.DistanceId, cancellationToken);
+        if (published is not null)
+        {
+            return new SimulationCommitBatch(false, published, []);
+        }
+
         var committed = new HashSet<Guid>(command.AlreadyCommittedByThisRun);
         var unresolved = new HashSet<Guid>(command.UnresolvedRegistrationIds ?? []);
         var items = new List<SimulationCommitItemResult>(command.Drafts.Count);
@@ -199,10 +234,10 @@ public sealed class SimulationResultCommitter(
                 continue;
             }
 
-            if (committed.Contains(draft.RegistrationId))
+            if (committed.Contains(draft.RegistrationId) && draft.Decision is null)
             {
-                items.Add(new SimulationCommitItemResult(
-                    draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, null));
+                items.Add(await ClassifyCachedCommitAsync(
+                    command, draft, cancellationToken));
                 continue;
             }
 
@@ -210,9 +245,18 @@ public sealed class SimulationResultCommitter(
             {
                 try
                 {
+                    var decisionDraft = draft;
+                    if (draft.Decision.AutomaticCheckInDns && draft.Decision.ActorId == Guid.Empty)
+                    {
+                        decisionDraft = draft with
+                        {
+                            Decision = draft.Decision with { ActorId = userId }
+                        };
+                    }
+
                     items.Add(statusWriter is null
                         ? Skipped(draft.RegistrationId, "Chưa cấu hình ghi trạng thái giả lập.")
-                        : await statusWriter.WriteAsync(command.EventId, command.DistanceId, draft, cancellationToken));
+                        : await statusWriter.WriteAsync(command.EventId, command.DistanceId, decisionDraft, cancellationToken));
                 }
                 catch (DomainException ex) { items.Add(Skipped(draft.RegistrationId, ex.Message)); }
                 catch (Exception ex)
@@ -260,6 +304,18 @@ public sealed class SimulationResultCommitter(
                 return Skipped(draft.RegistrationId, "Không tìm thấy đăng ký.");
             }
 
+            if (command.RunId == Guid.Empty)
+            {
+                return Skipped(draft.RegistrationId, MissingRunIdReason);
+            }
+
+            var historyOutcome = await ClassifyHistoryAsync(
+                command, draft, row, cached: false, verifyOnly: unresolved, cancellationToken);
+            if (historyOutcome is not null)
+            {
+                return historyOutcome;
+            }
+
             if (unresolved && SimulationCommitClassifier.HasStoredResult(row))
             {
                 return Unknown(draft.RegistrationId, ResultSourceUnknownReason);
@@ -268,7 +324,13 @@ public sealed class SimulationResultCommitter(
             var classified = SimulationCommitClassifier.Classify(row, command.EventId, command.DistanceId);
             if (classified is not null)
             {
-                return new SimulationCommitItemResult(draft.RegistrationId, classified, ReasonFor(classified), null);
+                return new SimulationCommitItemResult(
+                    draft.RegistrationId,
+                    classified,
+                    classified == SimulationCommitOutcomes.Skipped
+                        ? SimulationCommitClassifier.FinishSkipReason(row)
+                        : ReasonFor(classified),
+                    null);
             }
 
             if (!string.Equals(row.Bib, draft.Bib, StringComparison.Ordinal))
@@ -289,37 +351,20 @@ public sealed class SimulationResultCommitter(
             var finishUtc = DateTime.SpecifyKind(startUtc.AddSeconds(seconds), DateTimeKind.Utc);
             var stored = ResultTime.RoundBetween(startUtc, finishUtc);
             writeSent = true;
-            var written = await writer.WriteAsync(
-                draft.RegistrationId,
-                command.EventId,
-                command.DistanceId,
-                draft.Bib,
-                finishUtc,
-                stored,
-                cancellationToken);
+            var written = await CommitAtomicAsync(
+                command, draft, row, startUtc, finishUtc, stored, cancellationToken);
+            if (written != 1)
+            {
+                var locked = await publication.PublishedLockReasonAsync(
+                    command.EventId, command.DistanceId, cancellationToken);
+                if (locked is not null)
+                {
+                    return Skipped(draft.RegistrationId, locked);
+                }
+            }
+
             if (written == 1)
             {
-                if (draft.Splits is { Count: > 0 })
-                {
-                    try
-                    {
-                        await passages.WriteAsync(
-                            draft.RegistrationId,
-                            command.EventId,
-                            command.DistanceId,
-                            startUtc,
-                            draft.Splits,
-                            cancellationToken);
-                    }
-                    catch (Exception ex) when (ex is not DomainException)
-                    {
-                        logger.LogError(
-                            ex,
-                            "Simulation finish committed but checkpoint passages failed for registration {RegistrationId}",
-                            draft.RegistrationId);
-                    }
-                }
-
                 return new SimulationCommitItemResult(
                     draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, stored);
             }
@@ -346,6 +391,13 @@ public sealed class SimulationResultCommitter(
                 return Skipped(draft.RegistrationId, identity);
             }
 
+            var afterHistory = await ClassifyHistoryAsync(
+                command, draft, again, cached: false, verifyOnly: unresolved || writeSent, cancellationToken);
+            if (afterHistory is not null)
+            {
+                return afterHistory;
+            }
+
             if (unresolved && SimulationCommitClassifier.HasStoredResult(again))
             {
                 return Unknown(draft.RegistrationId, ResultSourceUnknownReason);
@@ -353,7 +405,10 @@ public sealed class SimulationResultCommitter(
 
             var after = SimulationCommitClassifier.Classify(again, command.EventId, command.DistanceId);
             var outcome = after ?? SimulationCommitOutcomes.Retryable;
-            return new SimulationCommitItemResult(draft.RegistrationId, outcome, ReasonFor(outcome), null);
+            var afterReason = outcome == SimulationCommitOutcomes.Skipped
+                ? SimulationCommitClassifier.FinishSkipReason(again)
+                : ReasonFor(outcome);
+            return new SimulationCommitItemResult(draft.RegistrationId, outcome, afterReason, null);
         }
         catch (DomainException ex)
         {
@@ -373,6 +428,133 @@ public sealed class SimulationResultCommitter(
             logger.LogError(ex, "Simulation finish read failed for registration {RegistrationId}", draft.RegistrationId);
             return unresolved ? Unknown(draft.RegistrationId) : Retryable(draft.RegistrationId);
         }
+    }
+
+    private async Task<SimulationCommitItemResult> ClassifyCachedCommitAsync(
+        SimulationCommitCommand command,
+        SimulationFinishDraft draft,
+        CancellationToken cancellationToken)
+    {
+        if (command.RunId == Guid.Empty)
+        {
+            return Skipped(draft.RegistrationId, MissingRunIdReason);
+        }
+
+        SimulationRegistrationState? row;
+        try
+        {
+            row = await candidates.GetAsync(draft.RegistrationId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not DomainException)
+        {
+            logger.LogError(ex, "Simulation cached commit reread failed for {RegistrationId}", draft.RegistrationId);
+            return Retryable(draft.RegistrationId);
+        }
+
+        var classified = await ClassifyHistoryAsync(
+            command, draft, row, cached: true, verifyOnly: true, cancellationToken);
+        return classified ?? Unknown(draft.RegistrationId, HistoryMissingReason);
+    }
+
+    private async Task<SimulationCommitItemResult?> ClassifyHistoryAsync(
+        SimulationCommitCommand command,
+        SimulationFinishDraft draft,
+        SimulationRegistrationState? row,
+        bool cached,
+        bool verifyOnly,
+        CancellationToken cancellationToken)
+    {
+        SimulationHistorySnapshot? snapshot;
+        try
+        {
+            snapshot = await history.FindAsync(command.RunId, draft.RegistrationId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not DomainException)
+        {
+            logger.LogError(ex, "Simulation history read failed for {RegistrationId}", draft.RegistrationId);
+            return Retryable(draft.RegistrationId);
+        }
+
+        if (snapshot is null)
+        {
+            if (cached || (verifyOnly && row is not null && SimulationCommitClassifier.HasStoredResult(row)))
+            {
+                return Unknown(draft.RegistrationId, HistoryMissingReason);
+            }
+
+            return null;
+        }
+
+        if (snapshot.Status == Domain.Simulation.SimulationRunResultStatus.Invalidated)
+        {
+            return Skipped(draft.RegistrationId, HistoryInvalidatedReason);
+        }
+
+        if (snapshot.Status == Domain.Simulation.SimulationRunResultStatus.Superseded)
+        {
+            return new SimulationCommitItemResult(
+                draft.RegistrationId,
+                SimulationCommitOutcomes.AlreadyRecordedElsewhere,
+                HistorySupersededReason,
+                null);
+        }
+
+        if (row is not null
+            && snapshot.MatchesOfficial(row)
+            && SimulationCommitClassifier.HasStoredResult(row))
+        {
+            return new SimulationCommitItemResult(
+                draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, snapshot.ResultSeconds);
+        }
+
+        return new SimulationCommitItemResult(
+            draft.RegistrationId,
+            SimulationCommitOutcomes.Unknown,
+            HistoryConflictReason,
+            null);
+    }
+
+    private async Task<int> CommitAtomicAsync(
+        SimulationCommitCommand command,
+        SimulationFinishDraft draft,
+        SimulationRegistrationState row,
+        DateTime startUtc,
+        DateTime finishUtc,
+        long stored,
+        CancellationToken cancellationToken)
+    {
+        if (command.DistanceKm <= 0 || double.IsNaN(command.DistanceKm) || double.IsInfinity(command.DistanceKm))
+        {
+            throw new DomainException("Cự ly history không hợp lệ.");
+        }
+
+        if (command.ExpectedCheckpointCount < 2)
+        {
+            throw new DomainException("Course history phải có ít nhất Start và Finish.");
+        }
+
+        var finishMicros = draft.FinishSimMicroseconds
+            ?? draft.Splits?.LastOrDefault()?.SimMicroseconds
+            ?? throw new DomainException("History cần FinishSimMicroseconds gốc từ engine.");
+
+        return await atomicFinish.CommitAsync(
+            new SimulationAtomicFinishRequest(
+                command.RunId,
+                command.EventId,
+                command.DistanceId,
+                draft.RegistrationId,
+                draft.Bib,
+                string.IsNullOrWhiteSpace(draft.RunnerName) ? row.FullName : draft.RunnerName,
+                command.Seed,
+                command.DistanceKm,
+                command.ExpectedCheckpointCount,
+                currentUser.UserId ?? throw new DomainException("Cần đăng nhập."),
+                startUtc,
+                finishUtc,
+                stored,
+                finishMicros,
+                draft.Splits ?? []),
+            cancellationToken);
     }
 
     private static string? ChangedIdentityReason(

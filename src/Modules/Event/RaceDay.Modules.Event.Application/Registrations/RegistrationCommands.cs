@@ -80,7 +80,10 @@ public sealed record RegistrationDto(
     bool RequiresTicketClaim = false,
     DateTime? ClaimedAtUtc = null,
     bool TicketSuspended = false,
-    bool HasKitPhoto = false);
+    bool HasKitPhoto = false,
+    /// <summary>Null = VĐV chưa kích hoạt vé, khi đó <see cref="QrPayload"/> cũng null.</summary>
+    DateTime? TicketActivatedAtUtc = null,
+    bool CanActivateTicket = false);
 
 public static class RegistrationDtoMapper
 {
@@ -116,12 +119,13 @@ public static class RegistrationDtoMapper
 
         string? ticketCode = null;
         object? qr = null;
-        if (!string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed
+        var ticketReady = !string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed
             && race?.Status != RaceEventStatus.Cancelled
-            && (!r.RequiresTicketClaim || (viewerIsParticipant && r.CanUseClaimedTicket)))
+            && (!r.RequiresTicketClaim || (viewerIsParticipant && r.CanUseClaimedTicket));
+        if (ticketReady)
         {
             ticketCode = $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}"[..Math.Min(80, $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}".Length)];
-            qr = TicketQr.Payload(r, distance);
+            if (r.IsTicketActivated) qr = TicketQr.Payload(r, distance);
         }
 
         var dto = new RegistrationDto(
@@ -158,7 +162,9 @@ public static class RegistrationDtoMapper
             race?.Status == RaceEventStatus.Cancelled,
             race?.Status == RaceEventStatus.Cancelled ? race.CancellationReason : null,
             r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended,
-            HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow));
+            HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow),
+            TicketActivatedAtUtc: r.TicketActivatedAtUtc,
+            CanActivateTicket: ticketReady && r.CanActivateTicket);
         return groupSummary ? dto with
         {
             Email = r.RecipientEmailNormalized ?? r.Email,
@@ -581,7 +587,6 @@ public sealed class ApproveRegistrationCommandHandler(
         registrations.Update(reg);
 
         var ticketCode = RegistrationEmailTemplates.BuildTicketCode(reg);
-        var qrJson = RegistrationEmailTemplates.BuildQrJson(reg, distance);
 
         await eventBus.PublishAsync(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
@@ -597,7 +602,7 @@ public sealed class ApproveRegistrationCommandHandler(
         try
         {
             await emailSender.SendAsync(
-                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode, qrJson),
+                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode),
                 cancellationToken);
         }
         catch (Exception ex)

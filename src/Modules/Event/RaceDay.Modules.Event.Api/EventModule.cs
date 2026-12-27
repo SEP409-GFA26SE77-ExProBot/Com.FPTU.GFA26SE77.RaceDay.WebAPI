@@ -844,7 +844,8 @@ public static class EventModule
         userApi.MapPost("/check-in/{registrationId:guid}/kit/photo",
             [RequestSizeLimit(KitPhotoPolicy.MaxBytes + 64 * 1024)] async (
                 Guid registrationId, Guid eventId, IFormFile file,
-                IMediator mediator, EventDbContext db, IKitPhotoStorage storage, ILoggerFactory logs, CancellationToken ct) =>
+                IMediator mediator, [FromServices] EventDbContext db, [FromServices] IKitPhotoStorage storage,
+                [FromServices] ILoggerFactory logs, CancellationToken ct) =>
             {
                 if (file.Length is <= 0 or > KitPhotoPolicy.MaxBytes)
                     return Results.BadRequest(new { message = "Ảnh nhận kit phải có dung lượng tối đa 2 MB." });
@@ -905,6 +906,18 @@ public static class EventModule
                 "Body: { note? (≤ 500), evidenceLinks? (≤ 5 fileUrl prize-dispute hoặc link kết quả) }. Tạo báo cáo gửi Manager và khiếu nại gửi BTC "
                 + "(tiêu đề «Người chạy chưa nhận thưởng»).")
             .Produces<RegistrationPrizeDto>();
+
+        userApi.MapPost("/registrations/{registrationId:guid}/activate-ticket", async (
+                Guid registrationId, IMediator mediator, [FromServices] EventDbContext db, HttpContext context, CancellationToken ct) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Ok(await RetryTicketWriteAsync(db, () => mediator.Send(new ActivateTicketCommand(registrationId), ct)));
+            })
+            .WithSummary("VĐV kích hoạt vé để sinh QR check-in")
+            .WithDescription(
+                "Chỉ người giữ vé (vé nhóm: người đã nhận vé). Vé phải confirmed, có BIB, không bị tạm khóa, giải chưa hủy. "
+                + "Ghi một lần, không hoàn tác; gọi lại trả cùng vé. Trước khi kích hoạt qrPayload = null và quét QR trả code=TICKET_NOT_ACTIVATED.")
+            .Produces<RegistrationDto>();
 
         userApi.MapPost("/registrations/{registrationId:guid}/kit-not-received", async (
                 Guid registrationId, ReportKitNotReceivedRequest? body, IMediator mediator, CancellationToken ct) =>

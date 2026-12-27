@@ -184,6 +184,7 @@ public class CheckInWorkflowTests
     public async Task Preview_signed_qr_returns_identity_without_recording_check_in()
     {
         var h = new Harness();
+        h.Registration.ActivateTicket(h.Registration.UserId, DateTime.UtcNow);
         var qr = JsonSerializer.Serialize(TicketQr.Payload(h.Registration, h.Distance));
 
         var result = await h.Preview.Handle(new PreviewCheckInQuery(h.Race.Id, null, qr), CancellationToken.None);
@@ -267,7 +268,7 @@ public class CheckInWorkflowTests
 
     [Fact]
     [Trait("Feature", "MF-05")]
-    public async Task Approve_Paid_Registration_Assigns_Bib_And_CheckIn_Qr()
+    public async Task Approve_Assigns_Bib_And_Qr_Appears_Only_After_Activation()
     {
         var h = new Harness(RegistrationStatus.PendingApproval);
         h.Registrations.NextBibNumberAsync(h.Race.Id, h.Distance.Id, Arg.Any<CancellationToken>())
@@ -278,12 +279,18 @@ public class CheckInWorkflowTests
         Assert.Equal("confirmed", ticket.Status);
         Assert.Equal("21K0001", ticket.BibNumber);
         Assert.NotNull(ticket.TicketCode);
-        Assert.NotNull(ticket.QrPayload);
-        var qr = JsonSerializer.Serialize(ticket.QrPayload);
+        Assert.Null(ticket.QrPayload);
+        Assert.True(ticket.CanActivateTicket);
+        await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+
+        h.Registration.ActivateTicket(h.Registration.UserId, DateTime.UtcNow);
+        var activated = RegistrationDtoMapper.ToDto(h.Registration, h.Race, h.Distance);
+        Assert.NotNull(activated.QrPayload);
+        Assert.False(activated.CanActivateTicket);
+        var qr = JsonSerializer.Serialize(activated.QrPayload);
         using var document = JsonDocument.Parse(qr);
         Assert.Equal(h.Race.Id, document.RootElement.GetProperty("event_id").GetGuid());
         Assert.Equal("21K0001", document.RootElement.GetProperty("bib").GetString());
-        await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
 
         var result = await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, null, qr), CancellationToken.None);
 
@@ -470,6 +477,7 @@ public class CheckInWorkflowTests
     public async Task Signed_Ticket_Qr_Checks_In()
     {
         var h = new Harness();
+        h.Registration.ActivateTicket(h.Registration.UserId, DateTime.UtcNow);
         var bib = h.Registration.BibNumber!;
         h.Registrations.GetByEventAndBibAsync(h.Race.Id, bib, Arg.Any<CancellationToken>()).Returns(h.Registration);
         var qr = JsonSerializer.Serialize(TicketQr.Payload(h.Registration, h.Distance));
@@ -479,6 +487,100 @@ public class CheckInWorkflowTests
         Assert.Equal(h.Registration.Id, result.RegistrationId);
         Assert.False(result.AlreadyCheckedIn);
         await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Correctly_signed_qr_is_refused_until_the_runner_activates_the_ticket(bool claimed)
+    {
+        var h = new Harness();
+        if (claimed)
+        {
+            h.Registration.RequireTicketClaim(h.Registration.Email);
+            h.Registration.ClaimTicket(Guid.NewGuid(), DateTime.UtcNow);
+        }
+        var qr = JsonSerializer.Serialize(TicketQr.Payload(h.Registration, h.Distance));
+
+        var scan = await Assert.ThrowsAsync<DomainException>(() =>
+            h.CheckIn.Handle(new(h.Race.Id, null, qr), default));
+        Assert.Equal("TICKET_NOT_ACTIVATED", scan.Code);
+        var preview = await Assert.ThrowsAsync<DomainException>(() => h.Preview.Handle(new(h.Race.Id, null, qr), default));
+        Assert.Equal("TICKET_NOT_ACTIVATED", preview.Code);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+
+        h.Registration.ActivateTicket(h.Registration.RunnerUserId!.Value, DateTime.UtcNow);
+        Assert.Equal(h.Registration.Id, (await h.CheckIn.Handle(new(h.Race.Id, null, qr), default)).RegistrationId);
+    }
+
+    [Fact]
+    public async Task Bib_lookup_still_checks_in_a_runner_without_an_activated_ticket()
+    {
+        var h = new Harness();
+        await h.CheckIn.Handle(new(h.Race.Id, "21K0001", null), default);
+        Assert.NotNull(h.Registration.CheckedInAtUtc);
+        Assert.Null(h.Registration.TicketActivatedAtUtc);
+    }
+
+    [Fact]
+    public async Task Only_the_ticket_holder_activates_and_repeat_keeps_the_first_time()
+    {
+        var h = new Harness();
+        var sender = Substitute.For<MediatR.ISender>();
+        var handler = new ActivateTicketCommandHandler(h.Events, h.Registrations, h.Current, h.UnitOfWork, sender);
+
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(h.Registration.Id), default)); // organizer
+        Assert.Null(h.Registration.TicketActivatedAtUtc);
+
+        h.Current.UserId.Returns(h.Registration.UserId);
+        await handler.Handle(new(h.Registration.Id), default);
+        var first = h.Registration.TicketActivatedAtUtc;
+        Assert.NotNull(first);
+        await handler.Handle(new(h.Registration.Id), default);
+        Assert.Equal(first, h.Registration.TicketActivatedAtUtc);
+        await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Cancelled_event_blocks_activation()
+    {
+        var h = new Harness();
+        typeof(RaceEvent).GetProperty(nameof(RaceEvent.Status))!.SetValue(h.Race, RaceEventStatus.Cancelled);
+        h.Current.UserId.Returns(h.Registration.UserId);
+        var handler = new ActivateTicketCommandHandler(h.Events, h.Registrations, h.Current, h.UnitOfWork,
+            Substitute.For<MediatR.ISender>());
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(h.Registration.Id), default));
+        Assert.Null(h.Registration.TicketActivatedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(RegistrationStatus.PendingPayment)]
+    [InlineData(RegistrationStatus.PendingApproval)]
+    [InlineData(RegistrationStatus.Cancelled)]
+    public void Unapproved_ticket_cannot_be_activated(RegistrationStatus status)
+    {
+        var h = new Harness(status);
+        Assert.False(h.Registration.CanActivateTicket);
+        Assert.Throws<DomainException>(() => h.Registration.ActivateTicket(h.Registration.UserId, DateTime.UtcNow));
+    }
+
+    [Fact]
+    public void Group_ticket_is_activated_by_its_recipient_and_reissue_requires_a_new_activation()
+    {
+        var h = new Harness();
+        var reg = h.Registration;
+        var now = DateTime.UtcNow;
+        reg.RequireTicketClaim(reg.Email);
+        Assert.False(reg.CanActivateTicket);
+        Assert.Throws<DomainException>(() => reg.ActivateTicket(reg.UserId, now)); // buyer
+        var runner = Guid.NewGuid();
+        reg.ClaimTicket(runner, now);
+        Assert.False(RegistrationDtoMapper.ToDto(reg, h.Race, h.Distance, groupSummary: true).CanActivateTicket);
+        Assert.True(reg.ActivateTicket(runner, now));
+
+        reg.SuspendTicket(h.OrganizerId, "Đối chiếu", now);
+        reg.ReissueTicket(h.OrganizerId, "new@raceday.vn", "Sai người", now, now.AddHours(1));
+        Assert.Null(reg.TicketActivatedAtUtc);
     }
 
     public static TheoryData<string> BadTicketQrs => new()

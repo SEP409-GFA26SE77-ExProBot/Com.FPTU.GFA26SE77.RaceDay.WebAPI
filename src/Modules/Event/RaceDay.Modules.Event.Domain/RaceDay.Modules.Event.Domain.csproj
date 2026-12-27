@@ -7,4 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\Shared\RaceDay.Shared.Domain\RaceDay.Shared.Domain.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RaceDay.Modules.Event.Infrastructure" />
+  </ItemGroup>
 </Project>

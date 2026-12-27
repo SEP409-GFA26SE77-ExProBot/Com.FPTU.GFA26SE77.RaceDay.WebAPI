@@ -36,11 +36,17 @@ public sealed class EventRegistration : AggregateRoot
     public DateTime? ClaimSentAtUtc { get; private set; }
     public DateTime? ClaimRetryAtUtc { get; private set; }
     public bool TicketSuspended { get; private set; }
+    /// <summary>VĐV bấm «Kích hoạt vé» lúc nào; null = chưa kích hoạt nên chưa có QR.</summary>
+    public DateTime? TicketActivatedAtUtc { get; private set; }
 
     public Guid? RunnerUserId => RequiresTicketClaim ? ParticipantUserId : UserId;
     public DateTime? AttendanceAtUtc => CheckedInAtUtc;
     public Guid? AttendanceByUserId => CheckedInByUserId;
     public bool CanReceiveTicket => Status is RegistrationStatus.PendingApproval or RegistrationStatus.Confirmed;
+    public bool IsTicketActivated => TicketActivatedAtUtc.HasValue;
+    /// <summary>Vé đã duyệt, có BIB, đã có người nhận (vé nhóm) và chưa kích hoạt.</summary>
+    public bool CanActivateTicket => !IsTicketActivated && Status == RegistrationStatus.Confirmed
+        && !string.IsNullOrWhiteSpace(BibNumber) && (!RequiresTicketClaim || CanUseClaimedTicket);
     public bool CanUseClaimedTicket => !TicketSuspended && ParticipantUserId.HasValue;
 
     public void SetRecipientEmail(string email)
@@ -76,6 +82,24 @@ public sealed class EventRegistration : AggregateRoot
         // Preserve the revision for idempotent acceptance and bind the QR to its owner.
     }
 
+    /// <summary>
+    /// VĐV kích hoạt vé để sinh QR check-in. Ghi một lần, không hoàn tác; gọi lại trả false và giữ mốc đầu tiên.
+    /// </summary>
+    public bool ActivateTicket(Guid runnerUserId, DateTime now)
+    {
+        if (runnerUserId == Guid.Empty || runnerUserId != RunnerUserId)
+            throw new DomainException("Chỉ người giữ vé mới được kích hoạt vé.");
+        if (TicketSuspended)
+            throw new DomainException("Vé đang bị tạm khóa. Vui lòng liên hệ BTC.");
+        if (Status != RegistrationStatus.Confirmed || string.IsNullOrWhiteSpace(BibNumber))
+            throw new DomainException("Chỉ kích hoạt được vé đã duyệt và có số BIB.");
+        if (IsTicketActivated) return false;
+        TicketActivatedAtUtc = now;
+        Touch();
+        Record(RegistrationTimelineSteps.TicketActivated, now, runnerUserId);
+        return true;
+    }
+
     public void SuspendTicket(Guid actorId, string reason, DateTime now)
     {
         if (!RequiresTicketClaim || !ClaimedAtUtc.HasValue || TicketSuspended)
@@ -97,6 +121,7 @@ public sealed class EventRegistration : AggregateRoot
         }
         ParticipantUserId = null;
         ClaimedAtUtc = null;
+        TicketActivatedAtUtc = null; // người nhận mới phải tự kích hoạt lại
         TicketSuspended = false;
         SetRecipientEmail(email);
         QueueTicketClaim(now, expiresAt);
@@ -957,13 +982,16 @@ public sealed class EventRegistration : AggregateRoot
             throw new DomainException("VĐV đã có trạng thái DNS/DNF/DQ; không thể tiếp tục hoặc đổi quyết định.");
     }
 
+    public const string SimulationDecisionBlockedMessage =
+        "Đăng ký không còn đủ điều kiện ghi kết quả giả lập.";
+
     /// <summary>Simulation starts are held in memory, so the persisted registration is still NotStarted.</summary>
     public RaceStatusChange ApplySimulationDecision(RaceStatus target, string reason, Guid actorId,
         DateTime changedAtUtc, Guid runId, string checkpointId)
     {
         if (Status != RegistrationStatus.Confirmed || RaceStatus != RaceStatus.NotStarted
             || StartedAtUtc.HasValue || FinishedAtUtc.HasValue || ResultSeconds.HasValue)
-            throw new DomainException("Đăng ký không còn đủ điều kiện ghi kết quả giả lập.");
+            throw new DomainException(SimulationDecisionBlockedMessage);
         if (target is not (RaceStatus.DNS or RaceStatus.DNF or RaceStatus.DQ)
             || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 1000
             || actorId == Guid.Empty || runId == Guid.Empty || changedAtUtc.Kind != DateTimeKind.Utc
