@@ -827,8 +827,8 @@ public static class EventModule
                 "Body: { eventId, bib?, idNumber?, qrPayload? } — gửi một trong ba; thứ tự ưu tiên bib → idNumber → qrPayload. "
                 + "idNumber = số CCCD/giấy tờ VĐV khai khi đăng ký (bỏ qua khoảng trắng, dấu chấm, gạch nối). "
                 + "Nhiều đăng ký Confirmed trùng CCCD → 400, dùng BIB/QR. QR JSON từ vé: { user_id, bib, event_id, distance }. "
-                + "Nhận kit: proxyName + proxyIdNumber khi nhận hộ; ngoài giờ nhận kit staff nhận 400 code=KIT_OUTSIDE_WINDOW, "
-                + "gửi lại kèm outsideWindowReason (BTC/Admin không bị giới hạn giờ). capturedAtUtc: giờ quét thật khi đồng bộ offline (≤ 24 giờ). "
+                + "Ngoài khung giờ check-in trả 400 code=KIT_OUTSIDE_WINDOW cho mọi vai trò, không có ngoại lệ bằng lý do. "
+                + "capturedAtUtc: giữ giờ quét offline hợp lệ trong 24 giờ; quá hạn hoặc giờ quét không hợp lệ bị từ chối. "
                 + "Quyền: Admin, chủ giải, hoặc staff Active đã LinkUser.");
 
         userApi.MapPost("/check-in/{registrationId:guid}/kit", async (
@@ -837,12 +837,13 @@ public static class EventModule
             .WithSummary("Staff xác nhận VĐV đã nhận kit (sau khi check-in)")
             .WithDescription(
                 "Query: eventId. VĐV phải đã check-in (POST /check-in). Ghi một lần; gọi lại trả alreadyConfirmed = true. "
+                + "Chỉ phát kit trong khung giờ quy định cho mọi vai trò; ngoài giờ trả KIT_OUTSIDE_WINDOW. "
                 + "Sau khi xác nhận, VĐV thấy nút «Chưa nhận kit» trên /my-registrations đến khi chuyển Running. "
                 + "Quyền giống POST /check-in.");
 
         userApi.MapPost("/check-in/{registrationId:guid}/kit/photo",
             [RequestSizeLimit(KitPhotoPolicy.MaxBytes + 64 * 1024)] async (
-                Guid registrationId, Guid eventId, IFormFile file, [FromForm] string? outsideWindowReason,
+                Guid registrationId, Guid eventId, IFormFile file,
                 IMediator mediator, [FromServices] EventDbContext db, [FromServices] IKitPhotoStorage storage,
                 [FromServices] ILoggerFactory logs, CancellationToken ct) =>
             {
@@ -851,8 +852,7 @@ public static class EventModule
                 using var photo = new MemoryStream((int)file.Length);
                 await file.CopyToAsync(photo, ct);
                 var upload = new KitPhotoUpload(Guid.NewGuid(), photo.ToArray());
-                var command = new ConfirmKitCollectedCommand(eventId, registrationId,
-                    new KitHandoverRequest(null, null, outsideWindowReason), upload);
+                var command = new ConfirmKitCollectedCommand(eventId, registrationId, Photo: upload);
                 var committed = false;
                 try
                 {

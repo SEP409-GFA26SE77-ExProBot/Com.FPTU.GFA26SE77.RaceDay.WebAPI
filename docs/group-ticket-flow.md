@@ -140,7 +140,7 @@ Trong DTO, `checkedInAtUtc` của vé mới được chiếu từ `PresentAtUtc`
 
 ### 4.2. Nhận kit
 
-`POST /api/v1/event/check-in/{registrationId}/kit?eventId={eventId}` ghi nhận kit riêng. Với vé mới phải có JSON body: `{}` khi phát trực tiếp trong giờ, hoặc thêm `outsideWindowReason` khi cần giải trình ngoài giờ. Vé phải `confirmed` và chưa bị tạm khóa; nhận kit không bắt buộc đã claim/check-in trước. Nếu staff phát ngoài khung giờ và không có lý do, server trả mã `KIT_OUTSIDE_WINDOW`.
+Phát kit là bước sau khi check-in đã được máy chủ ghi nhận. Vé phải `confirmed`, có check-in và không bị tạm khóa; vé nhận qua email phải đã được nhận hợp lệ. `POST /api/v1/event/check-in/{registrationId}/kit/photo?eventId={eventId}` gửi ảnh xác nhận; endpoint JSON `/kit` được giữ theo cấu hình yêu cầu ảnh hiện có. Ngoài khung giờ, cả check-in lẫn phát kit bị từ chối với mã `KIT_OUTSIDE_WINDOW` cho mọi vai trò, kể cả BTC/Admin. `outsideWindowReason` của client cũ không mở ngoại lệ.
 
 **StaffMobile và AdminWeb đã bỏ thao tác nhận kit hộ và không gửi `proxyName`/`proxyIdNumber` khi phát kit.** Người dùng phải đối chiếu và trao kit trực tiếp cho VĐV, tách riêng với xác nhận có mặt. Đây là thay đổi client; WebAPI vẫn giữ khả năng nhận kit hộ qua `KitHandoverRequest`, chưa thay đổi hợp đồng API backend.
 
@@ -219,11 +219,7 @@ Tra cứu rồi xác nhận có mặt bằng BIB:
 
 Khi dùng QR, thay `bib` bằng `qrPayload` là chuỗi JSON **nguyên vẹn** từ QR. Không rút QR có chữ ký thành BIB rồi gửi lại. Khi dùng giấy tờ, thay bằng `idNumber`.
 
-Body xác nhận kit ngoài giờ trên StaffMobile:
-
-```json
-{ "outsideWindowReason": "BTC xác nhận hỗ trợ phát kit ngoài khung giờ." }
-```
+Không có body hoặc UI xin ngoại lệ ngoài giờ. Check-in offline gửi thêm `capturedAtUtc` là giờ quét thật: trong giờ quy định và còn trong 24 giờ thì được ghi nhận dù đồng bộ sau khi đóng; quét ngoài giờ, quá 24 giờ hoặc thời điểm không hợp lệ bị từ chối. Client không tự gửi lại kèm lý do. Lượt đang chờ đồng bộ chưa đủ điều kiện phát kit; giờ phát kit kiểm tra theo thời điểm xác nhận ở server.
 
 ## 6. Link an toàn và gửi email
 
@@ -272,7 +268,7 @@ Tạm khóa dùng `{ "reason": "Đang đối chiếu quyền sở hữu vé." }`
 | RunnerMobile | Có “Nhận vé từ email” để dán link và làm luồng trong app, OTP 6 ô; có “Nhóm tôi quản lý”. Nhận trên web xong thì đăng nhập cùng tài khoản trong app sẽ thấy vé, không phải claim lại. |
 | Android App Links | App đã có phần nhận link. Mở thẳng app từ email còn phụ thuộc domain được cấu hình và xác minh liên kết Android; không giả định mọi URL web/local sẽ tự mở app. |
 | StaffMobile | Tra cứu/đối chiếu, xác nhận có mặt từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
-| AdminWeb | Tra cứu/đối chiếu, xác nhận có mặt và phát kit riêng; form phát kit đã bỏ thông tin người nhận hộ, giữ lý do phát ngoài giờ. |
+| AdminWeb | Tra cứu/đối chiếu, xác nhận check-in rồi mới phát kit; không có form nhận hộ hoặc lý do ngoại lệ ngoài giờ. |
 
 Hai cấu hình nhận vé của WebAPI:
 
@@ -312,7 +308,7 @@ Tài liệu này chỉ mô tả cấu hình; không yêu cầu tự sửa `.env`
 8. Vé đã nhận nhưng pending_approval chưa có QR; bị từ chối, khóa, hủy giải hoặc QR sai chữ ký/phiên bản không được check-in.
 9. Nhóm 5 người, 3 người đến: chỉ 3 thao tác ghi có mặt. Nhận kit và giờ súng không tự tạo 2 lượt còn lại.
 10. Staff sai giải bị từ chối; preview không ghi có mặt; quét lặp giữ mốc đầu tiên; StaffMobile vé mới mất mạng không xếp hàng xác nhận.
-11. StaffMobile và AdminWeb không có lựa chọn nhận hộ, body xác nhận kit không chứa `proxyName`/`proxyIdNumber`; phát kit không ghi có mặt. Ngoài giờ phải gửi lý do khi server yêu cầu.
+11. StaffMobile, AdminWeb và UserWeb không có cách xin ngoại lệ ngoài giờ. Phát kit chỉ sau check-in đã đồng bộ và trong giờ quy định; ngoài giờ bị từ chối kể cả gửi lý do hoặc dùng tài khoản BTC/Admin. Phát kit không tự ghi check-in.
 12. Sửa email/cấp lại đồng thời với accept, resend hoặc quét QR: không phục hồi link/QR cũ hay ghi đè chủ vé hiện tại.
 
 Khi email không tới: xác định đang chờ **OTP** hay **link nhận vé**, kiểm tra đúng email đích, trạng thái đăng ký, thời hạn, các mốc hàng đợi/đã gửi, log worker và email sender, rồi kiểm tra SMTP và spam. Không đưa token, OTP hoặc thông tin SMTP bí mật vào log/chụp màn hình báo lỗi.
