@@ -1,7 +1,9 @@
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.Event.Domain.Simulation;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -81,6 +83,30 @@ internal static class LeaderboardCommandHelper
         return (race, registration);
     }
 
+    public static async Task EnsureOfficialUnchangedAsync(
+        EventRegistration registration,
+        IOfficialRegistrationSnapshotQuery? snapshots,
+        CancellationToken cancellationToken)
+    {
+        if (snapshots is null)
+        {
+            return;
+        }
+
+        var current = await snapshots.GetAsync(registration.Id, cancellationToken);
+        if (current is null)
+        {
+            throw new DomainException("Không tìm thấy đăng ký.");
+        }
+
+        if (current.UpdatedAtUtc != registration.UpdatedAtUtc
+            || current.ResultSeconds != registration.ResultSeconds
+            || current.FinishedAtUtc != registration.FinishedAtUtc)
+        {
+            throw new DomainException("Kết quả đã thay đổi. Tải lại trước khi ghi.");
+        }
+    }
+
     public static LeaderboardItemDto ToDto(
         RaceDay.Modules.Event.Domain.Events.RaceEvent race,
         RaceDay.Modules.Event.Domain.Events.EventDistance distance,
@@ -139,6 +165,34 @@ internal static class LeaderboardCommandHelper
 
         return ranked?.Rank ?? throw new DomainException("Không thể tính thứ hạng của kết quả.");
     }
+
+    public static Task SaveOfficialAndHistoryAsync(
+        IEventUnitOfWork unitOfWork,
+        ISimulationHistoryLifecycle? history,
+        EventRegistration registration,
+        Guid? actorUserId,
+        CancellationToken cancellationToken)
+        => SaveOfficialAndHistoryCoreAsync(unitOfWork, history, registration, actorUserId, cancellationToken);
+
+    private static async Task SaveOfficialAndHistoryCoreAsync(
+        IEventUnitOfWork unitOfWork,
+        ISimulationHistoryLifecycle? history,
+        EventRegistration registration,
+        Guid? actorUserId,
+        CancellationToken cancellationToken)
+    {
+        if (history is not null)
+        {
+            await history.AlignActiveWithOfficialAsync(
+                registration.Id,
+                registration.ResultSeconds,
+                registration.FinishedAtUtc,
+                actorUserId,
+                cancellationToken);
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+    }
 }
 
 public sealed class CreateLeaderboardResultCommandHandler(
@@ -146,7 +200,9 @@ public sealed class CreateLeaderboardResultCommandHandler(
     IEventRegistrationRepository registrations,
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
-    IEventBus eventBus)
+    IEventBus eventBus,
+    ISimulationHistoryLifecycle? history = null,
+    IOfficialRegistrationSnapshotQuery? snapshots = null)
     : IRequestHandler<CreateLeaderboardResultCommand, LeaderboardItemDto>
 {
     public async Task<LeaderboardItemDto> Handle(CreateLeaderboardResultCommand request, CancellationToken cancellationToken)
@@ -154,6 +210,7 @@ public sealed class CreateLeaderboardResultCommandHandler(
         var (race, registration) = await LeaderboardCommandHelper.LoadAuthorizedAsync(
             request.EventId, request.DistanceId, request.UserId,
             events, registrations, currentUser, cancellationToken);
+        await LeaderboardCommandHelper.EnsureOfficialUnchangedAsync(registration, snapshots, cancellationToken);
         var distance = race.GetDistance(request.DistanceId);
         var resultSeconds = LeaderboardCommandHelper.ParseTotalTime(
             request.TotalTime, request.StartAtUtc, request.FinishedAtUtc);
@@ -161,7 +218,8 @@ public sealed class CreateLeaderboardResultCommandHandler(
         registration.SetLeaderboardResult(
             request.StartAtUtc.UtcDateTime, request.FinishedAtUtc.UtcDateTime, resultSeconds);
         registrations.Update(registration);
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await LeaderboardCommandHelper.SaveOfficialAndHistoryAsync(
+            unitOfWork, history, registration, currentUser.UserId, cancellationToken);
         await EventAudit.PublishAsync(eventBus, EventAudit.ResultCreated, currentUser.UserId!.Value, "Registration", registration.Id,
             new { request.EventId, request.DistanceId, registration.BibNumber, previousSeconds, resultSeconds,
                 startAtUtc = request.StartAtUtc.UtcDateTime, finishedAtUtc = request.FinishedAtUtc.UtcDateTime },
@@ -177,7 +235,9 @@ public sealed class UpdateLeaderboardResultCommandHandler(
     IEventRegistrationRepository registrations,
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
-    IEventBus eventBus)
+    IEventBus eventBus,
+    ISimulationHistoryLifecycle? history = null,
+    IOfficialRegistrationSnapshotQuery? snapshots = null)
     : IRequestHandler<UpdateLeaderboardResultCommand, LeaderboardItemDto>
 {
     public async Task<LeaderboardItemDto> Handle(UpdateLeaderboardResultCommand request, CancellationToken cancellationToken)
@@ -185,6 +245,7 @@ public sealed class UpdateLeaderboardResultCommandHandler(
         var (race, registration) = await LeaderboardCommandHelper.LoadAuthorizedAsync(
             request.EventId, request.DistanceId, request.UserId,
             events, registrations, currentUser, cancellationToken);
+        await LeaderboardCommandHelper.EnsureOfficialUnchangedAsync(registration, snapshots, cancellationToken);
         var distance = race.GetDistance(request.DistanceId);
         var resultSeconds = LeaderboardCommandHelper.ParseTotalTime(
             request.TotalTime, request.StartAtUtc, request.FinishedAtUtc);
@@ -192,7 +253,8 @@ public sealed class UpdateLeaderboardResultCommandHandler(
         registration.SetLeaderboardResult(
             request.StartAtUtc.UtcDateTime, request.FinishedAtUtc.UtcDateTime, resultSeconds);
         registrations.Update(registration);
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await LeaderboardCommandHelper.SaveOfficialAndHistoryAsync(
+            unitOfWork, history, registration, currentUser.UserId, cancellationToken);
         await EventAudit.PublishAsync(eventBus, EventAudit.ResultUpdated, currentUser.UserId!.Value, "Registration", registration.Id,
             new { request.EventId, request.DistanceId, registration.BibNumber, previousSeconds, resultSeconds,
                 startAtUtc = request.StartAtUtc.UtcDateTime, finishedAtUtc = request.FinishedAtUtc.UtcDateTime },
@@ -208,7 +270,9 @@ public sealed class DeleteLeaderboardResultCommandHandler(
     IEventRegistrationRepository registrations,
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
-    IEventBus eventBus)
+    IEventBus eventBus,
+    ISimulationHistoryLifecycle? history = null,
+    IOfficialRegistrationSnapshotQuery? snapshots = null)
     : IRequestHandler<DeleteLeaderboardResultCommand>
 {
     public async Task Handle(DeleteLeaderboardResultCommand request, CancellationToken cancellationToken)
@@ -216,10 +280,12 @@ public sealed class DeleteLeaderboardResultCommandHandler(
         var (_, registration) = await LeaderboardCommandHelper.LoadAuthorizedAsync(
             request.EventId, request.DistanceId, request.UserId,
             events, registrations, currentUser, cancellationToken);
+        await LeaderboardCommandHelper.EnsureOfficialUnchangedAsync(registration, snapshots, cancellationToken);
         var previousSeconds = registration.ResultSeconds;
         registration.RemoveLeaderboardResult();
         registrations.Update(registration);
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await LeaderboardCommandHelper.SaveOfficialAndHistoryAsync(
+            unitOfWork, history, registration, currentUser.UserId, cancellationToken);
         await EventAudit.PublishAsync(eventBus, EventAudit.ResultDeleted, currentUser.UserId!.Value, "Registration", registration.Id,
             new { request.EventId, request.DistanceId, registration.BibNumber, previousSeconds }, cancellationToken);
     }

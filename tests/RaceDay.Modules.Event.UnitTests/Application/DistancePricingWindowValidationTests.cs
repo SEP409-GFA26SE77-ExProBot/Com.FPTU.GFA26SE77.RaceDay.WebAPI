@@ -137,15 +137,20 @@ public sealed class DistancePricingWindowValidationTests
     }
 
     [Fact]
-    public void SetRegistrationWindow_Blocks_Narrowing_Or_Clearing_When_Pricing_Dates_OutOfRange()
+    public void SetRegistrationWindow_Clears_Pricing_Dates_When_Open_Date_Changes_And_Blocks_Clearing()
     {
         var race = CreateDraftEvent(withWindow: true);
-        race.SetTicketPricingJson(
-            """{"byDistanceName":{"10K":{"basePrice":500000,"types":[{"key":"regular","name":"Regular","dateFrom":"2027-02-16","dateTo":"2027-03-31","price":500000},{"key":"early_bird","name":"Early Bird","dateFrom":"2027-02-01","dateTo":"2027-02-15","price":350000}]}}}""");
+        const string pricing =
+            """{"byDistanceName":{"10K":{"basePrice":500000,"types":[{"key":"regular","name":"Regular","dateFrom":"2027-02-16","dateTo":"2027-03-31","price":500000},{"key":"early_bird","name":"Early Bird","dateFrom":"2027-02-01","dateTo":"2027-02-15","price":350000}]}}}""";
+        race.SetTicketPricingJson(pricing);
 
-        // Narrowing start from 02-01 to 02-05 cuts off Early Bird
-        Assert.Throws<DomainException>(() =>
-            race.SetRegistrationWindow(new DateTime(2027, 2, 5, 1, 0, 0, DateTimeKind.Utc), RegClosesUtc));
+        // Changing the open date clears ticket dates so the organizer can re-enter them for the new window.
+        race.SetRegistrationWindow(new DateTime(2027, 2, 5, 1, 0, 0, DateTimeKind.Utc), RegClosesUtc);
+        Assert.DoesNotContain("dateFrom", race.TicketPricingJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("dateTo", race.TicketPricingJson, StringComparison.Ordinal);
+
+        race.SetTicketPricingJson(
+            """{"byDistanceName":{"10K":{"basePrice":500000,"types":[{"key":"regular","name":"Regular","dateFrom":"2027-02-16","dateTo":"2027-03-31","price":500000},{"key":"early_bird","name":"Early Bird","dateFrom":"2027-02-05","dateTo":"2027-02-15","price":350000}]}}}""");
 
         // Clearing window when dated pricing exists is blocked
         Assert.Throws<DomainException>(() => race.SetRegistrationWindow(null, null));

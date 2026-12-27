@@ -957,13 +957,16 @@ public sealed class EventRegistration : AggregateRoot
             throw new DomainException("VĐV đã có trạng thái DNS/DNF/DQ; không thể tiếp tục hoặc đổi quyết định.");
     }
 
+    public const string SimulationDecisionBlockedMessage =
+        "Đăng ký không còn đủ điều kiện ghi kết quả giả lập.";
+
     /// <summary>Simulation starts are held in memory, so the persisted registration is still NotStarted.</summary>
     public RaceStatusChange ApplySimulationDecision(RaceStatus target, string reason, Guid actorId,
         DateTime changedAtUtc, Guid runId, string checkpointId)
     {
         if (Status != RegistrationStatus.Confirmed || RaceStatus != RaceStatus.NotStarted
             || StartedAtUtc.HasValue || FinishedAtUtc.HasValue || ResultSeconds.HasValue)
-            throw new DomainException("Đăng ký không còn đủ điều kiện ghi kết quả giả lập.");
+            throw new DomainException(SimulationDecisionBlockedMessage);
         if (target is not (RaceStatus.DNS or RaceStatus.DNF or RaceStatus.DQ)
             || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 1000
             || actorId == Guid.Empty || runId == Guid.Empty || changedAtUtc.Kind != DateTimeKind.Utc

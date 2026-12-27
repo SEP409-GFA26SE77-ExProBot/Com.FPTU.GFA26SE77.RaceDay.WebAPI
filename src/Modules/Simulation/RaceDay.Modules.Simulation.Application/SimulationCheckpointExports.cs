@@ -38,7 +38,7 @@ public sealed partial class SimulationSessionBook
         var session = Find(runId);
         lock (session.Gate)
         {
-            if (session.RunId != runId) throw new DomainException("Lượt đã thay đổi. Tải lại checkpoint.");
+            if (session.Ended || session.RunId != runId) throw new DomainException("Lượt đã thay đổi. Tải lại checkpoint.");
             var view = session.Engine.Capture();
             if (view.Phase != SimulationPhase.Finished)
                 throw new DomainException("Chỉ gửi kết quả chặng khi lượt giả lập đã kết thúc.");
