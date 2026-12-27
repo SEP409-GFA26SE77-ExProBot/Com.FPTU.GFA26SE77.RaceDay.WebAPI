@@ -120,7 +120,7 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 - **Vé của tôi:** `GET /api/v1/event/registrations/mine`; lấy chi tiết bằng `GET /api/v1/event/registrations/{registrationId}`.
 - **Nhóm tôi quản lý:** `GET /api/v1/event/registration-groups/mine`; chỉ trả nhóm thuộc người gọi có vé theo luồng mới.
-- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB và giải chưa bị hủy. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
+- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB, giải chưa bị hủy và VĐV đã bấm «Kích hoạt vé» (`POST /api/v1/event/registrations/{registrationId}/activate-ticket`). Quét QR của vé chưa kích hoạt trả `code = TICKET_NOT_ACTIVATED`. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
 - QR mới chứa `registration_id`, `event_id`, `bib`, `revision`, `sig`; chữ ký ràng buộc thêm người nhận vé. Không lấy `user_id` của người mua để dựng QR mới.
 
 ## 4. Check-in, nhận kit và thi đấu

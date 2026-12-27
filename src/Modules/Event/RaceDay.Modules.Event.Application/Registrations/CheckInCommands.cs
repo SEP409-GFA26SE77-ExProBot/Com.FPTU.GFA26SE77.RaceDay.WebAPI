@@ -235,6 +235,7 @@ public sealed class CheckInRegistrationCommandHandler(
                 || ticket.EventId != eventId || qrEvent != eventId || ticket.TicketRevision != qrRevision
                 || ticket.BibNumber != qrBib || !TicketQr.IsClaimValid(ticket, sig))
                 throw new DomainException(InvalidTicketQr);
+            EnsureActivated(ticket);
             return ticket;
         }
 
@@ -252,8 +253,22 @@ public sealed class CheckInRegistrationCommandHandler(
             throw new DomainException(InvalidTicketQr);
         }
 
+        EnsureActivated(reg);
         return reg;
     }
+
+    /// <summary>
+    /// QR chỉ có hiệu lực sau khi VĐV kích hoạt vé. Tra BIB/CCCD không qua đây: đó là lối dự phòng khi VĐV không mở được QR.
+    /// </summary>
+    private static void EnsureActivated(EventRegistration reg)
+    {
+        if (!reg.IsTicketActivated)
+            throw new DomainException(TicketNotActivated, TicketNotActivatedCode);
+    }
+
+    public const string TicketNotActivatedCode = "TICKET_NOT_ACTIVATED";
+    public const string TicketNotActivated =
+        "VĐV chưa kích hoạt vé. Nhờ VĐV mở «Đăng ký của tôi», bấm «Kích hoạt vé» rồi quét lại QR.";
 
     public const string InvalidTicketQr =
         "QR vé không hợp lệ hoặc đã bị chỉnh sửa. Nhập BIB hoặc CCCD để check-in.";
