@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text.Json;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -36,7 +35,7 @@ internal static class RegistrationEmailTemplates
             Thời gian giải: {when}
             Địa điểm: {race.Location}
 
-            Bạn sẽ nhận email vé điện tử (BIB + QR) ngay khi BTC duyệt.
+            Bạn sẽ nhận email vé điện tử (số BIB) ngay khi BTC duyệt, sau đó kích hoạt vé trên RaceDay để lấy QR.
 
             — Đội ngũ RaceDay
             """;
@@ -56,7 +55,7 @@ internal static class RegistrationEmailTemplates
               {Row("Địa điểm", race.Location)}
             </table>
             <p style="color:#64748b;font-size:14px;line-height:1.6;margin:0;">
-              Vé điện tử (số BIB + mã QR check-in) sẽ được gửi ngay sau khi BTC duyệt hồ sơ của bạn.
+              Vé điện tử (số BIB) sẽ được gửi ngay sau khi BTC duyệt hồ sơ. Khi đó bạn kích hoạt vé trên RaceDay để lấy mã QR check-in.
             </p>
             """);
 
@@ -67,15 +66,10 @@ internal static class RegistrationEmailTemplates
         EventRegistration reg,
         RaceEvent race,
         EventDistance distance,
-        string ticketCode,
-        string qrJson)
+        string ticketCode)
     {
         var subject = $"[RaceDay] Vé điện tử · BIB {reg.BibNumber} · {race.Name}";
         var when = FormatEventWhen(race);
-        var qrUrl =
-            "https://api.qrserver.com/v1/create-qr-code/?size=240x240&data="
-            + Uri.EscapeDataString(qrJson);
-
         var remindStart = race.EventDate.ToDateTime(race.StartTime ?? new TimeOnly(5, 30));
         var checkInHint = remindStart.AddHours(-1.5).ToString("HH:mm");
 
@@ -93,12 +87,14 @@ internal static class RegistrationEmailTemplates
             Ngày giờ: {when}
             Địa điểm: {race.Location}
 
-            QR payload: {qrJson}
+            KÍCH HOẠT VÉ ĐỂ LẤY MÃ QR
+            Vé chưa có mã QR. Mở RaceDay (web hoặc app), vào «Đăng ký của tôi», chọn vé này
+            và bấm «Kích hoạt vé». Nhân viên chỉ quét được QR sau khi bạn kích hoạt.
 
             NHẮC HẸN RACE DAY
             - Có mặt trước {checkInHint} để check-in / nhận BIB
             - Mang theo CCCD/CMND khớp hồ sơ đăng ký
-            - Mang email vé này (QR) trên điện thoại
+            - Kích hoạt vé trên RaceDay và mang mã QR trên điện thoại
             - Chuẩn bị trang phục, giày chạy, bình nước
             - Tuân thủ hướng dẫn BTC tại điểm xuất phát
 
@@ -114,11 +110,12 @@ internal static class RegistrationEmailTemplates
             lead: $"Chúc mừng <strong style=\"color:#0f172a;\">{Esc(reg.FullName)}</strong> — hồ sơ đã được duyệt. Đây là vé tham dự <strong style=\"color:#0f172a;\">{Esc(race.Name)}</strong>.",
             bodyHtml:
             $"""
-            <div style="text-align:center;margin:20px 0 8px;">
-              <div style="display:inline-block;background:#ffffff;padding:14px;border-radius:16px;border:1px solid #fed7aa;box-shadow:0 8px 24px rgba(234,88,12,0.12);">
-                <img src="{qrUrl}" width="220" height="220" alt="QR check-in" style="display:block;border:0;" />
-              </div>
-              <p style="color:#ea580c;font-size:12px;font-weight:700;margin:12px 0 0;letter-spacing:0.06em;">Quét QR tại cổng check-in</p>
+            <div style="margin:20px 0 8px;padding:16px 18px;border-radius:12px;border:1px solid #fdba74;background:#fff7ed;">
+              <p style="margin:0 0 8px;color:#c2410c;font-size:15px;font-weight:800;">Kích hoạt vé để lấy mã QR</p>
+              <p style="margin:0;color:#334155;font-size:14px;line-height:1.6;">
+                Mở RaceDay (web hoặc app), vào <strong>Đăng ký của tôi</strong>, chọn vé này và bấm <strong>Kích hoạt vé</strong>.
+                Nhân viên chỉ quét được QR sau khi bạn kích hoạt.
+              </p>
             </div>
 
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
@@ -138,7 +135,7 @@ internal static class RegistrationEmailTemplates
               <ul style="margin:0;padding-left:18px;color:#334155;font-size:14px;line-height:1.7;">
                 <li>Có mặt trước <strong style="color:#ea580c;">{checkInHint}</strong> để check-in / nhận BIB (≥ 90 phút trước xuất phát).</li>
                 <li>Mang theo <strong>CCCD/CMND</strong> khớp thông tin đăng ký.</li>
-                <li>Mang <strong>email vé này</strong> (QR) trên điện thoại — screenshot dự phòng.</li>
+                <li><strong>Kích hoạt vé</strong> trên RaceDay và mang mã QR trên điện thoại — chụp màn hình dự phòng.</li>
                 <li>Chuẩn bị giày chạy, trang phục, bình nước; lắng nghe hướng dẫn BTC tại start line.</li>
                 <li>Giữ an toàn: không đeo tai nghe quá to; tuân thủ cutoff của cự ly.</li>
               </ul>
@@ -246,11 +243,6 @@ internal static class RegistrationEmailTemplates
           </table>
         </body></html>
         """;
-
-    public static string BuildQrJson(EventRegistration reg, EventDistance? distance)
-    {
-        return JsonSerializer.Serialize(TicketQr.Payload(reg, distance));
-    }
 
     public static string BuildTicketCode(EventRegistration reg)
     {

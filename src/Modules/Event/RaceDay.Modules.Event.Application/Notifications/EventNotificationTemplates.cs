@@ -206,7 +206,7 @@ internal static class EventNotificationTemplates
     public static PushMessage TicketConfirmedPush(EventRegistration reg, RaceEvent race, EventDistance distance) =>
         new(
             Title: $"Vé điện tử sẵn sàng · BIB {reg.BibNumber}",
-            Body: $"{race.Name} ({distance.Name}) đã duyệt hồ sơ. Xem mã QR trong Vé của tôi.",
+            Body: $"{race.Name} ({distance.Name}) đã duyệt hồ sơ. Vào Đăng ký của tôi và bấm Kích hoạt vé để lấy mã QR.",
             ClickUrl: "/my-registrations",
             Data: new Dictionary<string, string>
             {
@@ -250,6 +250,7 @@ internal static class EventNotificationTemplates
             Địa điểm: {locationText}
 
             Vui lòng mang theo CCCD/CMND và mã QR vé điện tử trên RaceDay để nhận bộ Kit.
+            Chưa có mã QR? Vào «Đăng ký của tôi» và bấm «Kích hoạt vé».
             """;
 
         var html = Wrap(
@@ -265,7 +266,7 @@ internal static class EventNotificationTemplates
               {Row("Địa điểm", locationText)}
             </table>
             <p style="color:#475569;font-size:14px;line-height:1.6;margin:0;">
-              Xuất trình mã QR trong mục <strong>Vé của tôi</strong> kèm giấy tờ tùy thân tại quầy Check-in để nhận áo, BIB và chip.
+              Xuất trình mã QR trong mục <strong>Vé của tôi</strong> kèm giấy tờ tùy thân tại quầy Check-in để nhận áo, BIB và chip. Chưa có mã QR? Bấm <strong>Kích hoạt vé</strong> trong mục này.
             </p>
             """);
 
@@ -280,7 +281,7 @@ internal static class EventNotificationTemplates
         var loc = string.IsNullOrWhiteSpace(window.Location) ? race.Location : window.Location;
         return new PushMessage(
             Title: $"Nhận Race Kit · {race.Name}",
-            Body: $"BIB {reg.BibNumber} · Mở từ {openTime} tại {loc}. Nhớ mang QR vé & CCCD.",
+            Body: $"BIB {reg.BibNumber} · Mở từ {openTime} tại {loc}. Nhớ kích hoạt vé, mang QR & CCCD.",
             ClickUrl: "/my-registrations",
             Data: new Dictionary<string, string>
             {

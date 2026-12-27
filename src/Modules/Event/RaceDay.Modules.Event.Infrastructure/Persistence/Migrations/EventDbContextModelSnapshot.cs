@@ -1171,6 +1171,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<DateTime?>("TicketActivatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("TicketRevision")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");

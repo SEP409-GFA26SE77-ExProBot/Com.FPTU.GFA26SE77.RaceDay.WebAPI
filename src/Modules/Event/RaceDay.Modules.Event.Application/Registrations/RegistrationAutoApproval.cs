@@ -53,7 +53,6 @@ internal static class RegistrationAutoApproval
         registrations.Update(reg);
 
         var ticketCode = RegistrationEmailTemplates.BuildTicketCode(reg);
-        var qrJson = RegistrationEmailTemplates.BuildQrJson(reg, distance);
 
         await eventBus.PublishAsync(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
@@ -66,7 +65,7 @@ internal static class RegistrationAutoApproval
         try
         {
             await emailSender.SendAsync(
-                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode, qrJson),
+                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode),
                 cancellationToken);
         }
         catch (Exception ex)
