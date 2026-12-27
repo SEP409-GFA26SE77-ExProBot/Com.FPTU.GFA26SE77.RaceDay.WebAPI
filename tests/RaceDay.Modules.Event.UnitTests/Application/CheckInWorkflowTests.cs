@@ -34,8 +34,10 @@ public class CheckInWorkflowTests
         Assert.Null(h.Registration.CheckedInAtUtc);
         Assert.Throws<DomainException>(() => h.Registration.ConfirmKitCollected(staffId, now));
 
-        var result = await h.CheckIn.Handle(
-            new(h.Race.Id, "21K0001", null, OutsideWindowReason: "BTC cho phép"), default);
+        await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new(h.Race.Id, "21K0001", null, OutsideWindowReason: "BTC cho phép"), default));
+        h.Race.SetKitPickup(VietnamNow(-1), VietnamNow(1), null);
+        var result = await h.CheckIn.Handle(new(h.Race.Id, "21K0001", null), default);
         Assert.True(result.RequiresTicketClaim);
         Assert.Equal(h.Registration.CheckedInAtUtc, result.CheckedInAtUtc);
         Assert.Equal(staffId, h.Registration.CheckedInByUserId);
@@ -595,7 +597,7 @@ public class CheckInWorkflowTests
 
     [Fact]
     [Trait("Feature", "MF-06")]
-    public async Task Staff_outside_kit_window_needs_a_reason()
+    public async Task Staff_cannot_check_in_outside_the_window_even_with_a_reason()
     {
         var h = StaffOutsideWindow(out var staffId);
 
@@ -604,24 +606,29 @@ public class CheckInWorkflowTests
         Assert.Equal(KitPickupPolicy.OutsideWindowCode, error.Code);
         Assert.Null(h.Registration.CheckedInAtUtc);
 
-        var result = await h.CheckIn.Handle(new CheckInRegistrationCommand(
-            h.Race.Id, "21K0001", null, OutsideWindowReason: "VĐV ở xa, BTC đồng ý"), CancellationToken.None);
-        Assert.True(result.OutsideWindow);
-        Assert.Equal("VĐV ở xa, BTC đồng ý", result.OutsideWindowReason);
-        Assert.Equal(staffId, h.Registration.CheckedInByUserId);
+        var retry = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(new CheckInRegistrationCommand(
+            h.Race.Id, "21K0001", null, OutsideWindowReason: "VĐV ở xa, BTC đồng ý"), CancellationToken.None));
+        Assert.Equal(KitPickupPolicy.OutsideWindowCode, retry.Code);
+        Assert.Null(h.Registration.CheckedInByUserId);
+        h.Registrations.DidNotReceive().Update(Arg.Any<EventRegistration>());
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     [Trait("Feature", "MF-06")]
-    public async Task Organizer_is_not_limited_by_the_kit_window()
+    public async Task Organizer_and_admin_cannot_check_in_before_opening_or_after_closing(bool admin, bool afterClosing)
     {
         var h = new Harness();
-        h.Race.SetKitPickup(VietnamNow(2), VietnamNow(5), null);
-
-        var result = await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, "21K0001", null), CancellationToken.None);
-
-        Assert.True(result.OutsideWindow);
-        Assert.Null(result.OutsideWindowReason);
+        h.Current.IsAdmin.Returns(admin);
+        h.Race.SetKitPickup(VietnamNow(afterClosing ? -5 : 2), VietnamNow(afterClosing ? -2 : 5), null);
+        var error = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(
+            new CheckInRegistrationCommand(h.Race.Id, "21K0001", null, OutsideWindowReason: "BTC cho phép"), default));
+        Assert.Equal(KitPickupPolicy.OutsideWindowCode, error.Code);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+        await h.UnitOfWork.DidNotReceive().SaveChangesAsync(default);
     }
 
     [Fact]
@@ -657,15 +664,87 @@ public class CheckInWorkflowTests
     {
         var h = new Harness();
         var captured = DateTime.UtcNow.AddHours(-3);
+        h.Race.SetKitPickup(VietnamNow(-4), VietnamNow(-2), null);
 
         await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, "21K0001", null, CapturedAtUtc: captured),
             CancellationToken.None);
         Assert.Equal(captured, h.Registration.CheckedInAtUtc);
 
         var old = new Harness();
-        await old.CheckIn.Handle(new CheckInRegistrationCommand(old.Race.Id, "21K0001", null, CapturedAtUtc: DateTime.UtcNow.AddDays(-3)),
-            CancellationToken.None);
-        Assert.True(old.Registration.CheckedInAtUtc > DateTime.UtcNow.AddMinutes(-1));
+        old.Race.SetKitPickup(VietnamNow(-1), VietnamNow(1), null);
+        var error = await Assert.ThrowsAsync<DomainException>(() => old.CheckIn.Handle(
+            new CheckInRegistrationCommand(old.Race.Id, "21K0001", null, CapturedAtUtc: DateTime.UtcNow.AddDays(-3)), default));
+        Assert.Equal("CHECK_IN_CAPTURE_INVALID", error.Code);
+        Assert.Null(old.Registration.CheckedInAtUtc);
+    }
+
+    [Fact]
+    public async Task Offline_scan_outside_the_window_is_rejected_even_when_syncing_inside_the_window()
+    {
+        var h = new Harness();
+        h.Race.SetKitPickup(VietnamNow(-1), VietnamNow(1), null);
+        var error = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(new(
+            h.Race.Id, "21K0001", null, CapturedAtUtc: DateTime.UtcNow.AddHours(-2),
+            OutsideWindowReason: "Phát kit lúc mất mạng, đồng bộ sau"), default));
+        Assert.Equal(KitPickupPolicy.OutsideWindowCode, error.Code);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+    }
+
+    [Fact]
+    public async Task Offline_scan_with_a_future_timestamp_is_rejected()
+    {
+        var h = new Harness();
+        var error = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(new(
+            h.Race.Id, "21K0001", null, CapturedAtUtc: DateTime.UtcNow.AddMinutes(5)), default));
+        Assert.Equal("CHECK_IN_CAPTURE_INVALID", error.Code);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+    }
+
+    [Theory]
+    [InlineData("staff", false)]
+    [InlineData("organizer", false)]
+    [InlineData("admin", false)]
+    [InlineData("staff", true)]
+    [InlineData("organizer", true)]
+    [InlineData("admin", true)]
+    public async Task Kit_handover_outside_the_window_is_blocked_for_every_role(string role, bool afterClosing)
+    {
+        var h = new Harness();
+        if (role == "staff")
+        {
+            var id = Guid.NewGuid();
+            h.Current.UserId.Returns(id);
+            h.Staff.ExistsActiveStaffUserAsync(h.Race.Id, id, default).Returns(true);
+        }
+        h.Current.IsAdmin.Returns(role == "admin");
+        h.Registration.CheckIn(h.OrganizerId);
+        h.Race.SetKitPickup(VietnamNow(afterClosing ? -5 : 2), VietnamNow(afterClosing ? -2 : 5), null);
+        var storage = Substitute.For<IKitPhotoStorage>();
+        var handler = new ConfirmKitCollectedCommandHandler(h.Events, h.Registrations, h.Staff, h.Current,
+            h.UnitOfWork, photoStorage: storage);
+        var error = await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new(
+            h.Race.Id, h.Registration.Id, new(null, null, "BTC cho phép")), default));
+        Assert.Equal(KitPickupPolicy.OutsideWindowCode, error.Code);
+        Assert.Null(h.Registration.KitCollectedAtUtc);
+        await storage.DidNotReceive().SaveAsync(Arg.Any<Guid>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await h.UnitOfWork.DidNotReceive().SaveChangesAsync(default);
+    }
+
+    [Fact]
+    public async Task Kit_handover_inside_the_window_requires_check_in_and_remains_idempotent_after_closing()
+    {
+        var h = new Harness();
+        h.Race.SetKitPickup(VietnamNow(-1), VietnamNow(1), null);
+        var handler = new ConfirmKitCollectedCommandHandler(h.Events, h.Registrations, h.Staff, h.Current, h.UnitOfWork);
+        var command = new ConfirmKitCollectedCommand(h.Race.Id, h.Registration.Id);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(command, default));
+        h.Registration.CheckIn(h.OrganizerId);
+        var result = await handler.Handle(command, default);
+        Assert.False(result.AlreadyConfirmed);
+        h.Race.SetKitPickup(VietnamNow(-5), VietnamNow(-2), null);
+        var replay = await handler.Handle(command, default);
+        Assert.True(replay.AlreadyConfirmed);
+        Assert.Equal(result.KitCollectedAtUtc, replay.KitCollectedAtUtc);
     }
 
     [Fact]

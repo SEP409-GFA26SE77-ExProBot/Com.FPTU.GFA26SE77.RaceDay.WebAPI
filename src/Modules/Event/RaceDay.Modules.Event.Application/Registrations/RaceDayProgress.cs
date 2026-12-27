@@ -1,6 +1,7 @@
 using MediatR;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
@@ -121,19 +122,18 @@ public sealed class ConfirmKitCollectedCommandHandler(
             return new KitConfirmationDto(reg.Id, reg.BibNumber ?? string.Empty, reg.FullName,
                 originalTime, true, reg.KitProxyName);
 
+        var now = DateTime.UtcNow;
+        if (race.Status == RaceEventStatus.Cancelled)
+            throw new DomainException("Giải đã hủy.");
+        KitPickupPolicy.EnsureWithinWindow(KitPickupPolicy.Resolve(race), now, "phát kit");
+
         if (request.Photo is null && photoPolicy?.Required == true)
             throw new DomainException("Cần chụp ảnh xác nhận đã nhận kit.", "KIT_PHOTO_REQUIRED");
         if (request.Photo is { } photo && KitPhotoPolicy.ContentType(photo.Bytes) is null)
             throw new DomainException("Ảnh nhận kit phải là JPEG hoặc PNG và tối đa 2 MB.");
 
-        var now = DateTime.UtcNow;
-        if (race.Status == RaceEventStatus.Cancelled)
-            throw new DomainException("Giải đã hủy.");
-        var reason = request.Handover?.OutsideWindowReason?.Trim();
-        if (reason?.Length > EventRegistration.KitReasonMaxLength)
-            throw new DomainException("Lý do phát ngoài giờ quá dài.");
         var proxyId = CheckInRegistrationCommandHandler.NormalizeIdNumber(request.Handover?.ProxyIdNumber);
-        var firstTime = reg.ConfirmKitCollected(userId, now, request.Handover?.ProxyName, proxyId, reason);
+        var firstTime = reg.ConfirmKitCollected(userId, now, request.Handover?.ProxyName, proxyId);
         if (firstTime)
         {
             if (request.Photo is { } receipt)
