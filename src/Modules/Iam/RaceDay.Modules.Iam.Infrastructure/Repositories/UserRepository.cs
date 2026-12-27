@@ -39,13 +39,13 @@ public sealed class UserRepository(IamDbContext dbContext)
         // Conditional setters preserve edits committed by another request while the ticket was being accepted.
         await Set.Where(x => x.Id == id && x.Email == email && x.EmailVerified && x.Status == UserStatus.Active
             && (string.IsNullOrWhiteSpace(x.FullName)
-                || (string.IsNullOrWhiteSpace(x.Phone) && phone != null)
+                || (!x.CreatedFromTicketClaim && string.IsNullOrWhiteSpace(x.Phone) && phone != null)
                 || (x.DateOfBirth == null && profile.DateOfBirth != null)
                 || (x.Gender == Gender.Unknown && gender != Gender.Unknown)
                 || (string.IsNullOrWhiteSpace(x.IdNumber) && identity != null)))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.FullName, x => string.IsNullOrWhiteSpace(x.FullName) ? profile.FullName : x.FullName)
-                .SetProperty(x => x.Phone, x => string.IsNullOrWhiteSpace(x.Phone) ? phone : x.Phone)
+                .SetProperty(x => x.Phone, x => !x.CreatedFromTicketClaim && string.IsNullOrWhiteSpace(x.Phone) ? phone : x.Phone)
                 .SetProperty(x => x.DateOfBirth, x => x.DateOfBirth ?? profile.DateOfBirth)
                 .SetProperty(x => x.Gender, x => x.Gender == Gender.Unknown ? gender : x.Gender)
                 .SetProperty(x => x.IdNumber, x => string.IsNullOrWhiteSpace(x.IdNumber) ? identity : x.IdNumber)

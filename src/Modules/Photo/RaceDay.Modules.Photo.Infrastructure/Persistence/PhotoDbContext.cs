@@ -8,6 +8,7 @@ public sealed class PhotoDbContext(DbContextOptions<PhotoDbContext> options) : D
     public DbSet<PhotoAsset> Photos => Set<PhotoAsset>();
     public DbSet<PhotoTag> PhotoTags => Set<PhotoTag>();
     public DbSet<PhotoDispute> PhotoDisputes => Set<PhotoDispute>();
+    public DbSet<PhotoOcrConfig> OcrConfigs => Set<PhotoOcrConfig>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -27,6 +28,9 @@ public sealed class PhotoDbContext(DbContextOptions<PhotoDbContext> options) : D
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.DiscardReason).HasMaxLength(500);
             entity.Property(x => x.OcrJobId).HasMaxLength(64);
+            entity.Property(x => x.OcrStartedAtUtc);
+            entity.Property(x => x.OcrCompletedAtUtc);
+            entity.Property(x => x.OcrDurationMs);
             entity.Property(x => x.IsPublished).IsRequired().HasDefaultValue(false);
             entity.HasIndex(x => new { x.EventId, x.Status });
             entity.HasIndex(x => new { x.EventId, x.IsPublished, x.Status });
@@ -67,6 +71,27 @@ public sealed class PhotoDbContext(DbContextOptions<PhotoDbContext> options) : D
                 .HasDefaultValue(PhotoDisputeKind.WrongTag).HasSentinel(PhotoDisputeKind.WrongTag);
             entity.HasIndex(x => new { x.EventId, x.Status });
             entity.HasIndex(x => x.ReporterUserId);
+            entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<PhotoOcrConfig>(entity =>
+        {
+            entity.ToTable("ocr_configs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.ThresholdAuto).IsRequired();
+            entity.Property(x => x.ThresholdReviewMin).IsRequired();
+            entity.Property(x => x.WeightModel).IsRequired();
+            entity.Property(x => x.WeightMatch).IsRequired();
+            entity.Property(x => x.MatchAutoMin).IsRequired();
+            entity.Property(x => x.MatchReviewMin).IsRequired();
+            entity.Property(x => x.MatchBoostMax).IsRequired();
+            entity.Property(x => x.AmbiguousPenalty).IsRequired();
+            entity.Property(x => x.AmbiguousDelta).IsRequired();
+            entity.Property(x => x.ReportSoftCap).IsRequired();
+            entity.Property(x => x.WorkerMaxParallel).IsRequired();
+            entity.Property(x => x.UpdatedAtUtc).IsRequired();
+            entity.Property(x => x.UpdatedByUserId);
             entity.Ignore(x => x.DomainEvents);
         });
     }

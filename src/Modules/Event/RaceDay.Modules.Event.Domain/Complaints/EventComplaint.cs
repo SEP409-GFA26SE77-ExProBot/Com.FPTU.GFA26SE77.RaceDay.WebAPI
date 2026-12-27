@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Shared.Domain.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -197,15 +198,8 @@ public sealed class EventComplaint : AggregateRoot
         RepliedAtUtc = DateTime.UtcNow;
     }
 
-    public IReadOnlyList<string> GetEvidenceLinks()
-    {
-        try
-        {
-            return JsonSerializer.Deserialize<List<string>>(EvidenceLinksJson) ?? new List<string>();
-        }
-        catch
-        {
-            return new List<string>();
-        }
-    }
+    public void LinkPrizeDispute(PrizeDisputeLink link) =>
+        EvidenceLinksJson = JsonSerializer.Serialize(link);
+
+    public IReadOnlyList<string> GetEvidenceLinks() => PrizeDisputeLink.OrdinaryLinks(EvidenceLinksJson);
 }

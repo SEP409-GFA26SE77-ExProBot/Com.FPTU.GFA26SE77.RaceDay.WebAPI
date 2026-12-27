@@ -88,6 +88,23 @@ public sealed class SimulationTimelineFeed : ISimulationBroadcaster
     /// <summary>The replacing run's first snapshot follows and triggers the cleanup.</summary>
     public Task PublishReplacedAsync(SimulationRunReplacedDto notice, CancellationToken cancellationToken = default)
         => Task.CompletedTask;
+
+    /// <summary>Drop the ended run so a late snapshot cannot write more timeline rows.</summary>
+    public Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            _retired.Add(notice.RunId);
+            _queued.Remove(notice.RunId);
+            var slot = (notice.EventId, notice.DistanceId);
+            if (_currentRun.TryGetValue(slot, out var current) && current == notice.RunId)
+            {
+                _currentRun.Remove(slot);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>Sends every snapshot to each broadcaster in order (SignalR clients, then the timeline feed).</summary>
@@ -106,6 +123,14 @@ public sealed class CompositeSimulationBroadcaster(params ISimulationBroadcaster
         foreach (var broadcaster in broadcasters)
         {
             await broadcaster.PublishReplacedAsync(notice, cancellationToken);
+        }
+    }
+
+    public async Task PublishEndedAsync(SimulationRunEndedDto notice, CancellationToken cancellationToken = default)
+    {
+        foreach (var broadcaster in broadcasters)
+        {
+            await broadcaster.PublishEndedAsync(notice, cancellationToken);
         }
     }
 }

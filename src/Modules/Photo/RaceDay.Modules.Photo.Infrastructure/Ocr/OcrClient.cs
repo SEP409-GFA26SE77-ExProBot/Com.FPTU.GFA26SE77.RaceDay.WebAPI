@@ -9,6 +9,7 @@ namespace RaceDay.Modules.Photo.Infrastructure.Ocr;
 public sealed class OcrClient(
     HttpClient http,
     IConfiguration configuration,
+    IPhotoOcrSettings ocrSettings,
     ILogger<OcrClient> logger) : IOcrClient
 {
     public bool IsConfigured
@@ -43,8 +44,8 @@ public sealed class OcrClient(
             imageUrl,
             bibRosterVersion,
             new OcrJobOptions(
-                ParseDouble(configuration["Photo:Ocr:ThresholdAuto"], 0.85),
-                ParseDouble(configuration["Photo:Ocr:ThresholdReviewMin"], 0.50),
+                ocrSettings.ThresholdAuto,
+                ocrSettings.ThresholdReviewMin,
                 false),
             rosterBibs);
 
@@ -95,14 +96,9 @@ public sealed class OcrClient(
             r.DuplicateOf,
             tags,
             r.Reasons,
-            HasInlineResult: true);
+            HasInlineResult: true,
+            LatencyMs: r.LatencyMs is > 0 ? r.LatencyMs : null);
     }
-
-    private static double ParseDouble(string? value, double fallback)
-        => double.TryParse(value, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var d)
-            ? d
-            : fallback;
 
     private sealed record OcrJobRequest(
         [property: JsonPropertyName("job_id")] string JobId,
@@ -127,7 +123,8 @@ public sealed class OcrClient(
         [property: JsonPropertyName("status")] string? Status,
         [property: JsonPropertyName("duplicate_of")] string? DuplicateOf,
         [property: JsonPropertyName("tags")] IReadOnlyList<OcrJobHttpTag>? Tags,
-        [property: JsonPropertyName("reasons")] IReadOnlyList<string>? Reasons);
+        [property: JsonPropertyName("reasons")] IReadOnlyList<string>? Reasons,
+        [property: JsonPropertyName("latency_ms")] int? LatencyMs = null);
 
     private sealed record OcrJobHttpTag(
         [property: JsonPropertyName("bib")] string? Bib,

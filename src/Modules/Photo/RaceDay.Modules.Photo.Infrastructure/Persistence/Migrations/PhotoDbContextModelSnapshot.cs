@@ -51,9 +51,18 @@ namespace RaceDay.Modules.Photo.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
 
+                    b.Property<DateTime?>("OcrCompletedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("OcrDurationMs")
+                        .HasColumnType("integer");
+
                     b.Property<string>("OcrJobId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("OcrStartedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("OriginalFileName")
                         .HasMaxLength(260)
@@ -147,6 +156,55 @@ namespace RaceDay.Modules.Photo.Infrastructure.Persistence.Migrations
                     b.HasIndex("EventId", "Status");
 
                     b.ToTable("photo_disputes", "photo");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Photo.Domain.PhotoOcrConfig", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("AmbiguousDelta")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("AmbiguousPenalty")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("MatchAutoMin")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("MatchBoostMax")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("MatchReviewMin")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("ReportSoftCap")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("ThresholdAuto")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("ThresholdReviewMin")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("WeightMatch")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("WeightModel")
+                        .HasColumnType("double precision");
+
+                    b.Property<int>("WorkerMaxParallel")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("ocr_configs", "photo");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Photo.Domain.PhotoTag", b =>

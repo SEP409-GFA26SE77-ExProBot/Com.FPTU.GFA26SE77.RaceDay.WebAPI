@@ -47,8 +47,11 @@ public static class DependencyInjection
         services.AddScoped<IOrganizerStaffRepository, OrganizerStaffRepository>();
         services.AddScoped<IEventSupplyItemRepository, EventSupplyItemRepository>();
         services.AddScoped<IEventSuspensionRepository, EventSuspensionRepository>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeDisputeReader, PrizeDisputeReader>();
         services.AddScoped<IEventReportRepository, EventReportRepository>();
         services.AddScoped<IEventPrizeRepository, EventPrizeRepository>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.IPrizeEvidenceStore, PrizeEvidenceStore>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Prizes.PrizeEvidenceService>();
         services.AddScoped<IEventPrizeAwardRepository, EventPrizeAwardRepository>();
         services.AddScoped<IRecentJoinedEventQuery, RaceDay.Modules.Event.Infrastructure.Events.RecentJoinedEventQuery>();
         services.TryAddSingleton(TimeProvider.System);
@@ -117,6 +120,8 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Simulation.ConfigurationSimulationDemoGate>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationCandidateQuery,
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationCandidateQuery>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationResultsPublicationQuery,
+            RaceDay.Modules.Event.Infrastructure.Simulation.SimulationResultsPublicationQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationOfficialStartSource,
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationOfficialStartSource>();
         services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationFinishWriter,
@@ -125,6 +130,17 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationStatusWriter>();
         services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationPassageWriter,
             RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationPassageWriter>();
+        services.AddScoped<RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationHistoryStore>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationHistoryLookup>(
+            sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationHistoryStore>());
+        services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationHistoryLifecycle>(
+            sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationHistoryStore>());
+        services.AddScoped<RaceDay.Modules.Event.Application.Simulation.IOfficialRegistrationSnapshotQuery>(
+            sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationHistoryStore>());
+        services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationAtomicFinishWriter,
+            RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationAtomicFinishWriter>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationHistoryReadQuery,
+            RaceDay.Modules.Event.Infrastructure.Simulation.EfSimulationHistoryReadQuery>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationResultCommitPort,
             RaceDay.Modules.Event.Application.Simulation.SimulationResultCommitter>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ICheckpointResultExportStore,

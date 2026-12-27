@@ -171,6 +171,11 @@ public class SimulationHubTests
             Assert.Equal(created.RunId, rejoined.RunId);
             Assert.Equal(1, rejoined.Generation);
             Assert.Equal(latestBeforeDrop, rejoined.Version);
+            var rejoinedAthlete = Assert.Single(rejoined.Athletes);
+            Assert.Equal(2, rejoinedAthlete.TotalCheckpointCount);
+            Assert.Equal(rejoinedAthlete.Splits.Count, rejoinedAthlete.PassedCheckpointCount);
+            Assert.True(rejoinedAthlete.ProgressPercentage >= 0);
+            Assert.True(rejoinedAthlete.RemainingKm >= 0);
             await connection.InvokeAsync("LeaveRun", created.RunId);
             await connection.StopAsync();
 
@@ -258,6 +263,30 @@ public class SimulationHubTests
     }
 
     [Fact]
+    public async Task Join_cannot_revive_an_ended_run()
+    {
+        var eventId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var distanceId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var athleteId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1");
+        var book = new SimulationSessionBook(
+            new FixedField(Field(eventId, distanceId, athleteId)),
+            new RecordingGateway(),
+            new NoopSimulationBroadcaster(), new TestSimulationJournal());
+        var created = await book.CreateAsync(eventId, distanceId, null, 11);
+        var ended = await book.EndAsync(created.RunId, confirmDiscard: false);
+        Assert.True(ended.Ended);
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => SimulationHubJoin.JoinAsync(
+            book,
+            new AllowAll(),
+            created.RunId,
+            () => Task.CompletedTask,
+            () => Task.CompletedTask));
+        Assert.Equal("Không tìm thấy lượt giả lập.", error.Message);
+        Assert.Null(book.SnapshotOf(created.RunId));
+    }
+
+    [Fact]
     public void Routes_match_the_demo_contract()
     {
         var builder = WebApplication.CreateBuilder();
@@ -293,6 +322,7 @@ public class SimulationHubTests
             "/api/v1/simulation/runs/{runId:guid}/reset",
             "/api/v1/simulation/runs/{runId:guid}/new",
             "/api/v1/simulation/runs/{runId:guid}/commit",
+            "/api/v1/simulation/runs/{runId:guid}/end",
             "/api/v1/simulation/runs/{runId:guid}/athletes/{registrationId:guid}/speed",
             "/api/v1/simulation/runs/{runId:guid}/athletes/{registrationId:guid}/sos",
             "/api/v1/simulation/runs/{runId:guid}/athletes/{registrationId:guid}/dnf",

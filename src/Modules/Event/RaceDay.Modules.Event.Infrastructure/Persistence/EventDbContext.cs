@@ -8,7 +8,9 @@ using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Reports;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Modules.Event.Domain.Complaints;
+using RaceDay.Modules.Event.Domain.Simulation;
 using RaceDay.Modules.Event.Domain.Supplies;
+using RaceDay.Modules.Event.Infrastructure.Persistence.Configurations;
 
 namespace RaceDay.Modules.Event.Infrastructure.Persistence;
 
@@ -42,6 +44,9 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
     public DbSet<RegistrationTimelineEntry> RegistrationTimeline => Set<RegistrationTimelineEntry>();
     public DbSet<NotificationDispatch> NotificationDispatches => Set<NotificationDispatch>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
+    public DbSet<SimulationRunResult> SimulationRunResults => Set<SimulationRunResult>();
+    public DbSet<SimulationRunCheckpointHistory> SimulationRunCheckpointHistories
+        => Set<SimulationRunCheckpointHistory>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
@@ -383,8 +388,9 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.KitCollectedByUserId);
             entity.Property(x => x.KitNotReceivedReportedAtUtc);
             entity.Property(x => x.KitNotReceivedNote).HasMaxLength(EventRegistration.KitReasonMaxLength);
-            entity.Property(x => x.FinishedAtUtc);
-            entity.Property(x => x.ResultSeconds);
+            entity.Property(x => x.FinishedAtUtc).IsConcurrencyToken();
+            entity.Property(x => x.ResultSeconds).IsConcurrencyToken();
+            entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             entity.Property(x => x.SlotHeldUntilUtc);
 
             entity.HasIndex(x => new { x.Status, x.SlotHeldUntilUtc });
@@ -845,9 +851,26 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
         });
 
         // VĐV trúng giải + trạng thái trao thưởng (tạo khi công bố kết quả cự ly)
+        modelBuilder.Entity<PrizeEvidence>(entity =>
+        {
+            entity.ToTable("prize_evidence");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.AttachedAtUtc).IsConcurrencyToken();
+            entity.HasOne<EventPrizeAward>().WithMany(x => x.Evidence).HasForeignKey(x => x.AwardId);
+            entity.HasIndex(x => new { x.AwardId, x.Attempt });
+            entity.HasIndex(x => x.FileUrl).IsUnique();
+            entity.HasOne<PrizeEvidenceContent>().WithOne().HasForeignKey<PrizeEvidenceContent>(x => x.Id);
+        });
+        modelBuilder.Entity<PrizeEvidenceContent>().ToTable("prize_evidence_content");
+
         modelBuilder.Entity<EventPrizeAward>(entity =>
         {
             entity.ToTable("event_prize_awards");
+            entity.Ignore(x => x.CurrentAttempt);
+            entity.Property(x => x.Status).IsConcurrencyToken();
+            entity.Property(x => x.NotReceivedCount).IsConcurrencyToken();
+            entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.Gender).HasConversion<string>().HasMaxLength(10);
@@ -908,5 +931,21 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.HasIndex(x => new { x.UserId, x.IsRead });
             entity.Ignore(x => x.DomainEvents);
         });
+
+        modelBuilder.ApplyConfiguration(new SimulationRunResultConfiguration());
+        modelBuilder.ApplyConfiguration(new SimulationRunCheckpointHistoryConfiguration());
+
+        // SQLite tests call EnsureCreated / GenerateCreateScript. Postgres defaults such as
+        // '{}'::jsonb are not valid SQLite DDL ("unrecognized token ':'").
+        if (Database.ProviderName?.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            foreach (var property in modelBuilder.Model.GetEntityTypes().SelectMany(entity => entity.GetProperties()))
+            {
+                if (property.GetDefaultValueSql()?.Contains("::", StringComparison.Ordinal) == true)
+                {
+                    property.SetDefaultValueSql(null);
+                }
+            }
+        }
     }
 }

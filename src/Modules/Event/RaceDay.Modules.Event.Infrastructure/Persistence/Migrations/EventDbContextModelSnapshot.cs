@@ -896,10 +896,14 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
 
+                    b.Property<bool>("LegacyPaid")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime?>("NotReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("NotReceivedCount")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<DateTime>("NotifiedAtUtc")
@@ -931,6 +935,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
@@ -941,6 +946,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
@@ -955,6 +961,55 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasIndex("EventId", "Status");
 
                     b.ToTable("event_prize_awards", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AttachedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("AwardId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Digest")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("FileUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ObjectKey")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("UploadedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UploaderId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FileUrl")
+                        .IsUnique();
+
+                    b.HasIndex("AwardId", "Attempt");
+
+                    b.ToTable("prize_evidence", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", b =>
@@ -1023,6 +1078,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("FinishedAtUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("FullName")
@@ -1142,6 +1198,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<long?>("ResultSeconds")
+                        .IsConcurrencyToken()
                         .HasColumnType("bigint");
 
                     b.Property<string>("ShirtColor")
@@ -1182,6 +1239,7 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("UserId")
@@ -1451,6 +1509,204 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.ToTable("event_reports", "event");
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Simulation.SimulationRunCheckpointHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CheckpointExternalId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<double>("CheckpointKm")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("CheckpointName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("CheckpointType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("EventCheckpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("PassedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("SimMicroseconds")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("SimulationRunResultId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id")
+                        .HasName("PK_simulation_run_checkpoint_history");
+
+                    b.HasIndex("SimulationRunResultId", "CheckpointExternalId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_sim_run_cp_hist_result_extid");
+
+                    b.HasIndex("SimulationRunResultId", "Sequence")
+                        .IsUnique()
+                        .HasDatabaseName("UX_sim_run_cp_hist_result_seq");
+
+                    b.ToTable("simulation_run_checkpoint_history", "event", t =>
+                        {
+                            t.HasCheckConstraint("CK_sim_run_cp_hist_CheckpointKm", "\"CheckpointKm\" >= 0");
+
+                            t.HasCheckConstraint("CK_sim_run_cp_hist_Sequence", "\"Sequence\" >= 0");
+
+                            t.HasCheckConstraint("CK_sim_run_cp_hist_SimMicroseconds", "\"SimMicroseconds\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Simulation.SimulationRunResult", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BibNumber")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime>("CommittedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CommittedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DistanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("DistanceKm")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ExpectedCheckpointCount")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("FinishSimMicroseconds")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("FinishedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("InvalidatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("InvalidatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("InvalidationReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime>("OfficialStartAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("RecordedCheckpointCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RegistrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ResultSeconds")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RunnerName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("Seed")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Active");
+
+                    b.Property<DateTime?>("SupersededAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("SupersededByResultId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id")
+                        .HasName("PK_simulation_run_results");
+
+                    b.HasIndex("RegistrationId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_simulation_run_results_active_reg")
+                        .HasFilter("\"Status\" = 'Active'");
+
+                    b.HasIndex("RegistrationId", "CommittedAtUtc")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("IX_simulation_run_results_reg_committed");
+
+                    b.HasIndex("RunId", "RegistrationId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_simulation_run_results_run_reg");
+
+                    b.HasIndex("EventId", "DistanceId", "CommittedAtUtc")
+                        .IsDescending(false, false, true)
+                        .HasDatabaseName("IX_simulation_run_results_evt_dist_cmt");
+
+                    b.ToTable("simulation_run_results", "event", t =>
+                        {
+                            t.HasCheckConstraint("CK_simulation_run_results_ActiveLife", "\"Status\" <> 'Active' OR (\r\n    \"InvalidatedAtUtc\" IS NULL\r\n    AND \"InvalidatedByUserId\" IS NULL\r\n    AND \"InvalidationReason\" IS NULL\r\n    AND \"SupersededAtUtc\" IS NULL\r\n    AND \"SupersededByResultId\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_DistanceKm", "\"DistanceKm\" > 0");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_ExpectedCpCount", "\"ExpectedCheckpointCount\" >= 2");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_FinishAfterStart", "\"FinishedAtUtc\" >= \"OfficialStartAtUtc\"");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_FinishSimUs", "\"FinishSimMicroseconds\" >= 0");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_InvalidLife", "\"Status\" <> 'Invalidated' OR (\r\n    \"InvalidatedAtUtc\" IS NOT NULL\r\n    AND \"SupersededAtUtc\" IS NULL\r\n    AND \"SupersededByResultId\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_RecordedCpCount", "\"RecordedCheckpointCount\" >= 0");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_RecordedLteExp", "\"RecordedCheckpointCount\" <= \"ExpectedCheckpointCount\"");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_ResultSeconds", "\"ResultSeconds\" >= 0");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_Status", "\"Status\" IN ('Active', 'Invalidated', 'Superseded')");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_SupersedeLife", "\"Status\" <> 'Superseded' OR (\r\n    \"SupersededAtUtc\" IS NOT NULL\r\n    AND \"InvalidatedAtUtc\" IS NULL\r\n    AND \"InvalidatedByUserId\" IS NULL\r\n    AND \"InvalidationReason\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_simulation_run_results_SupersedeSelf", "\"SupersededByResultId\" IS NULL OR \"SupersededByResultId\" <> \"Id\"");
+                        });
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Staff.EventStaffMember", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1619,6 +1875,20 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasIndex("EventId");
 
                     b.ToTable("event_supplies", "event");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Infrastructure.Persistence.PrizeEvidenceContent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("prize_evidence_content", "event");
                 });
 
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Events.EventCheckpoint", b =>
@@ -1883,6 +2153,15 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Prizes.EventPrizeAward", null)
+                        .WithMany("Evidence")
+                        .HasForeignKey("AwardId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Registrations.EventRegistration", b =>
                 {
                     b.HasOne("RaceDay.Modules.Event.Domain.Registrations.RegistrationGroup", null)
@@ -1918,12 +2197,31 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Simulation.SimulationRunCheckpointHistory", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Simulation.SimulationRunResult", null)
+                        .WithMany()
+                        .HasForeignKey("SimulationRunResultId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_sim_run_cp_hist_result");
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Event.Domain.Staff.EventStaffMember", b =>
                 {
                     b.HasOne("RaceDay.Modules.Event.Domain.Staff.OrganizerStaff", null)
                         .WithMany()
                         .HasForeignKey("OrganizerStaffId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Infrastructure.Persistence.PrizeEvidenceContent", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Event.Domain.Prizes.PrizeEvidence", null)
+                        .WithOne()
+                        .HasForeignKey("RaceDay.Modules.Event.Infrastructure.Persistence.PrizeEvidenceContent", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 
@@ -1942,6 +2240,11 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Navigation("Distances");
 
                     b.Navigation("Documents");
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Event.Domain.Prizes.EventPrizeAward", b =>
+                {
+                    b.Navigation("Evidence");
                 });
 #pragma warning restore 612, 618
         }

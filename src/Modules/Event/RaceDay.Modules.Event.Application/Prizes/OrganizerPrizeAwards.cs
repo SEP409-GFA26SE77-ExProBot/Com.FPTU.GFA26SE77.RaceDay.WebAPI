@@ -33,7 +33,12 @@ public sealed record OrganizerPrizeAwardDto(
     DateTime? NotReceivedAtUtc,
     int NotReceivedCount,
     DateTime? ReceivedAtUtc,
-    bool CanConfirmPaid);
+    bool CanConfirmPaid) : IPrizeEvidenceLinks
+{
+    public string[] PaymentEvidenceLinks { get; init; } = [];
+    public string[] ReceiptEvidenceLinks { get; init; } = [];
+    public string[] DisputeEvidenceLinks { get; init; } = [];
+}
 
 public sealed record OrganizerPrizeDistanceDto(
     Guid DistanceId,
@@ -57,7 +62,7 @@ internal static class OrganizerPrizeAccess
             ?? throw new DomainException("Không tìm thấy giải.");
         if (!currentUser.IsAdmin && race.OrganizerUserId != userId)
         {
-            throw new DomainException("Bạn không phải chủ giải này.");
+            throw new DomainException("Bạn không phải chủ giải này.", "PRIZE_ACCESS_DENIED");
         }
 
         return race;
@@ -90,7 +95,12 @@ internal static class OrganizerPrizeAccess
             a.NotReceivedAtUtc,
             a.NotReceivedCount,
             a.ReceivedAtUtc,
-            a.CanConfirmPaid);
+            a.CanConfirmPaid)
+        {
+            PaymentEvidenceLinks = PrizeEvidenceService.Links(a, PrizeEvidence.Payment),
+            ReceiptEvidenceLinks = PrizeEvidenceService.Links(a, PrizeEvidence.Receipt),
+            DisputeEvidenceLinks = PrizeEvidenceService.Links(a, PrizeEvidence.Dispute)
+        };
     }
 }
 
@@ -125,7 +135,7 @@ public sealed class ListOrganizerPrizeAwardsQueryHandler(
 }
 
 /// <summary>BTC xác nhận đã chuyển tiền thưởng: A → B hoặc C → B.</summary>
-public sealed record ConfirmPrizePaidCommand(Guid EventId, Guid AwardId) : IRequest<OrganizerPrizeAwardDto>;
+public sealed record ConfirmPrizePaidCommand(Guid EventId, Guid AwardId, IReadOnlyList<string> EvidenceLinks) : IRequest<OrganizerPrizeAwardDto>;
 
 public sealed class ConfirmPrizePaidCommandHandler(
     IRaceEventRepository events,
@@ -134,6 +144,7 @@ public sealed class ConfirmPrizePaidCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
+    PrizeEvidenceService evidence,
     TimeProvider clock) : IRequestHandler<ConfirmPrizePaidCommand, OrganizerPrizeAwardDto>
 {
     public async Task<OrganizerPrizeAwardDto> Handle(ConfirmPrizePaidCommand request, CancellationToken cancellationToken)
@@ -142,11 +153,12 @@ public sealed class ConfirmPrizePaidCommandHandler(
         var award = await prizeAwards.GetByIdAsync(request.AwardId, cancellationToken);
         if (award is null || award.EventId != race.Id)
         {
-            throw new DomainException("Không tìm thấy VĐV trúng giải.");
+            throw PrizeEvidenceService.Missing();
         }
 
         var actor = currentUser.UserId!.Value;
-        award.ConfirmPaid(actor, clock.GetUtcNow().UtcDateTime);
+        var files = await evidence.ResolveAsync(award, PrizeEvidence.Payment, request.EvidenceLinks, cancellationToken);
+        award.ConfirmPaid(actor, clock.GetUtcNow().UtcDateTime, files);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await EventAudit.PublishAsync(eventBus, EventAudit.PrizePaidConfirmed, actor, "PrizeAward", award.Id,
             new

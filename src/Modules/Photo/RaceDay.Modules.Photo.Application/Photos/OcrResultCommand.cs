@@ -16,7 +16,8 @@ public sealed record ApplyOcrResultCommand(
     string Status,
     IReadOnlyList<OcrResultTagDto> Tags,
     string? DuplicateOf = null,
-    IReadOnlyList<string>? Reasons = null) : IRequest;
+    IReadOnlyList<string>? Reasons = null,
+    int? LatencyMs = null) : IRequest;
 
 /// <summary>
 /// Roster-first + fused confidence (chuẩn mạnh nhất):
@@ -36,6 +37,8 @@ public sealed class ApplyOcrResultCommandHandler(
     {
         var photo = await photos.ReloadForOcrApplyAsync(request.PhotoId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy ảnh.");
+
+        photo.RecordOcrTiming(request.LatencyMs);
 
         var status = (request.Status ?? string.Empty).Trim().ToLowerInvariant();
         // duplicate/failed: discard ngay. no_bib chỉ discard khi không còn tag —
@@ -65,19 +68,20 @@ public sealed class ApplyOcrResultCommandHandler(
 
         var thrAuto = ocrSettings.ThresholdAuto;
         var thrReview = ocrSettings.ThresholdReviewMin;
+        var fusionParams = ocrSettings.CustomFusionParameters ?? BibFusionParameters.Default;
 
         var fused = new List<(string Bib, double FinalConf, double MatchScore, bool Ambiguous, string? BboxJson)>();
         foreach (var t in request.Tags)
         {
             var raw = (t.Bib ?? string.Empty).Trim();
-            var hit = BibConfidenceFusion.FindBest(raw, rosterSet);
+            var hit = BibConfidenceFusion.FindBest(raw, rosterSet, fusionParams);
             if (hit is null)
             {
                 continue;
             }
 
             var model = Math.Clamp(t.Confidence, 0, 1);
-            var finalConf = BibConfidenceFusion.Fuse(model, hit.Value.MatchScore, hit.Value.Ambiguous);
+            var finalConf = BibConfidenceFusion.Fuse(model, hit.Value.MatchScore, hit.Value.Ambiguous, fusionParams);
             var bbox = t.Bbox is { Count: >= 4 }
                 ? $"[{string.Join(',', t.Bbox.Take(4))}]"
                 : null;
@@ -93,7 +97,7 @@ public sealed class ApplyOcrResultCommandHandler(
         var autoHits = bestPerBib
             .Where(x =>
                 !x.Ambiguous
-                && x.MatchScore >= BibConfidenceFusion.MatchAutoMin
+                && x.MatchScore >= fusionParams.MatchAutoMin
                 && x.FinalConf >= thrAuto)
             .Select(x => (x.Bib, x.FinalConf, x.BboxJson))
             .ToList();
@@ -107,10 +111,10 @@ public sealed class ApplyOcrResultCommandHandler(
 
         var reviewHits = bestPerBib
             .Where(x =>
-                x.MatchScore >= BibConfidenceFusion.MatchReviewMin
+                x.MatchScore >= fusionParams.MatchReviewMin
                 && (x.FinalConf >= thrReview
                     || x.Ambiguous
-                    || x.MatchScore < BibConfidenceFusion.MatchAutoMin))
+                    || x.MatchScore < fusionParams.MatchAutoMin))
             .Select(x => (x.Bib, x.FinalConf, x.BboxJson))
             .ToList();
 
@@ -118,7 +122,7 @@ public sealed class ApplyOcrResultCommandHandler(
         if (reviewHits.Count == 0)
         {
             reviewHits = bestPerBib
-                .Where(x => x.MatchScore >= BibConfidenceFusion.MatchReviewMin && x.FinalConf >= thrReview)
+                .Where(x => x.MatchScore >= fusionParams.MatchReviewMin && x.FinalConf >= thrReview)
                 .Select(x => (x.Bib, x.FinalConf, x.BboxJson))
                 .ToList();
         }

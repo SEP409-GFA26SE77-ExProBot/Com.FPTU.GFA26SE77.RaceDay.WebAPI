@@ -32,7 +32,10 @@ public sealed record PhotoDetailDto(
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
     bool IsPublished = false,
-    DateTime? PublishedAtUtc = null);
+    DateTime? PublishedAtUtc = null,
+    DateTime? OcrStartedAtUtc = null,
+    DateTime? OcrCompletedAtUtc = null,
+    int? OcrDurationMs = null);
 
 public sealed record PublicPhotoShareDto(
     Guid Id,
@@ -61,6 +64,19 @@ public sealed record PhotoDailyPointDto(string Date, string Label, int Matched, 
 public sealed record PhotoAvailableDateDto(string Date, string Label, int Count);
 public sealed record PhotoZoneStatDto(string Zone, int Total, int Matched, int Published, int Review, int Failed, int Discarded);
 public sealed record PhotoReasonCountDto(string Code, int Count);
+
+public sealed record PhotoTimingSampleDto(
+    Guid PhotoId,
+    string? FileName,
+    string Status,
+    bool IsPublished,
+    IReadOnlyList<string> Bibs,
+    double? AvgTagConfidence,
+    DateTime CreatedAtUtc,
+    DateTime? OcrStartedAtUtc,
+    DateTime? OcrCompletedAtUtc,
+    double DurationSeconds,
+    string TimingSource);
 
 public sealed record PhotoAnalyticsDto(
     int TotalPhotos,
@@ -101,7 +117,22 @@ public sealed record PhotoAnalyticsDto(
     string Window = "all",
     string? SelectedDate = null,
     IReadOnlyList<PhotoDailyPointDto>? DailyThroughput = null,
-    IReadOnlyList<PhotoAvailableDateDto>? AvailableDates = null);
+    IReadOnlyList<PhotoAvailableDateDto>? AvailableDates = null,
+    int TimingSampleCount = 0,
+    int MeasuredTimingSampleCount = 0,
+    double TotalProcessingSeconds = 0d,
+    double MinProcessingSeconds = 0d,
+    double MaxProcessingSeconds = 0d,
+    double TotalOcrConfidenceSum = 0d,
+    double WeightModel = BibConfidenceFusion.WeightModel,
+    double WeightMatch = BibConfidenceFusion.WeightMatch,
+    double MatchAutoMin = BibConfidenceFusion.MatchAutoMin,
+    double MatchReviewMin = BibConfidenceFusion.MatchReviewMin,
+    double MatchBoostMax = BibConfidenceFusion.MatchBoostMax,
+    double AmbiguousPenalty = BibConfidenceFusion.AmbiguousPenalty,
+    double AmbiguousDelta = BibConfidenceFusion.AmbiguousDelta,
+    double ReportSoftCap = BibConfidenceFusion.ReportSoftCap,
+    IReadOnlyList<PhotoTimingSampleDto>? RecentProcessedSamples = null);
 
 public sealed record PagedPhotosDto(
     IReadOnlyList<PhotoListItemDto> Items,
@@ -157,5 +188,8 @@ public static class PhotoDtoMapper
         p.CreatedAtUtc,
         p.UpdatedAtUtc,
         p.IsPublished,
-        p.PublishedAtUtc);
+        p.PublishedAtUtc,
+        p.OcrStartedAtUtc,
+        p.OcrCompletedAtUtc,
+        p.OcrDurationMs);
 }

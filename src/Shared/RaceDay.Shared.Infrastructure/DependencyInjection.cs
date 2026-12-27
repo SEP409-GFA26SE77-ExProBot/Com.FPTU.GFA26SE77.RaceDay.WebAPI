@@ -32,6 +32,7 @@ public static class DependencyInjection
         if (string.Equals(storageProvider, "R2", StringComparison.OrdinalIgnoreCase))
         {
             services.AddSingleton<IFileStorage, CloudflareR2FileStorage>();
+            services.AddSingleton<IPrivateFileStorage>(sp => (CloudflareR2FileStorage)sp.GetRequiredService<IFileStorage>());
         }
         else
         {

@@ -99,7 +99,8 @@ public sealed class PrizeAwardingTests
         var prize = Prize(PrizeGender.Male, 1, 1_000_000);
         var paid = EventPrizeAward.Create(prize, Guid.NewGuid(), Guid.NewGuid(), Gun);
         paid.SubmitBankAccount("ACB", "123", "A", Gun);
-        paid.ConfirmPaid(_organizerId, Gun);
+        paid.ConfirmPaid(_organizerId, Gun,
+            [PrizeEvidence.Upload(paid, _organizerId, PrizeEvidence.Payment, "image/jpeg", "proof", Gun)]);
         _awards.ListByDistanceAsync(_distance.Id, Arg.Any<CancellationToken>()).Returns(new[] { paid });
 
         await Assert.ThrowsAsync<DomainException>(() =>

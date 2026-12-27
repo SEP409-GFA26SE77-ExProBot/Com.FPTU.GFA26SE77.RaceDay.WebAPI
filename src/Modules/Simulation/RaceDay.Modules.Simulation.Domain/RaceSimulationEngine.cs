@@ -304,6 +304,8 @@ public sealed class RaceSimulationEngine
                 FinishSimSeconds = athlete.FinishSimMicros is long micros
                     ? SimulationClockMath.MicrosToSeconds(micros)
                     : null,
+                FinishSimMicros = athlete.FinishSimMicros,
+                NextIndex = athlete.NextIndex,
                 Splits = athlete.Splits.ToList()
             }).ToList(),
             Log = _log.ToList()
@@ -463,7 +465,9 @@ public sealed class RaceSimulationEngine
     }
 
     private int Owners(string chipId)
-        => _athletes.Count(athlete => string.Equals(athlete.ChipId, chipId, StringComparison.Ordinal));
+        => _athletes.Count(athlete =>
+            athlete.Motion is not AthleteMotion.Dns
+            && string.Equals(athlete.ChipId, chipId, StringComparison.Ordinal));
 
     private double TargetKmh(Athlete athlete, long period)
     {

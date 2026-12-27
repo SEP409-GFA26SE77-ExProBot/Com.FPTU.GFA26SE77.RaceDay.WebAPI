@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace RaceDay.Modules.Event.Application.Complaints;
 
-public sealed record EventComplaintDto(
+public record EventComplaintDto(
     Guid Id,
     Guid EventId,
     string EventName,
@@ -23,6 +23,14 @@ public sealed record EventComplaintDto(
     string? BibNumber = null,
     /// <summary>Danh mục khiếu nại, xem <see cref="ComplaintCategories"/>.</summary>
     string Category = ComplaintCategories.Other);
+
+public sealed record ComplaintDetailDto : EventComplaintDto, RaceDay.Modules.Event.Application.Prizes.IPrizeCaseDto
+{
+    public ComplaintDetailDto(EventComplaintDto source) : base(source) { }
+
+    public string[] PaymentEvidenceLinks { get; set; } = [];
+    public string[] DisputeEvidenceLinks { get; set; } = [];
+}
 
 public sealed record OrganizerComplaintsPagedDto(
     IReadOnlyList<EventComplaintDto> Items,

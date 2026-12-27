@@ -32,10 +32,60 @@ public static class PhotoModule
             .WithTags(ApiTags.Photo)
             .RequireRateLimiting("public");
 
+        MapAdminEndpoints(api);
+        MapAdminRootEndpoints(app);
         MapPhotographerEndpoints(api);
         MapRunnerEndpoints(api);
         MapInternalEndpoints(api);
         return app;
+    }
+
+    private static void MapAdminEndpoints(RouteGroupBuilder api)
+    {
+        var admin = api.MapGroup("/admin")
+            .RequireAuthorization(AuthPolicies.AdminOnly)
+            .RequireRateLimiting("admin");
+
+        MapOcrConfigEndpoints(admin);
+    }
+
+    private static void MapAdminRootEndpoints(IEndpointRouteBuilder app)
+    {
+        var adminRoot = app.MapGroup("/admin/v1/photo")
+            .WithTags(ApiTags.Photo)
+            .RequireAuthorization(AuthPolicies.AdminOnly)
+            .RequireRateLimiting("admin");
+
+        MapOcrConfigEndpoints(adminRoot);
+    }
+
+    private static void MapOcrConfigEndpoints(RouteGroupBuilder group)
+    {
+        group.MapGet("/ocr-settings", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new GetPhotoOcrConfigQuery(), ct)))
+            .WithSummary("Xem cấu hình động ngưỡng AI Photo OCR & Roster Confidence Fusion (AdminOnly)");
+
+        group.MapPut("/ocr-settings", async (
+            UpdateOcrSettingsBody body,
+            IMediator mediator,
+            CancellationToken ct) =>
+            Results.Ok(await mediator.Send(
+                new UpdatePhotoOcrConfigCommand(
+                    body.ThresholdAuto,
+                    body.ThresholdReviewMin,
+                    body.WeightModel,
+                    body.MatchAutoMin,
+                    body.MatchReviewMin,
+                    body.MatchBoostMax,
+                    body.AmbiguousPenalty,
+                    body.AmbiguousDelta,
+                    body.ReportSoftCap,
+                    body.WorkerMaxParallel), ct)))
+            .WithSummary("Cập nhật cấu hình động ngưỡng AI Photo OCR & Roster Confidence Fusion + ghi AuditLog (AdminOnly)");
+
+        group.MapPost("/ocr-settings/reset", async (IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new ResetPhotoOcrConfigCommand(), ct)))
+            .WithSummary("Khôi phục cấu hình AI Photo OCR về bộ thông số chuẩn mặc định + ghi AuditLog (AdminOnly)");
     }
 
     private static void MapPhotographerEndpoints(RouteGroupBuilder api)
@@ -253,14 +303,20 @@ public static class PhotoModule
 
         publicPhotos.MapGet("/photos", async (
             [FromQuery] Guid eventId,
-            [FromQuery] string bib,
+            [FromQuery] string? bib,
+            [FromQuery] string? bibs,
             int? page,
             int? pageSize,
             IMediator mediator,
             CancellationToken ct) =>
             Results.Ok(await mediator.Send(
-                new SearchPhotosQuery(eventId, bib, page ?? 1, pageSize ?? 50), ct)))
-            .WithSummary("Search ảnh theo eventId + BIB (DB index, không gọi OCR) — công khai");
+                new SearchPhotosQuery(
+                    eventId,
+                    bib,
+                    page ?? 1,
+                    pageSize ?? 50,
+                    string.IsNullOrWhiteSpace(bibs) ? null : [bibs]), ct)))
+            .WithSummary("Search ảnh theo eventId + 1 BIB hoặc danh sách BIB nhóm (DB index, không gọi OCR) — công khai");
 
         publicPhotos.MapGet("/photos/{photoId:guid}", async (
             Guid photoId, IMediator mediator, CancellationToken ct) =>
@@ -332,7 +388,8 @@ public static class PhotoModule
                     .Select(t => new OcrResultTagDto(t.Bib, t.Confidence, t.Bbox))
                     .ToList(),
                 body.DuplicateOf,
-                body.Reasons), ct);
+                body.Reasons,
+                body.LatencyMs), ct);
             return Results.NoContent();
         })
             .WithSummary("OCR callback (X-Service-Key) — map status/tags, discard no_bib");
@@ -393,7 +450,20 @@ public static class PhotoModule
         [property: JsonPropertyName("status")] string Status,
         [property: JsonPropertyName("tags")] IReadOnlyList<OcrResultTagBody>? Tags,
         [property: JsonPropertyName("duplicate_of")] string? DuplicateOf = null,
-        [property: JsonPropertyName("reasons")] IReadOnlyList<string>? Reasons = null);
+        [property: JsonPropertyName("reasons")] IReadOnlyList<string>? Reasons = null,
+        [property: JsonPropertyName("latency_ms")] int? LatencyMs = null);
+
+    private sealed record UpdateOcrSettingsBody(
+        double ThresholdAuto,
+        double ThresholdReviewMin,
+        double WeightModel,
+        double MatchAutoMin,
+        double MatchReviewMin,
+        double MatchBoostMax,
+        double AmbiguousPenalty,
+        double AmbiguousDelta,
+        double ReportSoftCap,
+        int WorkerMaxParallel);
 
     private sealed record OcrResultTagBody(
         [property: JsonPropertyName("bib")] string Bib,

@@ -142,6 +142,8 @@ public sealed class GetPhotoAnalyticsQueryHandler(
             request.Window,
             request.Date);
 
+        var fusion = ocrSettings.CustomFusionParameters ?? BibFusionParameters.Default;
+
         return new PhotoAnalyticsDto(
             TotalPhotos: snap.TotalPhotos,
             Pending: snap.Pending,
@@ -193,6 +195,34 @@ public sealed class GetPhotoAnalyticsQueryHandler(
                 .ToList(),
             AvailableDates: (snap.AvailableDates ?? [])
                 .Select(d => new PhotoAvailableDateDto(d.Date, d.Label, d.Count))
+                .ToList(),
+            TimingSampleCount: snap.TimingSampleCount,
+            MeasuredTimingSampleCount: snap.MeasuredTimingSampleCount,
+            TotalProcessingSeconds: snap.TotalProcessingSeconds,
+            MinProcessingSeconds: snap.MinProcessingSeconds,
+            MaxProcessingSeconds: snap.MaxProcessingSeconds,
+            TotalOcrConfidenceSum: snap.TotalOcrConfidenceSum,
+            WeightModel: fusion.WeightModel,
+            WeightMatch: fusion.WeightMatch,
+            MatchAutoMin: fusion.MatchAutoMin,
+            MatchReviewMin: fusion.MatchReviewMin,
+            MatchBoostMax: fusion.MatchBoostMax,
+            AmbiguousPenalty: fusion.AmbiguousPenalty,
+            AmbiguousDelta: fusion.AmbiguousDelta,
+            ReportSoftCap: fusion.ReportSoftCap,
+            RecentProcessedSamples: (snap.RecentProcessedSamples ?? [])
+                .Select(s => new PhotoTimingSampleDto(
+                    s.PhotoId,
+                    s.FileName,
+                    s.Status,
+                    s.IsPublished,
+                    s.Bibs,
+                    s.AvgTagConfidence,
+                    s.CreatedAtUtc,
+                    s.OcrStartedAtUtc,
+                    s.OcrCompletedAtUtc,
+                    s.DurationSeconds,
+                    s.TimingSource))
                 .ToList());
     }
 }
