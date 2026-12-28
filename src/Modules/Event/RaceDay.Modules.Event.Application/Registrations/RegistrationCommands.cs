@@ -81,7 +81,7 @@ public sealed record RegistrationDto(
     DateTime? ClaimedAtUtc = null,
     bool TicketSuspended = false,
     bool HasKitPhoto = false,
-    /// <summary>Null = VĐV chưa kích hoạt vé, khi đó <see cref="QrPayload"/> cũng null.</summary>
+    /// <summary>Null = VĐV chưa bấm «Tôi muốn check-in», khi đó <see cref="QrPayload"/> cũng null.</summary>
     DateTime? TicketActivatedAtUtc = null,
     bool CanActivateTicket = false);
 
@@ -125,7 +125,7 @@ public static class RegistrationDtoMapper
         if (ticketReady)
         {
             ticketCode = $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}"[..Math.Min(80, $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}".Length)];
-            if (r.IsTicketActivated) qr = TicketQr.Payload(r, distance);
+            if (r.IsTicketActivated && r.IsHeldByRunner) qr = TicketQr.Payload(r, distance);
         }
 
         var dto = new RegistrationDto(

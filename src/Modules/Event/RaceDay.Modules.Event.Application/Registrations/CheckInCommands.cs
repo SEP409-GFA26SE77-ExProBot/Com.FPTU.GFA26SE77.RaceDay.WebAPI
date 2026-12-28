@@ -246,12 +246,15 @@ public sealed class CheckInRegistrationCommandHandler(
             throw new DomainException(InvalidTicketQr);
         }
 
+        if (!reg.IsHeldByRunner)
+            throw new DomainException(ProxyTicketQr);
+
         EnsureActivated(reg);
         return reg;
     }
 
     /// <summary>
-    /// QR chỉ có hiệu lực sau khi VĐV kích hoạt vé. Tra BIB/CCCD không qua đây: đó là lối dự phòng khi VĐV không mở được QR.
+    /// QR chỉ có hiệu lực sau khi VĐV bấm «Tôi muốn check-in». Tra BIB/CCCD không qua đây: đó là lối dự phòng khi VĐV không mở được QR.
     /// </summary>
     private static void EnsureActivated(EventRegistration reg)
     {
@@ -261,7 +264,10 @@ public sealed class CheckInRegistrationCommandHandler(
 
     public const string TicketNotActivatedCode = "TICKET_NOT_ACTIVATED";
     public const string TicketNotActivated =
-        "VĐV chưa kích hoạt vé. Nhờ VĐV mở «Đăng ký của tôi», bấm «Kích hoạt vé» rồi quét lại QR.";
+        "VĐV chưa bấm «Tôi muốn check-in». Nhờ VĐV mở vé trong «Đăng ký của tôi», bấm nút này rồi quét lại QR.";
+
+    public const string ProxyTicketQr =
+        "Vé đăng ký hộ không check-in bằng QR của trưởng nhóm. Tra CCCD hoặc BIB của chính VĐV.";
 
     public const string InvalidTicketQr =
         "QR vé không hợp lệ hoặc đã bị chỉnh sửa. Nhập BIB hoặc CCCD để check-in.";

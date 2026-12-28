@@ -913,10 +913,10 @@ public static class EventModule
                 context.Response.Headers.CacheControl = "no-store";
                 return Results.Ok(await RetryTicketWriteAsync(db, () => mediator.Send(new ActivateTicketCommand(registrationId), ct)));
             })
-            .WithSummary("VĐV kích hoạt vé để sinh QR check-in")
+            .WithSummary("VĐV bấm «Tôi muốn check-in» để sinh QR")
             .WithDescription(
-                "Chỉ người giữ vé (vé nhóm: người đã nhận vé). Vé phải confirmed, có BIB, không bị tạm khóa, giải chưa hủy. "
-                + "Ghi một lần, không hoàn tác; gọi lại trả cùng vé. Trước khi kích hoạt qrPayload = null và quét QR trả code=TICKET_NOT_ACTIVATED.")
+                "Chỉ tài khoản chính chủ (vé nhóm: người đã nhận vé; trưởng nhóm không lấy được QR vé đăng ký hộ). Vé phải confirmed, có BIB, không bị tạm khóa, giải chưa hủy. "
+                + "Ghi một lần, không hoàn tác; gọi lại trả cùng vé. Trước khi bấm, qrPayload = null và quét QR trả code=TICKET_NOT_ACTIVATED.")
             .Produces<RegistrationDto>();
 
         userApi.MapPost("/registrations/{registrationId:guid}/kit-not-received", async (

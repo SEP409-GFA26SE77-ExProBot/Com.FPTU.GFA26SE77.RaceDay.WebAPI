@@ -36,7 +36,7 @@ public sealed class EventRegistration : AggregateRoot
     public DateTime? ClaimSentAtUtc { get; private set; }
     public DateTime? ClaimRetryAtUtc { get; private set; }
     public bool TicketSuspended { get; private set; }
-    /// <summary>VĐV bấm «Kích hoạt vé» lúc nào; null = chưa kích hoạt nên chưa có QR.</summary>
+    /// <summary>VĐV bấm «Tôi muốn check-in» lúc nào; null = chưa bấm nên chưa có QR.</summary>
     public DateTime? TicketActivatedAtUtc { get; private set; }
 
     public Guid? RunnerUserId => RequiresTicketClaim ? ParticipantUserId : UserId;
@@ -44,8 +44,13 @@ public sealed class EventRegistration : AggregateRoot
     public Guid? AttendanceByUserId => CheckedInByUserId;
     public bool CanReceiveTicket => Status is RegistrationStatus.PendingApproval or RegistrationStatus.Confirmed;
     public bool IsTicketActivated => TicketActivatedAtUtc.HasValue;
-    /// <summary>Vé đã duyệt, có BIB, đã có người nhận (vé nhóm) và chưa kích hoạt.</summary>
-    public bool CanActivateTicket => !IsTicketActivated && Status == RegistrationStatus.Confirmed
+    /// <summary>
+    /// QR check-in chỉ dành cho tài khoản chính chủ. Vé đăng ký hộ kiểu cũ nằm trong tài khoản trưởng nhóm nên không có QR:
+    /// trưởng nhóm xem được BIB, còn VĐV check-in bằng CCCD/BIB tại quầy.
+    /// </summary>
+    public bool IsHeldByRunner => RequiresTicketClaim ? ParticipantUserId.HasValue : !IsProxy;
+    /// <summary>Vé đã duyệt, có BIB, thuộc tài khoản chính chủ và VĐV chưa bấm «Tôi muốn check-in».</summary>
+    public bool CanActivateTicket => !IsTicketActivated && IsHeldByRunner && Status == RegistrationStatus.Confirmed
         && !string.IsNullOrWhiteSpace(BibNumber) && (!RequiresTicketClaim || CanUseClaimedTicket);
     public bool CanUseClaimedTicket => !TicketSuspended && ParticipantUserId.HasValue;
 
@@ -83,16 +88,18 @@ public sealed class EventRegistration : AggregateRoot
     }
 
     /// <summary>
-    /// VĐV kích hoạt vé để sinh QR check-in. Ghi một lần, không hoàn tác; gọi lại trả false và giữ mốc đầu tiên.
+    /// VĐV bấm «Tôi muốn check-in» để sinh QR. Ghi một lần, không hoàn tác; gọi lại trả false và giữ mốc đầu tiên.
     /// </summary>
     public bool ActivateTicket(Guid runnerUserId, DateTime now)
     {
         if (runnerUserId == Guid.Empty || runnerUserId != RunnerUserId)
-            throw new DomainException("Chỉ người giữ vé mới được kích hoạt vé.");
+            throw new DomainException("Chỉ chủ vé mới lấy được mã QR check-in.");
+        if (!IsHeldByRunner)
+            throw new DomainException("Không thể check-in giùm vé đăng ký hộ. VĐV đưa CCCD tại quầy để nhân viên tra cứu.");
         if (TicketSuspended)
             throw new DomainException("Vé đang bị tạm khóa. Vui lòng liên hệ BTC.");
         if (Status != RegistrationStatus.Confirmed || string.IsNullOrWhiteSpace(BibNumber))
-            throw new DomainException("Chỉ kích hoạt được vé đã duyệt và có số BIB.");
+            throw new DomainException("Chỉ vé đã duyệt và có số BIB mới lấy được mã QR check-in.");
         if (IsTicketActivated) return false;
         TicketActivatedAtUtc = now;
         Touch();

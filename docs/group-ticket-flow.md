@@ -120,7 +120,8 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 - **Vé của tôi:** `GET /api/v1/event/registrations/mine`; lấy chi tiết bằng `GET /api/v1/event/registrations/{registrationId}`.
 - **Nhóm tôi quản lý:** `GET /api/v1/event/registration-groups/mine`; chỉ trả nhóm thuộc người gọi có vé theo luồng mới.
-- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB, giải chưa bị hủy và VĐV đã bấm «Kích hoạt vé» (`POST /api/v1/event/registrations/{registrationId}/activate-ticket`). Quét QR của vé chưa kích hoạt trả `code = TICKET_NOT_ACTIVATED`. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
+- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB, giải chưa bị hủy và VĐV đã bấm «Tôi muốn check-in» (`POST /api/v1/event/registrations/{registrationId}/activate-ticket`). Quét QR khi VĐV chưa bấm trả `code = TICKET_NOT_ACTIVATED`. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
+- Trưởng nhóm xem được BIB của mọi thành viên nhưng không có QR của họ. Vé đăng ký hộ kiểu cũ (`IsProxy`, không `RequiresTicketClaim`) không có tài khoản chính chủ: không sinh QR, quét QR cũ bị từ chối; staff tra CCCD/BIB của chính VĐV.
 - QR mới chứa `registration_id`, `event_id`, `bib`, `revision`, `sig`; chữ ký ràng buộc thêm người nhận vé. Không lấy `user_id` của người mua để dựng QR mới.
 
 ## 4. Check-in, nhận kit và thi đấu
@@ -129,7 +130,7 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 1. Staff đăng nhập và chọn đúng giải được phân công.
 2. Quét QR cá nhân hoặc tra BIB/CCCD bằng `POST /api/v1/event/check-in/preview`.
-3. Đối chiếu người thực tế với thông tin trả về. Preview chưa ghi nhận có mặt.
+3. Quét QR: client gọi preview rồi gửi luôn `POST /api/v1/event/check-in`, không cần staff bấm xác nhận. Tra BIB/CCCD bằng tay: đối chiếu người thực tế rồi bấm «Xác nhận check-in». Riêng preview không ghi nhận có mặt.
 4. Với vé mới, chỉ cho xác nhận khi `canConfirmPresence = true` và VĐV thực tế có mặt. Body ghi check-in phải có `confirmPresence: true`, không kèm thông tin người nhận hộ.
 5. Server yêu cầu đăng ký `confirmed`, đã liên kết tài khoản, có BIB, vé không bị khóa và giải chưa hủy; sau đó ghi `PresentAtUtc`/`PresentByUserId`.
 6. Quét lại không ghi đè thời điểm có mặt đầu tiên. Chỉ xác nhận người được chọn, không check-in toàn nhóm.
@@ -267,8 +268,8 @@ Tạm khóa dùng `{ "reason": "Đang đối chiếu quyền sở hữu vé." }`
 | UserWeb | Mở `/claim-ticket#<token>`, đăng ký/xác minh OTP/đăng nhập và nhận vé trong web. |
 | RunnerMobile | Có “Nhận vé từ email” để dán link và làm luồng trong app, OTP 6 ô; có “Nhóm tôi quản lý”. Nhận trên web xong thì đăng nhập cùng tài khoản trong app sẽ thấy vé, không phải claim lại. |
 | Android App Links | App đã có phần nhận link. Mở thẳng app từ email còn phụ thuộc domain được cấu hình và xác minh liên kết Android; không giả định mọi URL web/local sẽ tự mở app. |
-| StaffMobile | Tra cứu/đối chiếu, xác nhận có mặt từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
-| AdminWeb | Tra cứu/đối chiếu, xác nhận check-in rồi mới phát kit; không có form nhận hộ hoặc lý do ngoại lệ ngoài giờ. |
+| StaffMobile | Quét QR là check-in luôn; tra BIB/CCCD thì đối chiếu rồi xác nhận từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
+| AdminWeb | Quét QR là check-in luôn; tra CCCD thì đối chiếu rồi xác nhận. Check-in xong mới phát kit; không có form nhận hộ hoặc lý do ngoại lệ ngoài giờ. |
 
 Hai cấu hình nhận vé của WebAPI:
 

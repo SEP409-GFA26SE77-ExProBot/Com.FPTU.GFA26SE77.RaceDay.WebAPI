@@ -583,6 +583,28 @@ public class CheckInWorkflowTests
         Assert.Null(reg.TicketActivatedAtUtc);
     }
 
+    [Fact]
+    public async Task Group_leader_sees_a_proxy_bib_but_cannot_check_that_runner_in_with_a_qr()
+    {
+        var h = new Harness();
+        var reg = h.Registration;
+        reg.ActivateTicket(reg.UserId, DateTime.UtcNow); // legacy ticket: activated before proxies lost their QR
+        typeof(EventRegistration).GetProperty(nameof(EventRegistration.IsProxy))!.SetValue(reg, true);
+
+        var ticket = RegistrationDtoMapper.ToDto(reg, h.Race, h.Distance);
+        Assert.Equal("21K0001", ticket.BibNumber);
+        Assert.Null(ticket.QrPayload);
+        Assert.False(ticket.CanActivateTicket);
+        Assert.Throws<DomainException>(() => reg.ActivateTicket(reg.UserId, DateTime.UtcNow));
+
+        var qr = JsonSerializer.Serialize(TicketQr.Payload(reg, h.Distance));
+        await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(new(h.Race.Id, null, qr), default));
+        Assert.Null(reg.CheckedInAtUtc);
+
+        await h.CheckIn.Handle(new(h.Race.Id, "21K0001", null), default); // staff looks the runner up
+        Assert.NotNull(reg.CheckedInAtUtc);
+    }
+
     public static TheoryData<string> BadTicketQrs => new()
     {
         "unsigned",

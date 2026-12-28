@@ -45,7 +45,7 @@ public static class RegistrationTimelineSteps
     public const string Registered = "Registered";
     public const string Paid = "Paid";
     public const string Confirmed = "Confirmed";
-    /// <summary>Runner pressed «Kích hoạt vé»: the check-in QR exists from here on.</summary>
+    /// <summary>Runner pressed «Tôi muốn check-in»: the check-in QR exists from here on.</summary>
     public const string TicketActivated = "TicketActivated";
     public const string Rejected = "Rejected";
     public const string Cancelled = "Cancelled";
