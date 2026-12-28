@@ -435,10 +435,10 @@ public static class EventModule
 
         organizerApi.MapPut("/{eventId:guid}/apparel", async (
             Guid eventId, ReplaceEventApparelRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib), ct)))
+            Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib, body.ShirtSizes), ct)))
             .WithSummary("Thay thế cấu hình mẫu áo, size áo và mẫu BIB")
             .WithDescription("Body gồm shirt (name, description, imageUrl = ảnh áo 2 mặt, sizeChartImageUrl = ảnh bảng size) "
-                + "và bib (name, description, imageUrl). Ảnh tải lên R2 qua POST /organizer/{eventId}/apparel/images; DB chỉ lưu URL.")
+                + "và bib (name, description, imageUrl), shirtSizes (1–20 size cho VĐV chọn, mỗi size ≤ 20 ký tự; bỏ trống = giữ nguyên). Ảnh tải lên R2 qua POST /organizer/{eventId}/apparel/images; DB chỉ lưu URL.")
             .Accepts<ReplaceEventApparelRequest>("application/json")
             .Produces<EventApparelDto>();
 
@@ -1576,7 +1576,8 @@ public static class EventModule
 
     private sealed record ReplaceEventApparelRequest(
         EventShirtDesignDto? Shirt,
-        EventBibDesignDto? Bib);
+        EventBibDesignDto? Bib,
+        IReadOnlyList<string>? ShirtSizes = null);
 
     private sealed record CreateRegistrationRequest(
         Guid DistanceId,

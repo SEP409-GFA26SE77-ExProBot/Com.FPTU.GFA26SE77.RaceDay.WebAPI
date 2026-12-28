@@ -23,14 +23,53 @@ public sealed record EventBibDesignDto(
     string? Description,
     string? ImageUrl);
 
+/// <summary>ShirtSizes: các size áo BTC cho VĐV chọn khi đăng ký. Null = BTC chưa cấu hình (form dùng bộ size mặc định).</summary>
 public sealed record EventApparelDto(
     Guid EventId,
     EventShirtDesignDto? Shirt,
-    EventBibDesignDto? Bib);
+    EventBibDesignDto? Bib,
+    IReadOnlyList<string>? ShirtSizes = null);
 
 internal sealed record StoredEventApparel(
     EventShirtDesignDto? Shirt,
-    EventBibDesignDto? Bib);
+    EventBibDesignDto? Bib,
+    IReadOnlyList<string>? ShirtSizes = null);
+
+/// <summary>Size áo theo giải: chuẩn hoá khi BTC lưu và kiểm tra khi VĐV đăng ký.</summary>
+public static class EventShirtSizes
+{
+    /// <summary>Bằng giới hạn cột ShirtSize của đơn đăng ký.</summary>
+    public const int MaxLabelLength = 20;
+    public const int MaxCount = 20;
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    internal static IReadOnlyList<string>? Normalize(IReadOnlyList<string>? sizes)
+        => sizes?.Select(size => size.Trim()).ToArray();
+
+    /// <summary>
+    /// Trả về size đúng nhãn BTC đã đặt. Không chọn size thì hợp lệ; giải chưa cấu hình size thì nhận mọi giá trị.
+    /// currentSize: size đã có trên đơn cũ, được giữ lại dù BTC đã bỏ size đó.
+    /// </summary>
+    public static string? Resolve(RaceEvent race, string? size, string? currentSize = null)
+    {
+        var picked = size?.Trim();
+        if (string.IsNullOrEmpty(picked))
+        {
+            return null;
+        }
+
+        var allowed = JsonSerializer.Deserialize<StoredEventApparel>(race.ApparelJson, JsonOptions)?.ShirtSizes;
+        if (allowed is null || string.Equals(picked, currentSize?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return picked;
+        }
+
+        return allowed.FirstOrDefault(x => string.Equals(x, picked, StringComparison.OrdinalIgnoreCase))
+            ?? throw new DomainException(
+                $"Giải không có size áo «{picked}». Vui lòng chọn một trong các size: {string.Join(", ", allowed)}.");
+    }
+}
 
 public sealed record GetPublicEventApparelQuery(Guid EventId) : IRequest<EventApparelDto>;
 
@@ -60,7 +99,7 @@ public sealed class GetPublicEventApparelQueryHandler(
         var apparel = JsonSerializer.Deserialize<StoredEventApparel>(race.ApparelJson, JsonOptions)
             ?? throw new DomainException("Cấu hình apparel của giải không hợp lệ.");
 
-        return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib);
+        return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib, apparel.ShirtSizes);
     }
 }
 
@@ -89,14 +128,15 @@ public sealed class GetEventApparelQueryHandler(
         var apparel = JsonSerializer.Deserialize<StoredEventApparel>(race.ApparelJson, JsonOptions)
             ?? throw new DomainException("Cấu hình apparel của giải không hợp lệ.");
 
-        return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib);
+        return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib, apparel.ShirtSizes);
     }
 }
 
 public sealed record ReplaceEventApparelCommand(
     Guid EventId,
     EventShirtDesignDto? Shirt,
-    EventBibDesignDto? Bib) : IRequest<EventApparelDto>;
+    EventBibDesignDto? Bib,
+    IReadOnlyList<string>? ShirtSizes = null) : IRequest<EventApparelDto>;
 
 public sealed class ReplaceEventApparelCommandValidator
     : AbstractValidator<ReplaceEventApparelCommand>
@@ -128,6 +168,19 @@ public sealed class ReplaceEventApparelCommandValidator
                 .When(x => !string.IsNullOrWhiteSpace(x.Bib!.ImageUrl))
                 .WithMessage("Ảnh BIB phải là URL http/https hợp lệ.");
         });
+
+        When(x => x.ShirtSizes is not null, () =>
+        {
+            RuleFor(x => x.ShirtSizes!).Cascade(CascadeMode.Stop)
+                .Must(sizes => sizes.Count is >= 1 and <= EventShirtSizes.MaxCount)
+                .WithMessage($"Cần chọn từ 1 đến {EventShirtSizes.MaxCount} size áo.")
+                .Must(sizes => sizes.All(size => !string.IsNullOrWhiteSpace(size)
+                    && size.Trim().Length <= EventShirtSizes.MaxLabelLength))
+                .WithMessage($"Tên size áo không được trống và tối đa {EventShirtSizes.MaxLabelLength} ký tự.")
+                .Must(sizes => sizes.Select(size => size.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Count() == sizes.Count)
+                .WithMessage("Các size áo không được trùng nhau.");
+        });
     }
 
     private static bool IsWebUrl(string? value)
@@ -157,7 +210,10 @@ public sealed class ReplaceEventApparelCommandHandler(
             throw new DomainException("Bạn không phải chủ giải này.");
         }
 
-        var apparel = new StoredEventApparel(request.Shirt, request.Bib);
+        // Client cũ không gửi shirtSizes: giữ danh sách size đang lưu.
+        var shirtSizes = EventShirtSizes.Normalize(request.ShirtSizes)
+            ?? JsonSerializer.Deserialize<StoredEventApparel>(race.ApparelJson, JsonOptions)?.ShirtSizes;
+        var apparel = new StoredEventApparel(request.Shirt, request.Bib, shirtSizes);
         race.SetApparelJson(JsonSerializer.Serialize(apparel, JsonOptions));
 
         events.Update(race);
@@ -165,7 +221,7 @@ public sealed class ReplaceEventApparelCommandHandler(
         await EventAudit.PublishAsync(eventBus, EventAudit.ApparelConfigUpdated, userId,
             "RaceEvent", race.Id, apparel, cancellationToken);
 
-        return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib);
+        return new EventApparelDto(race.Id, apparel.Shirt, apparel.Bib, apparel.ShirtSizes);
     }
 }
 
