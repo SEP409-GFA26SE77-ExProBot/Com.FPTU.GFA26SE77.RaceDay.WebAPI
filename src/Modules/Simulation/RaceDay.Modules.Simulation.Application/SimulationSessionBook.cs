@@ -28,6 +28,7 @@ public sealed partial class SimulationSessionBook
         "Không đọc được thông tin check-in. Không bắt đầu giả lập.";
     public const string AutomaticDnsReason =
         "CheckInOnly: VĐV chưa check-in khi giả lập bắt đầu.";
+    private const string CreationDnsReason = "Chưa check-in khi tạo lượt.";
     public const string LateCheckInSkipReason =
         "VĐV đã check-in sau khi giả lập bắt đầu. Không ghi DNS tự động.";
 
@@ -88,7 +89,16 @@ public sealed partial class SimulationSessionBook
         string? mode = null)
     {
         var parsed = SimulationModes.Parse(mode);
+        if (ActiveRunId(eventId, distanceId) is { } activeId && SnapshotOf(activeId) is { } active)
+        {
+            return active;
+        }
+
         var field = await _fields.LoadAsync(eventId, distanceId, cancellationToken);
+        var selected = Select(field, runnerCount, parsed);
+        var attendance = parsed == SimulationMode.CheckInAtCreation
+            ? await ReadAttendanceAsync(selected.Select(a => a.RegistrationId), requireComplete: true, cancellationToken)
+            : null;
         SimulationSnapshotDto snapshot;
         var created = false;
         lock (_slots)
@@ -101,9 +111,12 @@ public sealed partial class SimulationSessionBook
                 }
             }
 
-            var selected = Select(field, runnerCount, parsed);
             var session = Session.Create(
                 field, selected, seed ?? Random.Shared.Next(1, int.MaxValue), UtcNow(), parsed);
+            if (attendance is not null)
+            {
+                FreezeAttendance(session, attendance);
+            }
 
             _bySlot[(eventId, distanceId)] = session;
             _byRun[session.RunId] = session;
@@ -181,7 +194,7 @@ public sealed partial class SimulationSessionBook
                 var previous = session.Engine.Phase;
                 if (session.Mode == SimulationMode.CheckInOnly)
                 {
-                    ApplyCheckInOnlyStart(session, attendance!);
+                    FreezeAttendance(session, attendance!);
                 }
 
                 session.Engine.Start();
@@ -238,7 +251,11 @@ public sealed partial class SimulationSessionBook
         }, cancellationToken);
 
     public Task<SimulationSnapshotDto> DnfAsync(Guid runId, Guid registrationId, CancellationToken cancellationToken = default)
-        => MutateAsync(runId, session => session.Engine.MarkDnf(registrationId), cancellationToken);
+        => MutateAsync(runId, session =>
+        {
+            EnsureNotAutomaticDns(session, registrationId);
+            session.Engine.MarkDnf(registrationId);
+        }, cancellationToken);
 
     public Task<SimulationSnapshotDto> AssignChipAsync(
         Guid runId,
@@ -295,13 +312,20 @@ public sealed partial class SimulationSessionBook
                     EnsureCanDiscard(session, confirmDiscard);
                     var previousId = session.RunId;
                     var previousGeneration = session.Generation;
+                    var attendance = session.Mode == SimulationMode.CheckInAtCreation
+                        ? new Dictionary<Guid, bool>(session.Attendance) : null;
+                    var automaticDnsAtUtc = session.AutomaticDnsAtUtc;
                     session.ReplaceEngine(session.Seed, session.Athletes, session.DistanceKm, session.Checkpoints, UtcNow());
+                    if (attendance is not null)
+                    {
+                        FreezeAttendance(session, attendance);
+                        session.AutomaticDnsAtUtc = automaticDnsAtUtc;
+                    }
                     session.PlaybackRate = InitialPlaybackRate;
                     session.Committed.Clear();
                     session.Unresolved.Clear();
                     session.CommitState = "Idle";
                     session.Decisions.Clear();
-                    session.ClearAutomaticDns();
                     _byRun.Remove(previousId);
                     _byRun[session.RunId] = session;
                     snapshot = Build(session);
@@ -347,6 +371,11 @@ public sealed partial class SimulationSessionBook
             }
 
             var field = await _fields.LoadAsync(session.EventId, session.DistanceId, cancellationToken);
+            var nextMode = mode is null ? session.Mode : SimulationModes.Parse(mode);
+            var selected = Select(field, runnerCount, nextMode);
+            var attendance = nextMode == SimulationMode.CheckInAtCreation
+                ? await ReadAttendanceAsync(selected.Select(a => a.RegistrationId), requireComplete: true, cancellationToken)
+                : null;
             SimulationSnapshotDto snapshot;
             SimulationRunReplacedDto replaced;
             lock (_slots)
@@ -359,9 +388,6 @@ public sealed partial class SimulationSessionBook
                     }
 
                     EnsureCanDiscard(session, confirmDiscard);
-                    var nextMode = mode is null ? session.Mode : SimulationModes.Parse(mode);
-                    var selected = Select(field, runnerCount, nextMode);
-
                     var previousId = session.RunId;
                     var previousGeneration = session.Generation;
                     session.Title = field.Title;
@@ -376,7 +402,10 @@ public sealed partial class SimulationSessionBook
                     session.Unresolved.Clear();
                     session.CommitState = "Idle";
                     session.Decisions.Clear();
-                    session.ClearAutomaticDns();
+                    if (attendance is not null)
+                    {
+                        FreezeAttendance(session, attendance);
+                    }
                     _byRun.Remove(previousId);
                     _byRun[session.RunId] = session;
                     snapshot = Build(session);
@@ -687,7 +716,7 @@ public sealed partial class SimulationSessionBook
             throw new DomainException("Không có VĐV hợp lệ (confirmed, có BIB, chưa xuất phát, chưa có kết quả).");
         }
 
-        if (mode == SimulationMode.CheckInOnly)
+        if (mode != SimulationMode.Standard)
         {
             if (eligible.Count > MaxAthletes)
             {
@@ -749,7 +778,7 @@ public sealed partial class SimulationSessionBook
             return new SimulationStatusDraft(
                 session.RunId,
                 "DNS",
-                AutomaticDnsReason,
+                session.Mode == SimulationMode.CheckInAtCreation ? CreationDnsReason : AutomaticDnsReason,
                 Guid.Empty,
                 start?.Id ?? "start",
                 DateTime.SpecifyKind(session.AutomaticDnsAtUtc ?? DateTime.UtcNow, DateTimeKind.Utc),
@@ -848,7 +877,8 @@ public sealed partial class SimulationSessionBook
                 progress.NextCheckpointId,
                 session.Attendance.TryGetValue(athlete.RegistrationId, out var checkedIn) && checkedIn,
                 true,
-                null,
+                session.Mode == SimulationMode.CheckInAtCreation && session.AutoDnsIds.Contains(athlete.RegistrationId)
+                    ? CreationDnsReason : null,
                 session.AutoDnsIds.Contains(athlete.RegistrationId),
                 athlete.Motion.ToString());
         }).ToList();
@@ -990,7 +1020,7 @@ public sealed partial class SimulationSessionBook
         }
     }
 
-    public SimulationParticipantPageDto ListParticipants(Guid runId, int page, int pageSize)
+    public SimulationParticipantPageDto ListParticipants(Guid runId, int page, int pageSize, bool excludedOnly = false)
     {
         var session = Find(runId);
         lock (session.Gate)
@@ -998,9 +1028,9 @@ public sealed partial class SimulationSessionBook
             EnsureCurrent(session, runId);
             var counts = CountSession(session);
             var items = session.Participants
+                .Where(row => !excludedOnly || row.ReadOnly || !row.Eligible)
                 .OrderBy(row => row.Bib, StringComparer.Ordinal)
                 .ThenBy(row => row.RegistrationId)
-                .Select(row => ToParticipantDto(session, row))
                 .ToList();
             var p = page < 1 ? 1 : page;
             var size = pageSize < 1 ? 20 : Math.Min(pageSize, 100);
@@ -1016,23 +1046,30 @@ public sealed partial class SimulationSessionBook
                 counts.EligibleRunners,
                 counts.Excluded,
                 counts.AutomaticDns,
-                items.Skip((p - 1) * size).Take(size).ToList());
+                items.Skip((p - 1) * size).Take(size).Select(row => ToParticipantDto(session, row)).ToList());
         }
     }
 
     private async Task<Dictionary<Guid, bool>> RefreshAttendanceAsync(Session session, CancellationToken cancellationToken)
     {
-        if (_attendance is null)
-        {
-            throw new DomainException(AttendanceRefreshFailedMessage);
-        }
-
         List<Guid> ids;
         lock (session.Gate)
         {
             ids = session.RosterIds.Concat(session.Participants.Select(row => row.RegistrationId)).Distinct().ToList();
         }
 
+        return await ReadAttendanceAsync(ids, requireComplete: false, cancellationToken);
+    }
+
+    private async Task<Dictionary<Guid, bool>> ReadAttendanceAsync(
+        IEnumerable<Guid> registrationIds, bool requireComplete, CancellationToken cancellationToken)
+    {
+        if (_attendance is null)
+        {
+            throw new DomainException(AttendanceRefreshFailedMessage);
+        }
+
+        var ids = registrationIds.ToList();
         IReadOnlyList<SimulationAttendanceState> rows;
         try
         {
@@ -1047,22 +1084,24 @@ public sealed partial class SimulationSessionBook
             throw new DomainException(AttendanceRefreshFailedMessage);
         }
 
-        var map = ids.ToDictionary(id => id, _ => false);
+        var map = new Dictionary<Guid, bool>();
         foreach (var row in rows)
         {
             map[row.RegistrationId] = row.IsCheckedIn;
         }
 
-        if (rows.Count < ids.Count && ids.Any(id => rows.All(row => row.RegistrationId != id)))
+        foreach (var id in ids)
         {
-            // Missing rows are treated as not checked in only when the query succeeded and returned a partial set
-            // for unknown ids. A failed query never reaches here.
+            if (map.TryAdd(id, false) && requireComplete)
+            {
+                throw new DomainException("Thiếu thông tin check-in. Vui lòng tạo lượt lại.");
+            }
         }
 
         return map;
     }
 
-    private void ApplyCheckInOnlyStart(Session session, Dictionary<Guid, bool> attendance)
+    private void FreezeAttendance(Session session, Dictionary<Guid, bool> attendance)
     {
         session.Attendance.Clear();
         foreach (var pair in attendance)
@@ -1071,7 +1110,7 @@ public sealed partial class SimulationSessionBook
         }
 
         session.Participants = session.Participants
-            .Select(row => row with { IsCheckedIn = attendance.TryGetValue(row.RegistrationId, out var present) && present })
+            .Select(row => row with { IsCheckedIn = attendance.GetValueOrDefault(row.RegistrationId, row.IsCheckedIn) })
             .ToList();
 
         session.AutoDnsIds.Clear();
@@ -1104,7 +1143,7 @@ public sealed partial class SimulationSessionBook
         IReadOnlyList<SimulationAthleteSeed> selected,
         SimulationMode mode)
     {
-        if (mode == SimulationMode.CheckInOnly && field.Participants.Count > 0)
+        if (mode != SimulationMode.Standard && field.Participants.Count > 0)
         {
             return field.Participants;
         }
@@ -1116,7 +1155,7 @@ public sealed partial class SimulationSessionBook
     private static (int Total, int CheckedIn, int NotCheckedIn, int EligibleRunners, int Excluded, int AutomaticDns)
         CountField(SimulationField field, SimulationMode mode)
     {
-        if (mode != SimulationMode.CheckInOnly)
+        if (mode == SimulationMode.Standard)
         {
             var eligible = field.Eligible.Count;
             return (eligible, 0, 0, eligible, 0, 0);
@@ -1137,7 +1176,7 @@ public sealed partial class SimulationSessionBook
         CountSession(Session session)
     {
         var participants = session.Participants;
-        if (session.Mode != SimulationMode.CheckInOnly)
+        if (session.Mode == SimulationMode.Standard)
         {
             var eligible = session.Athletes.Count;
             return (eligible, 0, 0, eligible, 0, 0);
@@ -1157,15 +1196,15 @@ public sealed partial class SimulationSessionBook
     private static SimulationParticipantDto ToParticipantDto(Session session, SimulationParticipantSeed row)
     {
         var autoDns = session.AutoDnsIds.Contains(row.RegistrationId);
-        var athlete = session.Engine.Capture().Athletes.FirstOrDefault(item => item.RegistrationId == row.RegistrationId);
-        var status = autoDns ? "Dns" : athlete?.Motion.ToString() ?? (row.ReadOnly ? "ReadOnly" : "Ready");
+        var status = autoDns ? "Dns" : row.ReadOnly ? "ReadOnly" : session.Engine.Capture().Athletes
+            .FirstOrDefault(item => item.RegistrationId == row.RegistrationId)?.Motion.ToString() ?? "Ready";
         return new SimulationParticipantDto(
             row.RegistrationId,
             row.Bib,
             row.FullName,
             row.IsCheckedIn,
             row.Eligible && !row.ReadOnly,
-            row.ExclusionReason,
+            autoDns && session.Mode == SimulationMode.CheckInAtCreation ? CreationDnsReason : row.ExclusionReason,
             autoDns,
             status,
             row.ReadOnly || !row.Eligible);

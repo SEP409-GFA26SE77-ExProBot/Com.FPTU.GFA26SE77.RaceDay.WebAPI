@@ -1,7 +1,10 @@
 using System.Globalization;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Contracts.Simulation;
+using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Application.Time;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.KitPickup;
@@ -40,7 +43,12 @@ public sealed class GetKitPickupQueryHandler(
         }
 
         var full = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken) ?? race;
-        var window = KitPickupPolicy.Resolve(full);
+        return Describe(full);
+    }
+
+    internal static KitPickupInfoDto Describe(RaceEvent race)
+    {
+        var window = KitPickupPolicy.Resolve(race);
         return new KitPickupInfoDto(
             window.OpensAtUtc,
             window.ClosesAtUtc,
@@ -48,8 +56,43 @@ public sealed class GetKitPickupQueryHandler(
             KitPickupPolicy.ToLocalText(window.ClosesAtUtc),
             window.Location,
             window.IsDefault,
-            full.KitPickupOpensAt?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture),
-            full.KitPickupClosesAt?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture));
+            race.KitPickupOpensAt?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture),
+            race.KitPickupClosesAt?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture));
+    }
+}
+
+public sealed record OpenSimulationRunnerCheckInCommand(Guid EventId) : IRequest<KitPickupInfoDto>;
+
+public sealed class OpenSimulationRunnerCheckInCommandHandler(
+    IRaceEventRepository events,
+    IEventUnitOfWork unitOfWork,
+    ICurrentUserAccessor currentUser,
+    ISimulationDemoGate gate,
+    TimeProvider clock) : IRequestHandler<OpenSimulationRunnerCheckInCommand, KitPickupInfoDto>
+{
+    public async Task<KitPickupInfoDto> Handle(OpenSimulationRunnerCheckInCommand request, CancellationToken cancellationToken)
+    {
+        if (!gate.Enabled)
+            throw new DomainException("Mô phỏng chưa được bật trên máy chủ.");
+
+        var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
+            ?? throw new DomainException("Không tìm thấy giải.");
+        if (race.OrganizerUserId != currentUser.UserId)
+            throw new DomainException("Bạn không phải chủ giải này.");
+        if (race.Status is RaceEventStatus.Completed or RaceEventStatus.Cancelled or RaceEventStatus.Suspended)
+            throw new DomainException("Giải đã kết thúc, bị huỷ hoặc bị đình chỉ: không mở được check-in.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var window = KitPickupPolicy.Resolve(race);
+        if (window.ClosesAtUtc.HasValue && window.Contains(now))
+            return GetKitPickupQueryHandler.Describe(race);
+
+        var localNow = TimeZoneInfo.ConvertTimeFromUtc(now, RaceLocalTime.Zone);
+        var opens = localNow.AddTicks(-(localNow.Ticks % TimeSpan.TicksPerMinute));
+        race.SetKitPickup(opens, opens.AddHours(1), race.KitPickupLocation);
+        events.Update(race);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        return GetKitPickupQueryHandler.Describe(race);
     }
 }
 

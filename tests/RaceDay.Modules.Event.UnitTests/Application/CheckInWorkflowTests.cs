@@ -5,6 +5,7 @@ using NSubstitute;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Application.Registrations;
+using RaceDay.Modules.Event.Contracts.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -16,6 +17,75 @@ namespace RaceDay.Modules.Event.UnitTests.Application;
 [Trait("Workflow", "WF-02")]
 public class CheckInWorkflowTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Simulation_opens_the_shared_runner_window_and_staff_can_check_in(bool configured)
+    {
+        var h = new Harness();
+        var now = DateTime.UtcNow;
+        var local = TimeZoneInfo.ConvertTimeFromUtc(now, RaceLocalTime.Zone);
+        if (configured)
+            h.Race.SetKitPickup(local.AddHours(-2), local.AddHours(-1), "Kit desk");
+        else
+            h.Race.RescheduleDistanceStart(h.Distance.Id, DateOnly.FromDateTime(local.AddDays(2)), new TimeOnly(8, 0));
+        var date = h.Race.EventDate;
+        var start = h.Distance.StartAt;
+        var gate = Substitute.For<ISimulationDemoGate>();
+        gate.Enabled.Returns(true);
+        var handler = new OpenSimulationRunnerCheckInCommandHandler(h.Events, h.UnitOfWork, h.Current, gate, new CheckInClock(now));
+        var action = new OpenSimulationRunnerCheckInCommand(h.Race.Id);
+
+        var opened = await handler.Handle(action, default);
+        Assert.True(KitPickupPolicy.Resolve(h.Race).Contains(now));
+        Assert.Equal(TimeSpan.FromHours(1), opened.ClosesAtUtc - opened.OpensAtUtc);
+        Assert.Equal(configured ? "Kit desk" : null, opened.Location);
+        Assert.Equal(date, h.Race.EventDate);
+        Assert.Equal(start, h.Distance.StartAt);
+        Assert.Equal(opened, await handler.Handle(action, default));
+        h.Events.Received(1).Update(h.Race);
+
+        var staffId = Guid.NewGuid();
+        h.Current.UserId.Returns(staffId);
+        h.Staff.ExistsActiveStaffUserAsync(h.Race.Id, staffId, default).Returns(true);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(action, default));
+        await h.CheckIn.Handle(new CheckInRegistrationCommand(h.Race.Id, Bib: "21K0001", QrPayload: null), default);
+        Assert.NotNull(h.Registration.CheckedInAtUtc);
+
+        h.Current.UserId.Returns(h.OrganizerId);
+        gate.Enabled.Returns(false);
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(action, default));
+        h.Events.Received(1).Update(h.Race);
+    }
+
+    private sealed class CheckInClock(DateTime now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Fact]
+    public async Task Simulation_runner_window_crosses_midnight_without_changing_other_distance_times()
+    {
+        var h = new Harness();
+        var date = new DateOnly(2026, 12, 14);
+        var another = EventDistance.Create(h.Race.Id, "10 km", 10, 10, 500_000, type: "10K");
+        h.Race.ReplaceDistances([h.Distance, another]);
+        h.Race.RescheduleDistanceStart(h.Distance.Id, date, new TimeOnly(8, 0));
+        h.Race.RescheduleDistanceStart(another.Id, date, new TimeOnly(9, 0));
+        var gate = Substitute.For<ISimulationDemoGate>();
+        gate.Enabled.Returns(true);
+        var utcNow = RaceLocalTime.ToUtc(date, new TimeOnly(23, 40));
+        var handler = new OpenSimulationRunnerCheckInCommandHandler(h.Events, h.UnitOfWork, h.Current, gate, new CheckInClock(utcNow));
+
+        var opened = await handler.Handle(new OpenSimulationRunnerCheckInCommand(h.Race.Id), default);
+
+        Assert.Equal("2026-12-14T23:40", opened.OpensAtLocal);
+        Assert.Equal("2026-12-15T00:40", opened.ClosesAtLocal);
+        Assert.Equal(date, h.Race.EventDate);
+        Assert.Equal(new TimeOnly(8, 0), h.Distance.StartAt);
+        Assert.Equal(new TimeOnly(9, 0), another.StartAt);
+    }
+
     [Fact]
     public async Task Email_check_in_uses_the_shared_window_timestamp_and_kit_sequence()
     {

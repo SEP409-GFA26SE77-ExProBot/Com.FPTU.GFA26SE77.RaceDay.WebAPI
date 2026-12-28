@@ -98,7 +98,7 @@ public sealed class EfSimulationStatusWriter(
     }
 
     public const string LateCheckInSkipReason =
-        "VĐV đã check-in sau khi giả lập bắt đầu. Không ghi DNS tự động.";
+        "VĐV đã check-in sau khi chốt danh sách. Không ghi DNS tự động.";
 
     private static bool IsCheckedIn(EventRegistration row)
         => row.AttendanceAtUtc is not null;

@@ -124,13 +124,14 @@ public static class SimulationModule
             Guid runId,
             int? page,
             int? pageSize,
+            bool? excludedOnly,
             SimulationSessionBook book,
             ISimulationAuthorizer authorizer,
             CancellationToken ct) =>
         {
             await SimulationAccess.AuthorizeAsync(book, authorizer, runId, ct);
             var (p, size) = NormalizePage(page, pageSize);
-            return Results.Ok(book.ListParticipants(runId, p, size));
+            return Results.Ok(book.ListParticipants(runId, p, size, excludedOnly == true));
         }).WithSummary("Danh sách VĐV của lượt, gồm người chỉ xem. Phân trang, không gửi kèm snapshot 250ms.");
 
         api.MapPost("/runs/{runId:guid}/start", (Guid runId, SimulationSessionBook book, ISimulationAuthorizer authorizer, CancellationToken ct) =>
