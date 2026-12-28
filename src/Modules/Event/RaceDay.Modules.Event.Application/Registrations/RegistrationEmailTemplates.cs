@@ -35,7 +35,7 @@ internal static class RegistrationEmailTemplates
             Thời gian giải: {when}
             Địa điểm: {race.Location}
 
-            Bạn sẽ nhận email vé điện tử (số BIB) ngay khi BTC duyệt, sau đó kích hoạt vé trên RaceDay để lấy QR.
+            Bạn sẽ nhận email vé điện tử (số BIB) ngay khi BTC duyệt, sau đó bấm «Tôi muốn check-in» trên RaceDay để hiện mã QR.
 
             — Đội ngũ RaceDay
             """;
@@ -55,7 +55,7 @@ internal static class RegistrationEmailTemplates
               {Row("Địa điểm", race.Location)}
             </table>
             <p style="color:#64748b;font-size:14px;line-height:1.6;margin:0;">
-              Vé điện tử (số BIB) sẽ được gửi ngay sau khi BTC duyệt hồ sơ. Khi đó bạn kích hoạt vé trên RaceDay để lấy mã QR check-in.
+              Vé điện tử (số BIB) sẽ được gửi ngay sau khi BTC duyệt hồ sơ. Khi đến quầy, bạn bấm «Tôi muốn check-in» trên RaceDay để hiện mã QR.
             </p>
             """);
 
@@ -87,14 +87,14 @@ internal static class RegistrationEmailTemplates
             Ngày giờ: {when}
             Địa điểm: {race.Location}
 
-            KÍCH HOẠT VÉ ĐỂ LẤY MÃ QR
+            CÁCH CHECK-IN
             Vé chưa có mã QR. Mở RaceDay (web hoặc app), vào «Đăng ký của tôi», chọn vé này
-            và bấm «Kích hoạt vé». Nhân viên chỉ quét được QR sau khi bạn kích hoạt.
+            và bấm «Tôi muốn check-in». Mã QR hiện ra để nhân viên quét.
 
             NHẮC HẸN RACE DAY
             - Có mặt trước {checkInHint} để check-in / nhận BIB
             - Mang theo CCCD/CMND khớp hồ sơ đăng ký
-            - Kích hoạt vé trên RaceDay và mang mã QR trên điện thoại
+            - Mang điện thoại, bấm «Tôi muốn check-in» trên RaceDay để hiện mã QR
             - Chuẩn bị trang phục, giày chạy, bình nước
             - Tuân thủ hướng dẫn BTC tại điểm xuất phát
 
@@ -111,10 +111,10 @@ internal static class RegistrationEmailTemplates
             bodyHtml:
             $"""
             <div style="margin:20px 0 8px;padding:16px 18px;border-radius:12px;border:1px solid #fdba74;background:#fff7ed;">
-              <p style="margin:0 0 8px;color:#c2410c;font-size:15px;font-weight:800;">Kích hoạt vé để lấy mã QR</p>
+              <p style="margin:0 0 8px;color:#c2410c;font-size:15px;font-weight:800;">Cách check-in</p>
               <p style="margin:0;color:#334155;font-size:14px;line-height:1.6;">
-                Mở RaceDay (web hoặc app), vào <strong>Đăng ký của tôi</strong>, chọn vé này và bấm <strong>Kích hoạt vé</strong>.
-                Nhân viên chỉ quét được QR sau khi bạn kích hoạt.
+                Mở RaceDay (web hoặc app), vào <strong>Đăng ký của tôi</strong>, chọn vé này và bấm <strong>Tôi muốn check-in</strong>.
+                Mã QR hiện ra để nhân viên quét.
               </p>
             </div>
 
@@ -135,7 +135,7 @@ internal static class RegistrationEmailTemplates
               <ul style="margin:0;padding-left:18px;color:#334155;font-size:14px;line-height:1.7;">
                 <li>Có mặt trước <strong style="color:#ea580c;">{checkInHint}</strong> để check-in / nhận BIB (≥ 90 phút trước xuất phát).</li>
                 <li>Mang theo <strong>CCCD/CMND</strong> khớp thông tin đăng ký.</li>
-                <li><strong>Kích hoạt vé</strong> trên RaceDay và mang mã QR trên điện thoại — chụp màn hình dự phòng.</li>
+                <li>Mang điện thoại, bấm <strong>Tôi muốn check-in</strong> trên RaceDay để hiện mã QR.</li>
                 <li>Chuẩn bị giày chạy, trang phục, bình nước; lắng nghe hướng dẫn BTC tại start line.</li>
                 <li>Giữ an toàn: không đeo tai nghe quá to; tuân thủ cutoff của cự ly.</li>
               </ul>
