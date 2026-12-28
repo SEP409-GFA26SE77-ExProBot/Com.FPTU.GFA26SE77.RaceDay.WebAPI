@@ -14,7 +14,8 @@ public enum SimulationPhase
 public enum SimulationMode
 {
     Standard = 0,
-    CheckInOnly = 1
+    CheckInOnly = 1,
+    CheckInAtCreation = 2
 }
 
 public static class SimulationModes
@@ -40,11 +41,15 @@ public static class SimulationModes
             return SimulationMode.CheckInOnly;
         }
 
+        if (trimmed.Equals(nameof(SimulationMode.CheckInAtCreation), StringComparison.OrdinalIgnoreCase) || trimmed == "2")
+        {
+            return SimulationMode.CheckInAtCreation;
+        }
+
         throw new DomainException("Chế độ giả lập không được hỗ trợ.");
     }
 
-    public static string ToApi(SimulationMode mode)
-        => mode == SimulationMode.CheckInOnly ? CheckInOnlyName : StandardName;
+    public static string ToApi(SimulationMode mode) => mode.ToString();
 }
 
 public enum AthleteMotion

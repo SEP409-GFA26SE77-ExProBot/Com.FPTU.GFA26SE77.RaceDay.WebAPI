@@ -27,6 +27,79 @@ public class SimulationDualModeTests
     }
 
     [Fact]
+    public async Task Creation_mode_freezes_attendance_through_start_and_reset_and_reloads_for_new_run()
+    {
+        var attendance = new MutableAttendance();
+        attendance.Set(_a, true);
+        var field = WithParticipants(CheckInField(),
+        [
+            .. CheckInField().Participants,
+            new SimulationParticipantSeed(_c, "C001", "Chi", true, false, "Đã có kết quả.", true)
+        ]);
+        var (book, _, gateway) = NewBook(attendance, field);
+        var created = await book.CreateAsync(_eventId, _distanceId, null, 42, mode: "CheckInAtCreation");
+        Assert.Equal("Ready", created.Phase);
+        Assert.Equal(1, created.AutomaticDnsCount);
+        Assert.Equal("Chưa check-in khi tạo lượt.", created.Athletes.Single(a => a.RegistrationId == _b).ExclusionReason);
+        Assert.True(Assert.Single(book.ListParticipants(created.RunId, 1, 10, excludedOnly: true).Items).ReadOnly);
+        Assert.Equal(0, gateway.Calls);
+
+        attendance.Set(_b, true);
+        Assert.Equal(created.RunId, (await book.CreateAsync(_eventId, _distanceId, null, null)).RunId);
+        var reset = await book.ResetAsync(created.RunId, confirmDiscard: true);
+        Assert.Equal(1, reset.AutomaticDnsCount);
+        var started = await book.StartAsync(reset.RunId);
+        Assert.Equal("Dns", started.Athletes.Single(a => a.RegistrationId == _b).Motion);
+        await book.AdvanceRunningAsync(60, CancellationToken.None);
+        var finished = book.SnapshotOf(reset.RunId)!;
+        Assert.Equal(_a, Assert.Single(finished.Ranking).RegistrationId);
+        Assert.Empty(finished.Athletes.Single(a => a.RegistrationId == _b).Splits);
+
+        var next = await book.NewRunAsync(reset.RunId, true, null, null);
+        Assert.Equal(0, next.AutomaticDnsCount);
+    }
+
+    [Fact]
+    public async Task Creation_mode_rejects_failed_or_missing_attendance_before_creating_a_run()
+    {
+        var attendance = new MutableAttendance { Fail = true };
+        var (book, _, _) = NewBook(attendance, CheckInField());
+        await Assert.ThrowsAsync<DomainException>(() =>
+            book.CreateAsync(_eventId, _distanceId, null, 42, mode: "CheckInAtCreation"));
+        attendance.Fail = false;
+        attendance.Omit = _b;
+        await Assert.ThrowsAsync<DomainException>(() =>
+            book.CreateAsync(_eventId, _distanceId, null, 42, mode: "CheckInAtCreation"));
+        Assert.Null((await book.PreviewAsync(_eventId, _distanceId)).ActiveRunId);
+
+        attendance.Omit = null;
+        var created = await book.CreateAsync(_eventId, _distanceId, null, 42, mode: "CheckInAtCreation");
+        Assert.Equal(2, created.AutomaticDnsCount);
+        var finished = await book.StartAsync(created.RunId);
+        Assert.Equal("Finished", finished.Phase);
+        Assert.Empty(finished.Ranking);
+    }
+
+    [Fact]
+    public async Task Concurrent_creation_requests_return_the_same_frozen_run()
+    {
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attendance = new MutableAttendance { WaitFor = ready.Task };
+        attendance.Set(_a, true);
+        var (book, _, _) = NewBook(attendance, CheckInField());
+        var first = book.CreateAsync(_eventId, _distanceId, null, 1, mode: "CheckInAtCreation");
+        var second = book.CreateAsync(_eventId, _distanceId, null, 2, mode: "CheckInAtCreation");
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        ready.SetResult();
+
+        var results = await Task.WhenAll(first, second);
+        Assert.Equal(results[0].RunId, results[1].RunId);
+        Assert.Equal(results[0].Seed, results[1].Seed);
+        Assert.All(results, result => Assert.Equal(1, result.AutomaticDnsCount));
+    }
+
+    [Fact]
     public async Task Unsupported_mode_is_rejected()
     {
         var (book, _, _) = NewBook();
@@ -381,10 +454,12 @@ public class SimulationDualModeTests
     {
         private readonly Dictionary<Guid, bool> _rows = [];
         public bool Fail { get; set; }
+        public Guid? Omit { get; set; }
+        public Task WaitFor { get; set; } = Task.CompletedTask;
 
         public void Set(Guid id, bool checkedIn) => _rows[id] = checkedIn;
 
-        public Task<IReadOnlyList<SimulationAttendanceState>> LoadAttendanceAsync(
+        public async Task<IReadOnlyList<SimulationAttendanceState>> LoadAttendanceAsync(
             IReadOnlyCollection<Guid> registrationIds,
             CancellationToken cancellationToken = default)
         {
@@ -393,9 +468,9 @@ public class SimulationDualModeTests
                 throw new InvalidOperationException("db");
             }
 
-            return Task.FromResult<IReadOnlyList<SimulationAttendanceState>>(
-                registrationIds.Select(id => new SimulationAttendanceState(
-                    id, false, _rows.TryGetValue(id, out var present) && present ? DateTime.UtcNow : null, null)).ToList());
+            await WaitFor.WaitAsync(cancellationToken);
+            return registrationIds.Where(id => id != Omit).Select(id => new SimulationAttendanceState(
+                id, false, _rows.TryGetValue(id, out var present) && present ? DateTime.UtcNow : null, null)).ToList();
         }
     }
 

@@ -393,6 +393,11 @@ public static class EventModule
             .WithDescription("Body { opensAt, closesAt, location } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
                 + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát).");
 
+        organizerApi.MapPost("/{eventId:guid}/simulation/open-runner-check-in", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId), ct)))
+            .WithSummary("Mô phỏng: mở khung giờ check-in VĐV cho giải");
+
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
             Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
