@@ -220,6 +220,8 @@ public sealed class CreateRegistrationCommandValidator : AbstractValidator<Creat
         RuleFor(x => x.ShirtColor).MaximumLength(50);
         RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
+        RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
+            .WithMessage(MedicalEligibility.RefusedMessage);
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -244,6 +246,7 @@ public sealed class CreateRegistrationCommandHandler(
             ?? throw new DomainException("Không tìm thấy giải.");
 
         race.EnsureAcceptsRegistration();
+        var shirtSize = EventShirtSizes.Resolve(race, request.ShirtSize);
         var distance = race.GetDistance(request.DistanceId);
         if (!distance.HasAvailableSlot)
         {
@@ -367,7 +370,7 @@ public sealed class CreateRegistrationCommandHandler(
             request.EmergencyName,
             request.EmergencyPhone,
             request.ShirtType,
-            request.ShirtSize,
+            shirtSize,
             request.ShirtColor,
             medicalJson,
             request.HealthCertFileName,
@@ -750,6 +753,8 @@ public sealed class ResubmitRejectedRegistrationCommandValidator
         RuleFor(x => x.ShirtColor).MaximumLength(50);
         RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
+        RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
+            .WithMessage(MedicalEligibility.RefusedMessage);
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -793,6 +798,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
         }
 
+        var shirtSize = EventShirtSizes.Resolve(race, request.ShirtSize, reg.ShirtSize);
         var medicalJson = JsonSerializer.Serialize(request.MedicalCodes ?? Array.Empty<string>());
         reg.UpdateProfileAndResubmit(
             request.FullName,
@@ -807,7 +813,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             request.EmergencyName,
             request.EmergencyPhone,
             request.ShirtType,
-            request.ShirtSize,
+            shirtSize,
             request.ShirtColor,
             medicalJson,
             request.HealthCertFileName,

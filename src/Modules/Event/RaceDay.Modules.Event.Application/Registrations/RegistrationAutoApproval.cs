@@ -11,7 +11,7 @@ namespace RaceDay.Modules.Event.Application.Registrations;
 
 /// <summary>
 /// VĐV tick «không bệnh lý» (hoặc để trống medical) → auto Confirm + cấp BIB sau thanh toán / resubmit.
-/// Có bệnh lý đặc biệt → giữ PendingApproval để BTC duyệt tay.
+/// Đơn mới có bệnh lý bị từ chối từ lúc gửi (<see cref="MedicalEligibility"/>); chỉ đơn cũ còn khai bệnh lý mới giữ PendingApproval để BTC duyệt tay.
 /// </summary>
 internal static class RegistrationAutoApproval
 {
