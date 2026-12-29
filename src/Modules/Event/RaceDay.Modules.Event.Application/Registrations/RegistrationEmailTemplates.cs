@@ -9,8 +9,69 @@ namespace RaceDay.Modules.Event.Application.Registrations;
 /// Email vé / thanh toán — palette khớp FE User (nền sáng + cam RaceDay)
 /// và header gradient giống OTP: #e85d04 → #dc2f02 → #9d0208.
 /// </summary>
-internal static class RegistrationEmailTemplates
+public static class RegistrationEmailTemplates
 {
+    public static EmailMessage TicketClaim(EventRegistration reg, Uri claimLink)
+    {
+        var recipientEmail = reg.RecipientEmailNormalized!;
+        var url = claimLink.AbsoluteUri;
+        var plain =
+            $"""
+            RaceDay — Nhận vé tham dự
+
+            Xin chào {reg.FullName},
+
+            Một vé tham dự đã được đăng ký cho bạn trên RaceDay.
+            Email nhận vé: {recipientEmail}
+
+            Nhận vé RaceDay: {url}
+
+            Đăng nhập hoặc tạo tài khoản bằng email nhận vé ở trên, sau đó xác nhận nhận vé.
+            Sau khi nhận thành công, bạn có thể xem vé trong «Đăng ký của tôi» trên RaceDay.
+
+            Không chia sẻ liên kết nhận vé cho người khác. Nếu bạn không biết về đăng ký này, hãy bỏ qua email.
+
+            — Đội ngũ RaceDay
+            """;
+
+        var html = Wrap(
+            eyebrow: "NHẬN VÉ THAM DỰ · RACE DAY",
+            headline: "Nhận vé RaceDay",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(reg.FullName)}</strong>, một vé tham dự đã được đăng ký cho bạn trên <strong style=\"color:#ea580c;\">RaceDay</strong>.",
+            bodyHtml:
+            $"""
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
+              {Row("Vận động viên", reg.FullName)}
+              {Row("Email nhận vé", recipientEmail)}
+            </table>
+
+            <p style="margin:0 0 20px;color:#475569;font-size:14px;line-height:1.65;">
+              Đăng nhập hoặc tạo tài khoản bằng <strong style="color:#0f172a;">email nhận vé ở trên</strong>, sau đó xác nhận nhận vé.
+              Sau khi nhận thành công, bạn có thể xem vé trong <strong>Đăng ký của tôi</strong> trên RaceDay.
+            </p>
+
+            <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto 20px;">
+              <tr><td align="center" bgcolor="#ea580c" style="border-radius:10px;background:#ea580c;">
+                <a href="{Esc(url)}" style="display:inline-block;padding:14px 28px;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;line-height:1.4;">Nhận vé RaceDay</a>
+              </td></tr>
+            </table>
+
+            <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:14px 16px;margin:18px 0;">
+              <p style="margin:0 0 6px;color:#b45309;font-size:12px;letter-spacing:0.1em;font-weight:800;">LƯU Ý KHI NHẬN VÉ</p>
+              <p style="margin:0;color:#475569;font-size:13px;line-height:1.65;">
+                Không chia sẻ liên kết nhận vé cho người khác. Nếu bạn không biết về đăng ký này, hãy bỏ qua email.
+              </p>
+            </div>
+
+            <p style="margin:0;color:#94a3b8;font-size:12px;line-height:1.6;">
+              Nếu nút không hoạt động, sao chép và mở liên kết sau trong trình duyệt:<br/>
+              <a href="{Esc(url)}" style="color:#ea580c;word-break:break-all;overflow-wrap:anywhere;">{Esc(url)}</a>
+            </p>
+            """);
+
+        return new EmailMessage(recipientEmail, "Nhận vé RaceDay", html, plain);
+    }
+
     public static EmailMessage PaymentReceived(
         EventRegistration reg,
         RaceEvent race,

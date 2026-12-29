@@ -327,9 +327,7 @@ internal sealed class TicketClaimEmailWorker(IServiceScopeFactory scopes, IConfi
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.ClaimRetryAtUtc, now.AddMinutes(2)), ct);
             if (leased == 0) continue;
             var link = new Uri(origin, "/claim-ticket#" + TicketClaimLink.Create(reg.Id, reg.TicketRevision!.Value, config));
-            await sender.SendAsync(new EmailMessage(reg.RecipientEmailNormalized!, "Nhận vé RaceDay",
-                $"<p><a href=\"{link.AbsoluteUri}\">Nhận vé RaceDay</a></p><p>Đăng nhập hoặc tạo tài khoản để nhận vé.</p>",
-                $"Nhận vé RaceDay: {link.AbsoluteUri}"), ct);
+            await sender.SendAsync(RegistrationEmailTemplates.TicketClaim(reg, link), ct);
             await db.Registrations.Where(r => r.Id == reg.Id && r.TicketRevision == reg.TicketRevision)
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.ClaimSentAtUtc, DateTime.UtcNow), ct);
         }
