@@ -27,7 +27,7 @@ public static class SimulationHistoryClock
         }
     }
 
-    public static DateTime AddSeconds(DateTime startUtc, long seconds)
+    public static DateTime AddSeconds(DateTime startUtc, decimal seconds)
     {
         if (seconds < 0)
         {
@@ -39,7 +39,7 @@ public static class SimulationHistoryClock
             : DateTime.SpecifyKind(startUtc, DateTimeKind.Utc);
         try
         {
-            return DateTime.SpecifyKind(utc.AddSeconds(seconds), DateTimeKind.Utc);
+            return DateTime.SpecifyKind(utc.AddTicks(checked((long)(seconds * TimeSpan.TicksPerSecond))), DateTimeKind.Utc);
         }
         catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException)
         {

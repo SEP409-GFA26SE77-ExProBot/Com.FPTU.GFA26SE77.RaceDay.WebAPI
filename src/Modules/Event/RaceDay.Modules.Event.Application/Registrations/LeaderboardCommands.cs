@@ -49,6 +49,8 @@ public sealed record DeleteLeaderboardResultCommand(
 
 internal static class LeaderboardCommandHelper
 {
+    private static readonly string[] TotalTimeFormats = [@"hh\:mm\:ss", @"hh\:mm\:ss\.f", @"hh\:mm\:ss\.ff"];
+
     public static async Task<(RaceDay.Modules.Event.Domain.Events.RaceEvent Race, EventRegistration Registration)> LoadAuthorizedAsync(
         Guid eventId,
         Guid distanceId,
@@ -115,9 +117,8 @@ internal static class LeaderboardCommandHelper
     {
         var seconds = registration.ResultSeconds
             ?? throw new DomainException("Đăng ký chưa có kết quả.");
-        var total = TimeSpan.FromSeconds(seconds);
         var pace = distance.DistanceKm > 0
-            ? TimeSpan.FromSeconds(seconds / distance.DistanceKm)
+            ? TimeSpan.FromSeconds((double)seconds / distance.DistanceKm)
             : TimeSpan.Zero;
 
         return new LeaderboardItemDto(
@@ -129,27 +130,29 @@ internal static class LeaderboardCommandHelper
             registration.Gender,
             GetDistanceLeaderboardQueryHandler.ResolveLeaderboardStartAtUtc(registration),
             registration.FinishedAtUtc,
-            $"{(int)total.TotalHours:D2}:{total.Minutes:D2}:{total.Seconds:D2}",
+            ResultTime.Format(seconds),
             distance.DistanceKm > 0 ? $"{(int)pace.TotalMinutes:D2}:{pace.Seconds:D2}" : "--:--");
     }
 
-    public static long ParseTotalTime(string totalTime, DateTimeOffset startAtUtc, DateTimeOffset finishAtUtc)
+    public static decimal ParseTotalTime(string totalTime, DateTimeOffset startAtUtc, DateTimeOffset finishAtUtc)
     {
-        if (!TimeSpan.TryParseExact(totalTime, @"hh\:mm\:ss",
+        if (!TimeSpan.TryParseExact(totalTime, TotalTimeFormats,
                 System.Globalization.CultureInfo.InvariantCulture, out var duration)
             || duration < TimeSpan.Zero
-            || duration > TimeSpan.FromHours(23) + TimeSpan.FromMinutes(59) + TimeSpan.FromSeconds(59))
+            || duration >= TimeSpan.FromDays(1))
         {
-            throw new DomainException("totalTime phải có định dạng HH:mm:ss và nằm trong khoảng 00:00:00 đến 23:59:59.");
+            throw new DomainException("totalTime phải có định dạng HH:mm:ss hoặc HH:mm:ss.ff và nằm trong khoảng 00:00:00 đến 23:59:59.99.");
         }
 
         var actualDuration = finishAtUtc.UtcDateTime - startAtUtc.UtcDateTime;
-        if (actualDuration != duration)
+        // Giờ start/finish có thể lẻ hơn phần trăm giây; so ở đúng độ chính xác của kết quả.
+        if (actualDuration < TimeSpan.Zero
+            || ResultTime.RoundBetween(startAtUtc.UtcDateTime, finishAtUtc.UtcDateTime) != ResultTime.RoundElapsed(duration.TotalSeconds))
         {
-            throw new DomainException("totalTime phải khớp chính xác với finishAtUtc - startAtUtc.");
+            throw new DomainException("totalTime phải khớp với finishAtUtc - startAtUtc (tới phần trăm giây).");
         }
 
-        return checked((long)duration.TotalSeconds);
+        return ResultTime.RoundElapsed(duration.TotalSeconds);
     }
 
     public static async Task<int> GetRankAsync(

@@ -1226,9 +1226,9 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<bool>("RequiresTicketClaim")
                         .HasColumnType("boolean");
 
-                    b.Property<long?>("ResultSeconds")
+                    b.Property<decimal?>("ResultSeconds")
                         .IsConcurrencyToken()
-                        .HasColumnType("bigint");
+                        .HasColumnType("numeric(12,2)");
 
                     b.Property<string>("ShirtColor")
                         .HasMaxLength(80)
@@ -1660,8 +1660,8 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("RegistrationId")
                         .HasColumnType("uuid");
 
-                    b.Property<long>("ResultSeconds")
-                        .HasColumnType("bigint");
+                    b.Property<decimal>("ResultSeconds")
+                        .HasColumnType("numeric(12,2)");
 
                     b.Property<Guid>("RunId")
                         .HasColumnType("uuid");

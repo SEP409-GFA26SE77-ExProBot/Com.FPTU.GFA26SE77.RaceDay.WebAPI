@@ -51,17 +51,27 @@ public sealed class GetRunnerCertificateQueryHandler(
             ?? throw new DomainException("Không tìm thấy thông tin giải đấu.");
 
         var distance = race.GetDistance(reg.DistanceId);
-        var elapsedSeconds = reg.StartChipAtUtc.HasValue
-            ? (reg.FinishedAtUtc.Value - reg.StartChipAtUtc.Value).TotalSeconds
-            : reg.ResultSeconds.Value;
-        if (elapsedSeconds < 0 || !double.IsFinite(distance.DistanceKm) || distance.DistanceKm <= 0)
+        if (reg.StartChipAtUtc > reg.FinishedAtUtc)
         {
             return null;
         }
 
-        var resultSeconds = (long)Math.Round(elapsedSeconds, MidpointRounding.AwayFromZero);
-        var finishTime = FormattableString.Invariant($"{resultSeconds / 3600:D2}:{resultSeconds / 60 % 60:D2}:{resultSeconds % 60:D2}");
-        var paceSeconds = (long)Math.Round(elapsedSeconds / distance.DistanceKm, MidpointRounding.AwayFromZero);
+        var resultSeconds = reg.StartChipAtUtc is { } chipStart
+            ? ResultTime.RoundBetween(chipStart, reg.FinishedAtUtc.Value)
+            : reg.ResultSeconds.Value;
+        // Kết quả công bố trước khi lưu phần trăm giây chỉ có giây tròn: in đúng con số trên bảng xếp hạng.
+        if (reg.ResultSeconds.Value == Math.Round(resultSeconds, MidpointRounding.AwayFromZero))
+        {
+            resultSeconds = reg.ResultSeconds.Value;
+        }
+
+        if (!double.IsFinite(distance.DistanceKm) || distance.DistanceKm <= 0)
+        {
+            return null;
+        }
+
+        var finishTime = ResultTime.Format(resultSeconds);
+        var paceSeconds = (long)Math.Round((double)resultSeconds / distance.DistanceKm, MidpointRounding.AwayFromZero);
         var pace = FormattableString.Invariant($"{paceSeconds / 60:D2}:{paceSeconds % 60:D2}");
 
         return new CertificateDataDto(

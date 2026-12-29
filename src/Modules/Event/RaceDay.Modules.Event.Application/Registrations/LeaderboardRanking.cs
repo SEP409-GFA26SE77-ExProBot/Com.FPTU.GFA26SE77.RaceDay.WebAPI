@@ -11,7 +11,7 @@ public sealed record RankedResult(EventRegistration Registration, int Rank);
 /// <list type="bullet">
 /// <item>Time is always chip time: <see cref="EventRegistration.ResultSeconds"/> = finish − the runner's own start crossing.</item>
 /// <item>Categories are distance and gender only (no age groups).</item>
-/// <item>Equal chip time (whole seconds) shares the rank (1, 2, 2, 4). Inside a tie the list shows the
+/// <item>Equal chip time (to a hundredth of a second) shares the rank (1, 2, 2, 4). Inside a tie the list shows the
 /// earlier finish-line crossing first, then BIB, then Id, so the order never changes between requests.</item>
 /// </list>
 /// </summary>

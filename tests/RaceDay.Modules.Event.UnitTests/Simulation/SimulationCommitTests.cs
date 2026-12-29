@@ -20,16 +20,16 @@ public class SimulationCommitTests
     private readonly FakeHistory _history = new();
 
     [Theory]
-    [InlineData(0.5, 1)]
-    [InlineData(1.5, 2)]
-    [InlineData(2.5, 3)]
-    [InlineData(90.4, 90)]
-    [InlineData(90.5, 91)]
-    public void Result_seconds_round_away_from_zero(double elapsed, long expected)
+    [InlineData(0.5, 0.5)]
+    [InlineData(1.005, 1.01)]
+    [InlineData(2.004, 2)]
+    [InlineData(90.444, 90.44)]
+    [InlineData(90.445, 90.45)]
+    public void Result_seconds_round_to_hundredths_away_from_zero(double elapsed, double expected)
     {
-        Assert.Equal(expected, ResultTime.RoundElapsed(elapsed));
+        Assert.Equal((decimal)expected, ResultTime.RoundElapsed(elapsed));
         var finish = DateTime.SpecifyKind(_start.AddSeconds(expected), DateTimeKind.Utc);
-        Assert.Equal(expected, ResultTime.RoundBetween(_start, finish));
+        Assert.Equal((decimal)expected, ResultTime.RoundBetween(_start, finish));
     }
 
     [Fact]
@@ -149,8 +149,8 @@ public class SimulationCommitTests
         var batch = await Committer(writer, query: query).CommitAsync(Command(90.5));
         Assert.True(batch.Accepted);
         Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, batch.Items[0].Outcome);
-        Assert.Equal(91, batch.Items[0].ResultSeconds);
-        Assert.Equal(91, writer.LastSeconds);
+        Assert.Equal(90.5m, batch.Items[0].ResultSeconds);
+        Assert.Equal(90.5m, writer.LastSeconds);
         Assert.Equal(DateTimeKind.Utc, writer.LastFinish!.Value.Kind);
         Assert.Equal(_eventId, writer.LastEventId);
         Assert.Equal(_distanceId, writer.LastDistanceId);
@@ -397,7 +397,7 @@ public class SimulationCommitTests
         var batch = await Committer(writer, query: query).CommitAsync(Command(90.4));
 
         Assert.Equal(SimulationCommitOutcomes.CommittedThisRun, batch.Items.Single().Outcome);
-        Assert.Equal(90, batch.Items.Single().ResultSeconds);
+        Assert.Equal(90.4m, batch.Items.Single().ResultSeconds);
         Assert.Equal(1, writer.Calls);
         Assert.Null(writer.StartedAtWasSet);
     }
@@ -813,7 +813,7 @@ public class SimulationCommitTests
         public List<Guid> EventIds { get; } = [];
         public List<Guid> DistanceIds { get; } = [];
         public List<string> Bibs { get; } = [];
-        public long? LastSeconds { get; private set; }
+        public decimal? LastSeconds { get; private set; }
         public DateTime? LastFinish { get; private set; }
         public Guid? LastEventId { get; private set; }
         public Guid? LastDistanceId { get; private set; }

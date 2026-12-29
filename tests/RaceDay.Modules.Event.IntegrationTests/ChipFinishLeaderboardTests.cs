@@ -65,7 +65,7 @@ public sealed class ChipFinishLeaderboardTests : IAsyncLifetime
         var row = Assert.Single(organizer.Items);
         Assert.Equal("0010", row.Bib);
         Assert.Equal(1, row.Rank);
-        Assert.Equal("01:00:01", row.TotalTime);
+        Assert.Equal("01:00:00.50", row.TotalTime);
         Assert.Equal(Start, row.StartAtUtc);
         Assert.Equal(Start.AddSeconds(3600.5), row.FinishAtUtc);
         Assert.False(organizer.ResultsPublished);

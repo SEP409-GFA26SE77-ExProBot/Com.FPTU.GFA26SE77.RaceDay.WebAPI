@@ -40,7 +40,7 @@ public class RunnerCertificateQueryTests
         Assert.Equal($"{distance.Type} · {distance.Name}", result.Distance);
         Assert.Equal(race.EventDate, result.RaceDate);
         Assert.Equal("finished", result.Status);
-        Assert.Equal("01:00:00", result.FinishTime);
+        Assert.Equal("01:00:00.00", result.FinishTime);
         Assert.Equal(3600, result.ResultSeconds);
         Assert.Equal(FinishedAt, result.FinishedAtUtc);
         Assert.Equal(FinishedAt.AddHours(-1), result.StartedAtUtc);
@@ -149,7 +149,7 @@ public class RunnerCertificateQueryTests
         typeof(EventRegistration).GetProperty(nameof(EventRegistration.FinishedAtUtc))!
             .SetValue(registration, hasFinishTimestamp ? FinishedAt : null);
         typeof(EventRegistration).GetProperty(nameof(EventRegistration.ResultSeconds))!
-            .SetValue(registration, resultSeconds);
+            .SetValue(registration, (decimal?)resultSeconds);
         _registrations.GetByIdAsync(registration.Id, Arg.Any<CancellationToken>()).Returns(registration);
 
         var result = await Handler().Handle(new(registration.Id), CancellationToken.None);
@@ -159,8 +159,8 @@ public class RunnerCertificateQueryTests
     }
 
     [Theory]
-    [InlineData(0L, "00:00:00")]
-    [InlineData(90061L, "25:01:01")]
+    [InlineData(0L, "00:00:00.00")]
+    [InlineData(90061L, "25:01:01.00")]
     public async Task Handle_ValidElapsedSeconds_PreservesZeroAndHoursAbove24(long resultSeconds, string finishTime)
     {
         var (race, _, registration) = CreateRaceRegistration(RegistrationStatus.Finished, resultSeconds: resultSeconds);
@@ -207,8 +207,26 @@ public class RunnerCertificateQueryTests
 
         Assert.NotNull(result);
         Assert.Equal(600, result.ResultSeconds);
-        Assert.Equal("00:10:00", result.FinishTime);
+        Assert.Equal("00:10:00.00", result.FinishTime);
         Assert.Equal("01:00", result.Pace);
+    }
+
+    [Theory]
+    [InlineData(2712.00, "00:45:12.00")] // published before hundredths were stored
+    [InlineData(2712.34, "00:45:12.34")]
+    public async Task Handle_CertificateTime_MatchesTheLeaderboard(double stored, string finishTime)
+    {
+        var (race, _, registration) = CreateRaceRegistration(RegistrationStatus.Finished);
+        typeof(EventRegistration).GetProperty(nameof(EventRegistration.StartChipAtUtc))!
+            .SetValue(registration, FinishedAt.AddMilliseconds(-2712336));
+        typeof(EventRegistration).GetProperty(nameof(EventRegistration.ResultSeconds))!
+            .SetValue(registration, (decimal?)stored);
+        _registrations.GetByIdAsync(registration.Id, Arg.Any<CancellationToken>()).Returns(registration);
+        _events.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
+
+        var result = await Handler().Handle(new(registration.Id), CancellationToken.None);
+
+        Assert.Equal(finishTime, result!.FinishTime);
     }
 
     [Fact]
@@ -224,7 +242,7 @@ public class RunnerCertificateQueryTests
 
         Assert.NotNull(result);
         Assert.Null(result.StartedAtUtc);
-        Assert.Equal("01:00:00", result.FinishTime);
+        Assert.Equal("01:00:00.00", result.FinishTime);
         Assert.Equal("06:00", result.Pace);
     }
 
@@ -273,7 +291,7 @@ public class RunnerCertificateQueryTests
         Assert.Equal("001001", body.GetProperty("bib").GetString());
         Assert.Equal("finished", body.GetProperty("status").GetString());
         Assert.Equal(registration.Id, body.GetProperty("registrationId").GetGuid());
-        Assert.Equal("01:00:00", body.GetProperty("finishTime").GetString());
+        Assert.Equal("01:00:00.00", body.GetProperty("finishTime").GetString());
         Assert.Equal(3600, body.GetProperty("resultSeconds").GetInt64());
         Assert.Equal(FinishedAt, body.GetProperty("finishedAtUtc").GetDateTime());
         Assert.Equal(FinishedAt.AddHours(-1), body.GetProperty("startedAtUtc").GetDateTime());

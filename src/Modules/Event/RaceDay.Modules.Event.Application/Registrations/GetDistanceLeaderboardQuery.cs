@@ -88,13 +88,12 @@ public sealed class GetDistanceLeaderboardQueryHandler(
 
         foreach (var (r, rank) in pagedRunners)
         {
-            var ts = TimeSpan.FromSeconds(r.ResultSeconds!.Value);
-            var totalTimeStr = $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}";
+            var totalTimeStr = ResultTime.Format(r.ResultSeconds!.Value);
 
             string paceStr = "--:--";
             if (distance.DistanceKm > 0)
             {
-                var paceSeconds = r.ResultSeconds.Value / distance.DistanceKm;
+                var paceSeconds = (double)r.ResultSeconds.Value / distance.DistanceKm;
                 var pTs = TimeSpan.FromSeconds(paceSeconds);
                 paceStr = $"{(int)pTs.TotalMinutes:D2}:{pTs.Seconds:D2}";
             }
@@ -126,6 +125,6 @@ public sealed class GetDistanceLeaderboardQueryHandler(
         => registration.StartChipAtUtc
            ?? registration.StartedAtUtc
            ?? (registration.FinishedAtUtc.HasValue && registration.ResultSeconds.HasValue
-               ? registration.FinishedAtUtc.Value.AddSeconds(-registration.ResultSeconds.Value)
+               ? registration.FinishedAtUtc.Value.AddTicks(-(long)(registration.ResultSeconds.Value * TimeSpan.TicksPerSecond))
                : null);
 }

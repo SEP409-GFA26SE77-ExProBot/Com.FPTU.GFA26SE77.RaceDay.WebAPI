@@ -206,17 +206,15 @@ public class RaceSimulationEngineTests
     [Fact]
     public void Display_rounding_matches_event_result_seconds()
     {
-        double[] samples = [0.4, 0.5, 1.5, 2.5, 90.4, 90.5];
+        double[] samples = [0.4, 0.5, 1.5, 2.5, 90.444, 90.445];
         foreach (var sample in samples)
         {
             Assert.Equal(ResultTime.RoundElapsed(sample), SimulationClockMath.RoundSeconds(sample));
         }
 
-        Assert.Equal(1, SimulationClockMath.RoundSeconds(0.5));
-        Assert.Equal(2, SimulationClockMath.RoundSeconds(1.5));
-        Assert.Equal(3, SimulationClockMath.RoundSeconds(2.5));
-        Assert.Equal(90, SimulationClockMath.RoundSeconds(90.4));
-        Assert.Equal(91, SimulationClockMath.RoundSeconds(90.5));
+        Assert.Equal(0.5m, SimulationClockMath.RoundSeconds(0.5));
+        Assert.Equal(90.44m, SimulationClockMath.RoundSeconds(90.444));
+        Assert.Equal(90.45m, SimulationClockMath.RoundSeconds(90.445));
     }
 
     [Fact]

@@ -24,7 +24,7 @@ public sealed record SimulationRegistrationState(
     string RaceStatus,
     DateTime? GunStartedAtUtc,
     DateTime? FinishedAtUtc,
-    long? ResultSeconds,
+    decimal? ResultSeconds,
     DateTime? StartChipAtUtc = null,
     bool HasRealStartScan = false,
     bool RequiresTicketClaim = false,
@@ -47,7 +47,7 @@ public sealed record SimulationParticipantState(
     string RaceStatus,
     DateTime? GunStartedAtUtc,
     DateTime? FinishedAtUtc,
-    long? ResultSeconds,
+    decimal? ResultSeconds,
     DateTime? StartChipAtUtc,
     bool HasRealStartScan,
     bool RequiresTicketClaim,
@@ -161,7 +161,7 @@ public sealed record SimulationCommitItemResult(
     Guid RegistrationId,
     string Outcome,
     string? Reason,
-    long? ResultSeconds);
+    decimal? ResultSeconds);
 
 public sealed record SimulationCommitBatch(
     bool Accepted,

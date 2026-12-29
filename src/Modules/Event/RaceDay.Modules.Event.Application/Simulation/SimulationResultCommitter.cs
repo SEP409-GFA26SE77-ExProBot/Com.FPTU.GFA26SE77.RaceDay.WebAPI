@@ -143,7 +143,7 @@ public interface ISimulationFinishWriter
         Guid distanceId,
         string bib,
         DateTime finishUtc,
-        long resultSeconds,
+        decimal resultSeconds,
         CancellationToken cancellationToken = default);
 }
 
@@ -338,7 +338,7 @@ public sealed class SimulationResultCommitter(
                 return Skipped(draft.RegistrationId, ChangedBibReason);
             }
 
-            long seconds;
+            decimal seconds;
             try
             {
                 seconds = ResultTime.RoundElapsed(draft.ElapsedSeconds);
@@ -348,7 +348,7 @@ public sealed class SimulationResultCommitter(
                 return Skipped(draft.RegistrationId, ex.Message);
             }
 
-            var finishUtc = DateTime.SpecifyKind(startUtc.AddSeconds(seconds), DateTimeKind.Utc);
+            var finishUtc = DateTime.SpecifyKind(ResultTime.AddTo(startUtc, seconds), DateTimeKind.Utc);
             var stored = ResultTime.RoundBetween(startUtc, finishUtc);
             writeSent = true;
             var written = await CommitAtomicAsync(
@@ -520,7 +520,7 @@ public sealed class SimulationResultCommitter(
         SimulationRegistrationState row,
         DateTime startUtc,
         DateTime finishUtc,
-        long stored,
+        decimal stored,
         CancellationToken cancellationToken)
     {
         if (command.DistanceKm <= 0 || double.IsNaN(command.DistanceKm) || double.IsInfinity(command.DistanceKm))
