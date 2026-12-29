@@ -39,7 +39,8 @@ public sealed record GroupMemberInput(
     string? ShirtColor,
     IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName,
-    string? HealthCertUrl);
+    string? HealthCertUrl,
+    string? Medication = null);
 
 public sealed record RegistrationGroupDto(
     Guid Id,
@@ -184,6 +185,8 @@ public sealed class GroupMemberInputValidator : AbstractValidator<GroupMemberInp
         RuleFor(x => x.MedicalCodes).NotEmpty().WithMessage("Cần khai báo tình trạng sức khoẻ.");
         RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
             .WithMessage(x => MedicalEligibility.RefusedMemberMessage(x.FullName));
+        RuleFor(x => x.Medication).MaximumLength(EventRegistration.MedicationMaxLength)
+            .WithMessage($"Thuốc đặc trị tối đa {EventRegistration.MedicationMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
     }
@@ -382,7 +385,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
                 m.HealthCertUrl,
                 request.LiabilityAccepted,
                 group.Id,
-                isProxy: !m.IsSelf);
+                isProxy: !m.IsSelf,
+                medication: m.Medication);
 
             reg.RequireTicketClaim(emails[i]);
 

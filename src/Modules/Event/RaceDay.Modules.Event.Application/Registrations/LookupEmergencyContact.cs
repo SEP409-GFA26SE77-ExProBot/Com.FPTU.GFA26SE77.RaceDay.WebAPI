@@ -15,7 +15,8 @@ public sealed record RunnerEmergencyContactDto(string BibNumber, string RunnerNa
     string? BloodType, IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName, string? HealthCertUrl,
     string? ShirtType, string? ShirtSize, string? ShirtColor,
-    string Status, string RaceStatus, bool IsProxy, DateTime? CheckedInAtUtc, DateTime? FinishedAtUtc)
+    string Status, string RaceStatus, bool IsProxy, DateTime? CheckedInAtUtc, DateTime? FinishedAtUtc,
+    string? Medication = null)
 {
     public static RunnerEmergencyContactDto FromRegistration(EventRegistration reg, string distanceName, double distanceKm)
     {
@@ -35,7 +36,8 @@ public sealed record RunnerEmergencyContactDto(string BibNumber, string RunnerNa
             reg.Email, reg.Phone, reg.DateOfBirth, reg.Gender, reg.IdNumber,
             reg.BloodType, codes, reg.HealthCertFileName, reg.HealthCertUrl,
             reg.ShirtType, reg.ShirtSize, reg.ShirtColor, RegistrationDtoMapper.ToApiStatus(reg.Status),
-            RegistrationDtoMapper.ToApiRaceStatus(reg.RaceStatus), reg.IsProxy, reg.CheckedInAtUtc, reg.FinishedAtUtc);
+            RegistrationDtoMapper.ToApiRaceStatus(reg.RaceStatus), reg.IsProxy, reg.CheckedInAtUtc, reg.FinishedAtUtc,
+            reg.Medication);
     }
 }
 

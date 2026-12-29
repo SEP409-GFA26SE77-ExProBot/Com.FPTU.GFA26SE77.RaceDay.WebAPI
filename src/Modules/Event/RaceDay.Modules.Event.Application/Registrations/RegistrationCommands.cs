@@ -83,7 +83,9 @@ public sealed record RegistrationDto(
     bool HasKitPhoto = false,
     /// <summary>Null = VĐV chưa bấm «Tôi muốn check-in», khi đó <see cref="QrPayload"/> cũng null.</summary>
     DateTime? TicketActivatedAtUtc = null,
-    bool CanActivateTicket = false);
+    bool CanActivateTicket = false,
+    /// <summary>Thuốc đặc trị VĐV đang sử dụng, chỉ để y tế / BTC biết; không dùng để xét duyệt.</summary>
+    string? Medication = null);
 
 public static class RegistrationDtoMapper
 {
@@ -164,13 +166,14 @@ public static class RegistrationDtoMapper
             r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended,
             HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow),
             TicketActivatedAtUtc: r.TicketActivatedAtUtc,
-            CanActivateTicket: ticketReady && r.CanActivateTicket);
+            CanActivateTicket: ticketReady && r.CanActivateTicket,
+            Medication: r.Medication);
         return groupSummary ? dto with
         {
             Email = r.RecipientEmailNormalized ?? r.Email,
             Phone = "", DateOfBirth = null, Gender = null, IdNumber = null, HeightCm = null,
             WeightKg = null, BloodType = null, EmergencyName = null, EmergencyPhone = null,
-            MedicalCodes = null, HealthCertFileName = null, HealthCertUrl = null, Prize = null
+            MedicalCodes = null, Medication = null, HealthCertFileName = null, HealthCertUrl = null, Prize = null
         } : dto;
     }
 }
@@ -196,7 +199,8 @@ public sealed record CreateRegistrationCommand(
     string? HealthCertFileName,
     string? HealthCertUrl,
     bool LiabilityAccepted,
-    string? BibName = null) : IRequest<RegistrationDto>;
+    string? BibName = null,
+    string? Medication = null) : IRequest<RegistrationDto>;
 
 public sealed class CreateRegistrationCommandValidator : AbstractValidator<CreateRegistrationCommand>
 {
@@ -222,6 +226,8 @@ public sealed class CreateRegistrationCommandValidator : AbstractValidator<Creat
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
             .WithMessage(MedicalEligibility.RefusedMessage);
+        RuleFor(x => x.Medication).MaximumLength(EventRegistration.MedicationMaxLength)
+            .WithMessage($"Thuốc đặc trị tối đa {EventRegistration.MedicationMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -376,7 +382,8 @@ public sealed class CreateRegistrationCommandHandler(
             request.HealthCertFileName,
             request.HealthCertUrl,
             request.LiabilityAccepted,
-            bibName: request.BibName);
+            bibName: request.BibName,
+            medication: request.Medication);
 
         // Chốt giá theo phase tại thời điểm tạo ĐK — checkout/PayOS/refund bám snapshot này.
         var quoted = TicketPricingResolver.Resolve(
@@ -520,6 +527,7 @@ public sealed class ListEventRegistrationsQueryHandler(
                 r.Phone, r.DateOfBirth, r.Gender, r.HeightCm, r.WeightKg, r.BloodType,
                 MedicalCodes = string.IsNullOrWhiteSpace(r.MedicalCodesJson)
                     ? null : JsonSerializer.Deserialize<string[]>(r.MedicalCodesJson),
+                r.Medication,
                 r.ShirtType, r.ShirtSize, r.ShirtColor
             };
         }).ToList();
@@ -729,7 +737,8 @@ public sealed record ResubmitRejectedRegistrationCommand(
     string? HealthCertFileName,
     string? HealthCertUrl,
     bool LiabilityAccepted,
-    string? BibName = null) : IRequest<RegistrationDto>;
+    string? BibName = null,
+    string? Medication = null) : IRequest<RegistrationDto>;
 
 public sealed class ResubmitRejectedRegistrationCommandValidator
     : AbstractValidator<ResubmitRejectedRegistrationCommand>
@@ -755,6 +764,8 @@ public sealed class ResubmitRejectedRegistrationCommandValidator
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
             .WithMessage(MedicalEligibility.RefusedMessage);
+        RuleFor(x => x.Medication).MaximumLength(EventRegistration.MedicationMaxLength)
+            .WithMessage($"Thuốc đặc trị tối đa {EventRegistration.MedicationMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -819,7 +830,8 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             request.HealthCertFileName,
             request.HealthCertUrl,
             request.LiabilityAccepted,
-            request.BibName);
+            request.BibName,
+            request.Medication);
 
         registrations.Update(reg);
 
