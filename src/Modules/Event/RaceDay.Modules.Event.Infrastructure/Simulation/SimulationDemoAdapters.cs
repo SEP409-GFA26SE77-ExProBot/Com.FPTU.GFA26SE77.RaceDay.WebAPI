@@ -208,7 +208,7 @@ public sealed class SimulationCandidateQuery(EventDbContext db, IStartScanExists
         DateTime? gunStartedAtUtc,
         DateTime? startChipAtUtc,
         DateTime? finishedAtUtc,
-        long? resultSeconds,
+        decimal? resultSeconds,
         bool hasRealStartScan,
         bool requiresTicketClaim = false,
         DateTime? checkedInAtUtc = null,
@@ -263,7 +263,7 @@ public sealed class EfSimulationFinishWriter(
         Guid distanceId,
         string bib,
         DateTime finishUtc,
-        long resultSeconds,
+        decimal resultSeconds,
         CancellationToken cancellationToken = default)
     {
         if (!gate.Enabled)

@@ -46,7 +46,7 @@ public sealed record SimulationAthleteDto(
     string Motion,
     bool Sos,
     bool ValidFinish,
-    long? ResultSeconds,
+    decimal? ResultSeconds,
     double? FinishSimSeconds,
     IReadOnlyList<SimulationSplitDto> Splits,
     double ProgressPercentage = 0,
@@ -67,7 +67,7 @@ public sealed record SimulationRankDto(
     Guid RegistrationId,
     string Bib,
     string FullName,
-    long ResultSeconds,
+    decimal ResultSeconds,
     double FinishSimSeconds);
 
 public sealed record SimulationCheckpointLeaderDto(
@@ -172,7 +172,7 @@ public sealed record SimulationCommitItemDto(
     Guid RegistrationId,
     string Outcome,
     string? Reason,
-    long? ResultSeconds);
+    decimal? ResultSeconds);
 
 public sealed record SimulationCommitResponseDto(
     bool Accepted,

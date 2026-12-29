@@ -78,7 +78,7 @@ public sealed class SimulationRunResultConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.DistanceKm)
             .HasColumnType("double precision");
         builder.Property(x => x.ResultSeconds)
-            .HasColumnType("bigint");
+            .HasColumnType("numeric(12,2)");
         builder.Property(x => x.FinishSimMicroseconds)
             .HasColumnType("bigint");
         builder.Property(x => x.OfficialStartAtUtc)

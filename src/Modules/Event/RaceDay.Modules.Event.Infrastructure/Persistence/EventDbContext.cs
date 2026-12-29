@@ -395,7 +395,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.KitSupportResolutionNote).HasMaxLength(EventRegistration.KitReasonMaxLength);
             entity.HasIndex(x => x.KitSupportPhotoExpiresAtUtc);
             entity.Property(x => x.FinishedAtUtc).IsConcurrencyToken();
-            entity.Property(x => x.ResultSeconds).IsConcurrencyToken();
+            entity.Property(x => x.ResultSeconds).HasColumnType("numeric(12,2)").IsConcurrencyToken();
             entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             entity.Property(x => x.SlotHeldUntilUtc);
 

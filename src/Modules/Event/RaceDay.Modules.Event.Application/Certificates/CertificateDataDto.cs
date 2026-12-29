@@ -15,7 +15,7 @@ public sealed record CertificateDataDto(
     DateOnly RaceDate,
     string Status,
     string FinishTime,
-    long ResultSeconds,
+    decimal ResultSeconds,
     DateTime FinishedAtUtc,
     DateTime? StartedAtUtc,
     double DistanceKm,
