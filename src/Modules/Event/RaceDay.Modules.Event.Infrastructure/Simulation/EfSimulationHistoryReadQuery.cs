@@ -303,7 +303,7 @@ public sealed class EfSimulationHistoryReadQuery(EventDbContext db) : ISimulatio
         Guid eventId,
         Guid distanceId,
         Guid registrationId,
-        long? officialSeconds,
+        decimal? officialSeconds,
         DateTime? officialFinished,
         CancellationToken cancellationToken)
     {
@@ -325,7 +325,7 @@ public sealed class EfSimulationHistoryReadQuery(EventDbContext db) : ISimulatio
     }
 
     private static string ResolveOfficialHistoryStatus(
-        long? officialSeconds,
+        decimal? officialSeconds,
         DateTime? officialFinished,
         SimulationRunResult? officialHistory)
     {

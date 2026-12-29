@@ -29,14 +29,14 @@ public class RunnerRaceDayProgressTests
         reg.TakePendingTimeline();
 
         Assert.True(reg.RecordChipFinish(Gun.AddSeconds(3625.5)));
-        Assert.Equal(3601, reg.ResultSeconds);
+        Assert.Equal(3600.5m, reg.ResultSeconds);
         Assert.Equal(Gun.AddSeconds(3625.5), reg.FinishedAtUtc);
         Assert.Equal(RegistrationStatus.Finished, reg.Status);
         Assert.Equal(RaceStatus.Finished, reg.RaceStatus);
         Assert.Equal([RegistrationTimelineSteps.Finished], Steps(reg));
 
         Assert.False(reg.RecordChipFinish(Gun.AddHours(2)));
-        Assert.Equal(3601, reg.ResultSeconds);
+        Assert.Equal(3600.5m, reg.ResultSeconds);
         Assert.Empty(Steps(reg));
     }
 

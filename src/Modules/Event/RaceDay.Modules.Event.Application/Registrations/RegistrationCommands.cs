@@ -56,7 +56,7 @@ public sealed record RegistrationDto(
     DateTime? CheckedInAtUtc = null,
     Guid? CheckedInByUserId = null,
     DateTime? FinishedAtUtc = null,
-    long? ResultSeconds = null,
+    decimal? ResultSeconds = null,
     string RaceStatus = "not_started",
     DateTime? SlotHeldUntilUtc = null,
     /// <summary>Gun time marker (joined the race); display only.</summary>

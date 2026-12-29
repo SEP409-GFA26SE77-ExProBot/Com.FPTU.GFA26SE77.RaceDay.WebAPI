@@ -22,7 +22,7 @@ public sealed class SimulationRunResult : Entity
     public string BibNumber { get; private set; } = string.Empty;
     public string RunnerName { get; private set; } = string.Empty;
     public double DistanceKm { get; private set; }
-    public long ResultSeconds { get; private set; }
+    public decimal ResultSeconds { get; private set; }
     public long FinishSimMicroseconds { get; private set; }
     public DateTime OfficialStartAtUtc { get; private set; }
     public DateTime FinishedAtUtc { get; private set; }
@@ -52,7 +52,7 @@ public sealed class SimulationRunResult : Entity
         string bibNumber,
         string runnerName,
         double distanceKm,
-        long resultSeconds,
+        decimal resultSeconds,
         long finishSimMicroseconds,
         DateTime officialStartAtUtc,
         DateTime committedAtUtc,
@@ -184,7 +184,7 @@ public sealed class SimulationRunResult : Entity
         UpdatedAtUtc = at;
     }
 
-    public bool MatchesOfficial(long? resultSeconds, DateTime? finishedAtUtc)
+    public bool MatchesOfficial(decimal? resultSeconds, DateTime? finishedAtUtc)
         => resultSeconds == ResultSeconds
            && finishedAtUtc is DateTime finished
            && DateTime.SpecifyKind(finished, DateTimeKind.Utc) == FinishedAtUtc;

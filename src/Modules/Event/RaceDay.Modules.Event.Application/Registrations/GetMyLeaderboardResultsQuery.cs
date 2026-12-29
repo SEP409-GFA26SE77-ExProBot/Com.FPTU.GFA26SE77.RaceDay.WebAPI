@@ -72,15 +72,14 @@ public sealed class GetMyLeaderboardResultsQueryHandler(
             int rank = LeaderboardRanking.Rank(allEventRegistrations, myReg.DistanceId, request.Gender)
                 .FirstOrDefault(r => r.Registration.Id == myReg.Id)?.Rank ?? 0;
 
-            // Format Total Time (HH:mm:ss)
-            var ts = TimeSpan.FromSeconds(myReg.ResultSeconds!.Value);
-            var totalTimeStr = $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}";
+            // Format Total Time (HH:mm:ss.ff)
+            var totalTimeStr = ResultTime.Format(myReg.ResultSeconds!.Value);
 
             // Format Pace (mm:ss /km)
             string paceStr = "--:--";
             if (distance.DistanceKm > 0)
             {
-                var paceSeconds = myReg.ResultSeconds.Value / distance.DistanceKm;
+                var paceSeconds = (double)myReg.ResultSeconds.Value / distance.DistanceKm;
                 var pTs = TimeSpan.FromSeconds(paceSeconds);
                 paceStr = $"{(int)pTs.TotalMinutes:D2}:{pTs.Seconds:D2}";
             }

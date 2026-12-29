@@ -122,14 +122,14 @@ public sealed class SimulationEngineView
 /// </summary>
 public static class SimulationClockMath
 {
-    public static long RoundSeconds(double seconds)
+    public static decimal RoundSeconds(double seconds)
     {
         if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)
         {
             throw new DomainException("Kết quả finish không hợp lệ.");
         }
 
-        return (long)Math.Round(seconds, MidpointRounding.AwayFromZero);
+        return Math.Round((decimal)seconds, 2, MidpointRounding.AwayFromZero);
     }
 
     public static double MicrosToSeconds(long micros) => micros / 1_000_000d;

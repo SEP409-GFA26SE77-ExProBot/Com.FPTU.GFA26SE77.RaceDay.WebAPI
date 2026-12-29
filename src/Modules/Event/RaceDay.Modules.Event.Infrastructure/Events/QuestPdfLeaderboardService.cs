@@ -38,7 +38,7 @@ public sealed class QuestPdfLeaderboardService : ILeaderboardPdfService
                         columns.ConstantColumn(58);
                         columns.RelativeColumn(2);
                         columns.ConstantColumn(72);
-                        columns.ConstantColumn(72);
+                        columns.ConstantColumn(88);
                         columns.ConstantColumn(72);
                     });
                     table.Header(header =>

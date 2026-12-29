@@ -72,7 +72,7 @@ public sealed class EfSimulationHistoryStore(EventDbContext db)
 
     public async Task AlignActiveWithOfficialAsync(
         Guid registrationId,
-        long? resultSeconds,
+        decimal? resultSeconds,
         DateTime? finishedAtUtc,
         Guid? actorUserId,
         CancellationToken cancellationToken = default)

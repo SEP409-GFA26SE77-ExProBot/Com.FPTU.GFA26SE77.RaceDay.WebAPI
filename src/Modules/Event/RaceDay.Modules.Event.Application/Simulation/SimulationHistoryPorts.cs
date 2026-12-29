@@ -8,7 +8,7 @@ public sealed record SimulationHistorySnapshot(
     Guid RunId,
     Guid RegistrationId,
     SimulationRunResultStatus Status,
-    long ResultSeconds,
+    decimal ResultSeconds,
     DateTime FinishedAtUtc)
 {
     public bool MatchesOfficial(RaceDay.Modules.Event.Contracts.Simulation.SimulationRegistrationState row)
@@ -49,7 +49,7 @@ public interface ISimulationHistoryLifecycle
     /// </summary>
     Task AlignActiveWithOfficialAsync(
         Guid registrationId,
-        long? resultSeconds,
+        decimal? resultSeconds,
         DateTime? finishedAtUtc,
         Guid? actorUserId,
         CancellationToken cancellationToken = default);
@@ -65,7 +65,7 @@ public interface ISimulationHistoryLifecycle
 }
 
 public sealed record OfficialRegistrationSnapshot(
-    long? ResultSeconds,
+    decimal? ResultSeconds,
     DateTime? FinishedAtUtc,
     DateTime UpdatedAtUtc);
 
@@ -89,7 +89,7 @@ public sealed record SimulationAtomicFinishRequest(
     Guid CommittedByUserId,
     DateTime OfficialStartAtUtc,
     DateTime FinishedAtUtc,
-    long ResultSeconds,
+    decimal ResultSeconds,
     long FinishSimMicroseconds,
     IReadOnlyList<SimulationSplitDraft> Splits);
 

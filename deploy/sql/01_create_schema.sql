@@ -444,7 +444,7 @@ CREATE TABLE event.event_registrations (
     "CheckedInAtUtc" timestamp with time zone,
     "CheckedInByUserId" uuid,
     "FinishedAtUtc" timestamp with time zone,
-    "ResultSeconds" bigint,
+    "ResultSeconds" numeric(12,2),
     "StartedAtUtc" timestamp with time zone,
     "RaceStatus" character varying(20) DEFAULT 'NotStarted'::character varying NOT NULL,
     "SlotHeldUntilUtc" timestamp with time zone,

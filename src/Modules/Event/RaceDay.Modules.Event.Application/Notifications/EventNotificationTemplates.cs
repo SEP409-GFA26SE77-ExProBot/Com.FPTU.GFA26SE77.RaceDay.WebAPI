@@ -424,7 +424,7 @@ internal static class EventNotificationTemplates
     {
         var subject = $"[RaceDay] Kết quả chính thức · {distance.Name} · {race.Name}";
         var finishNote = reg.ResultSeconds.HasValue
-            ? $"Thành tích ghi nhận của bạn: {TimeSpan.FromSeconds(reg.ResultSeconds.Value):hh\\:mm\\:ss}."
+            ? $"Thành tích ghi nhận của bạn: {ResultTime.Format(reg.ResultSeconds.Value)}."
             : "Bảng xếp hạng chính thức của cự ly đã được Ban tổ chức công bố.";
 
         var plain =
@@ -518,7 +518,7 @@ internal static class EventNotificationTemplates
         new(
             Title: $"Đã công bố kết quả · {distance.Name}",
             Body: reg.ResultSeconds.HasValue
-                ? $"BIB {reg.BibNumber}: Thành tích {TimeSpan.FromSeconds(reg.ResultSeconds.Value):hh\\:mm\\:ss} tại {race.Name}."
+                ? $"BIB {reg.BibNumber}: Thành tích {ResultTime.Format(reg.ResultSeconds.Value)} tại {race.Name}."
                 : $"Xem bảng xếp hạng chính thức giải {race.Name} ngay!",
             ClickUrl: "/results",
             Data: new Dictionary<string, string>

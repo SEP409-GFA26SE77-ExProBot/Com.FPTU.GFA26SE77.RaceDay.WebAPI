@@ -172,7 +172,7 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>Lý do staff phát kit ngoài khung giờ nhận kit; null khi phát trong giờ.</summary>
     public string? KitOutsideWindowReason { get; private set; }
     public DateTime? FinishedAtUtc { get; private set; }
-    public long? ResultSeconds { get; private set; }
+    public decimal? ResultSeconds { get; private set; }
     /// <summary>
     /// Giữ chỗ capacity đến thời điểm này (PendingPayment). Null = không còn hold
     /// (đã paid / đã nhả / chưa reserve).
@@ -779,7 +779,7 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>
     /// Ghi nhận finish cho VĐV. Idempotent: quét lại không ghi đè lần đầu.
     /// </summary>
-    public bool Finish(DateTime finishedAtUtc, long resultSeconds)
+    public bool Finish(DateTime finishedAtUtc, decimal resultSeconds)
     {
         EnsureRaceNotStopped();
         if (Status == RegistrationStatus.Finished)
@@ -811,7 +811,7 @@ public sealed class EventRegistration : AggregateRoot
         return true;
     }
 
-    public void SetLeaderboardResult(DateTime startedAtUtc, DateTime finishedAtUtc, long resultSeconds)
+    public void SetLeaderboardResult(DateTime startedAtUtc, DateTime finishedAtUtc, decimal resultSeconds)
     {
         if (Status is not (RegistrationStatus.Confirmed or RegistrationStatus.Finished))
         {

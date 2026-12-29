@@ -127,7 +127,7 @@ public static class SimulationEligibility
         DateTime? gunStartedAtUtc,
         DateTime? startChipAtUtc,
         DateTime? finishedAtUtc,
-        long? resultSeconds,
+        decimal? resultSeconds,
         bool hasRealStartScan)
     {
         if (!sameEventAndDistance)

@@ -51,7 +51,7 @@ public sealed class SimulationRunHistoryModelTests
         AssertRequired(entity, "BibNumber", typeof(string), "character varying(30)", 30);
         AssertRequired(entity, "RunnerName", typeof(string), "character varying(100)", 100);
         AssertRequired(entity, "DistanceKm", typeof(double), "double precision");
-        AssertRequired(entity, "ResultSeconds", typeof(long), "bigint");
+        AssertRequired(entity, "ResultSeconds", typeof(decimal), "numeric(12,2)");
         AssertRequired(entity, "FinishSimMicroseconds", typeof(long), "bigint");
         AssertRequired(entity, "OfficialStartAtUtc", typeof(DateTime), "timestamp with time zone");
         AssertRequired(entity, "FinishedAtUtc", typeof(DateTime), "timestamp with time zone");

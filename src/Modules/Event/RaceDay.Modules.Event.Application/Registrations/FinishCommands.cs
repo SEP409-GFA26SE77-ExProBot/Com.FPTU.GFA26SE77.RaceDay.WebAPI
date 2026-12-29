@@ -22,7 +22,7 @@ public sealed record FinishResultDto(
     bool AlreadyScanned,
     string Status,
     DateTime? FinishedAtUtc,
-    long? ResultSeconds);
+    decimal? ResultSeconds);
 
 public sealed record FinishRegistrationCommand(Guid EventId, string Bib, Guid DistanceId)
     : IRequest<FinishResultDto>;
