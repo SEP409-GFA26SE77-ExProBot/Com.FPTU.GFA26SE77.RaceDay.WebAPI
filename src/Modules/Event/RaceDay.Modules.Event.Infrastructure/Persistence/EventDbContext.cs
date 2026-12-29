@@ -365,6 +365,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.MedicalCodesJson)
                 .HasColumnType("jsonb");
 
+            entity.Property(x => x.Medication).HasMaxLength(EventRegistration.MedicationMaxLength);
             entity.Property(x => x.HealthCertFileName).HasMaxLength(255);
             entity.Property(x => x.HealthCertUrl).HasMaxLength(2000);
             entity.Property(x => x.RejectionReason).HasMaxLength(1000);
