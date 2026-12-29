@@ -29,7 +29,7 @@ public sealed record KitPhotoUpload(Guid Key, byte[] Bytes)
     public bool StorageAttempted { get; internal set; }
 }
 
-public sealed record GetKitPhotoQuery(Guid RegistrationId) : IRequest<KitPhotoDto?>;
+public sealed record GetKitPhotoQuery(Guid RegistrationId, bool Resolution = false) : IRequest<KitPhotoDto?>;
 
 public sealed class GetKitPhotoQueryHandler(
     IEventRegistrationRepository registrations,
@@ -42,7 +42,10 @@ public sealed class GetKitPhotoQueryHandler(
     {
         if (currentUser.UserId is not { } userId) return null;
         var reg = await registrations.GetByIdAsync(request.RegistrationId, cancellationToken);
-        if (reg is null || !reg.HasKitPhoto(DateTime.UtcNow)) return null;
+        if (reg is null) return null;
+        var key = request.Resolution ? reg.KitSupportPhotoKey : reg.KitPhotoKey;
+        var expires = request.Resolution ? reg.KitSupportPhotoExpiresAtUtc : reg.KitPhotoExpiresAtUtc;
+        if (!key.HasValue || expires is null || expires <= DateTime.UtcNow) return null;
 
         if (reg.RunnerUserId != userId && !currentUser.IsAdmin)
         {
@@ -57,7 +60,7 @@ public sealed class GetKitPhotoQueryHandler(
             }
         }
 
-        var bytes = await storage.ReadAsync(reg.KitPhotoKey!.Value, cancellationToken);
+        var bytes = await storage.ReadAsync(key.Value, cancellationToken);
         return bytes is not null && KitPhotoPolicy.ContentType(bytes) is { } contentType
             ? new KitPhotoDto(bytes, contentType)
             : null;

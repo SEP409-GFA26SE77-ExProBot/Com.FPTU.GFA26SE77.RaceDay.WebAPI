@@ -55,6 +55,7 @@ public static class RegistrationTimelineSteps
     public const string KitCollected = "KitCollected";
     /// <summary>Runner pressed «Chưa nhận kit» after staff confirmed the kit.</summary>
     public const string KitNotReceivedReported = "KitNotReceivedReported";
+    public const string KitSupportResolved = "KitSupportResolved";
     /// <summary>Gun time reached: the runner joined the race (marker only, not used for timing).</summary>
     public const string Running = "Running";
     /// <summary>First read at a Start-type checkpoint (RFID mat or staff start scan); chip time starts here.</summary>

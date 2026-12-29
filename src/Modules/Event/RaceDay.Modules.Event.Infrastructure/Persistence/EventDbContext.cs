@@ -389,6 +389,11 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.KitCollectedByUserId);
             entity.Property(x => x.KitNotReceivedReportedAtUtc);
             entity.Property(x => x.KitNotReceivedNote).HasMaxLength(EventRegistration.KitReasonMaxLength);
+            entity.Property(x => x.KitSupportResolvedAtUtc).IsConcurrencyToken();
+            entity.Property(x => x.KitSupportOutcome).HasMaxLength(30);
+            entity.Property(x => x.KitSupportResolvedByName).HasMaxLength(200);
+            entity.Property(x => x.KitSupportResolutionNote).HasMaxLength(EventRegistration.KitReasonMaxLength);
+            entity.HasIndex(x => x.KitSupportPhotoExpiresAtUtc);
             entity.Property(x => x.FinishedAtUtc).IsConcurrencyToken();
             entity.Property(x => x.ResultSeconds).IsConcurrencyToken();
             entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
