@@ -1159,6 +1159,10 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<string>("Medication")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<Guid?>("ParticipantUserId")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");

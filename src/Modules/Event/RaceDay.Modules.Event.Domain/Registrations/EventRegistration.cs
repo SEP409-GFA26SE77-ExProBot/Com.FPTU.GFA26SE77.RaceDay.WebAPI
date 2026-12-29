@@ -150,6 +150,8 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>Tên VĐV muốn in trên BIB (khác số BIB); null = dùng họ tên.</summary>
     public string? BibName { get; private set; }
     public string MedicalCodesJson { get; private set; } = "[]";
+    /// <summary>Thuốc đặc trị đang sử dụng do VĐV tự khai; null = đơn cũ hoặc app chưa gửi.</summary>
+    public string? Medication { get; private set; }
     public string? HealthCertFileName { get; private set; }
     public string? HealthCertUrl { get; private set; }
     public bool LiabilityAccepted { get; private set; }
@@ -240,7 +242,8 @@ public sealed class EventRegistration : AggregateRoot
         bool liabilityAccepted,
         Guid? groupId = null,
         bool isProxy = false,
-        string? bibName = null)
+        string? bibName = null,
+        string? medication = null)
     {
         if (eventId == Guid.Empty || distanceId == Guid.Empty || userId == Guid.Empty)
         {
@@ -283,6 +286,7 @@ public sealed class EventRegistration : AggregateRoot
             ShirtColor = shirtColor?.Trim(),
             BibName = NormalizeBibName(bibName),
             MedicalCodesJson = string.IsNullOrWhiteSpace(medicalCodesJson) ? "[]" : medicalCodesJson,
+            Medication = NormalizeMedication(medication),
             HealthCertFileName = healthCertFileName?.Trim(),
             HealthCertUrl = healthCertUrl?.Trim(),
             LiabilityAccepted = true,
@@ -297,6 +301,18 @@ public sealed class EventRegistration : AggregateRoot
     }
 
     public const int BibNameMaxLength = 40;
+    public const int MedicationMaxLength = 200;
+
+    private static string? NormalizeMedication(string? medication)
+    {
+        if (string.IsNullOrWhiteSpace(medication)) return null;
+        var trimmed = medication.Trim();
+        if (trimmed.Length > MedicationMaxLength)
+        {
+            throw new DomainException($"Thuốc đặc trị tối đa {MedicationMaxLength} ký tự.");
+        }
+        return trimmed;
+    }
 
     private static string? NormalizeBibName(string? bibName)
     {
@@ -497,7 +513,8 @@ public sealed class EventRegistration : AggregateRoot
         string? healthCertFileName,
         string? healthCertUrl,
         bool liabilityAccepted,
-        string? bibName = null)
+        string? bibName = null,
+        string? medication = null)
     {
         if (Status != RegistrationStatus.Rejected)
         {
@@ -531,6 +548,8 @@ public sealed class EventRegistration : AggregateRoot
         ShirtColor = shirtColor?.Trim();
         BibName = NormalizeBibName(bibName);
         MedicalCodesJson = string.IsNullOrWhiteSpace(medicalCodesJson) ? "[]" : medicalCodesJson;
+        // Form nộp lại chưa có ô này: không gửi thì giữ nội dung đã khai.
+        Medication = NormalizeMedication(medication) ?? Medication;
         HealthCertFileName = healthCertFileName?.Trim();
         HealthCertUrl = healthCertUrl?.Trim();
         LiabilityAccepted = true;
