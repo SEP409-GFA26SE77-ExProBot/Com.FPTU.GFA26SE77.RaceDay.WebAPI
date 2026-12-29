@@ -129,6 +129,32 @@ public class RegistrationGroupTests
     }
 
     [Fact]
+    public async Task Saves_BibName_For_Each_Member()
+    {
+        var ctx = Setup();
+        var d10 = ctx.Race.Distances.First(d => d.Name == "10KM").Id;
+        var added = new List<EventRegistration>();
+        await ctx.Regs.AddAsync(Arg.Do<EventRegistration>(added.Add), Arg.Any<CancellationToken>());
+
+        var dto = await ctx.Handler.Handle(new CreateRegistrationGroupCommand(ctx.Race.Id, [
+            Member(d10, "079000000001", isSelf: true) with { BibName = "  An   Nguyen " },
+            Member(d10, "079000000002") with { BibName = "Bình" },
+            Member(d10, "079000000003")], true), CancellationToken.None);
+
+        Assert.Equal(["An Nguyen", "Bình", null], added.Select(r => r.BibName));
+        Assert.Equal(["An Nguyen", "Bình", null], dto.Members.Select(m => m.BibName));
+    }
+
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(41, false)]
+    public void BibName_Is_Limited_To_40_Chars(int length, bool valid)
+    {
+        var member = Member(Guid.NewGuid(), "079000000001") with { BibName = new string('A', length) };
+        Assert.Equal(valid, new GroupMemberInputValidator().Validate(member).IsValid);
+    }
+
+    [Fact]
     public async Task Rejects_Duplicate_IdNumber_Inside_Group()
     {
         var ctx = Setup();
