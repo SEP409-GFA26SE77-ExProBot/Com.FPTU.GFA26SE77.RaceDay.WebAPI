@@ -27,7 +27,7 @@ public sealed record StaffReportPhoto(Stream Content, string FileName, string Co
 
 /// <summary>
 /// A Staff/Photographer reports an incident to the organizer during the race. Returns null when the caller has no
-/// active assignment at the event. Check-in is not required: the incident may be why the staff member cannot.
+/// active assignment at the event. Staff must check in before sending an operational report.
 /// </summary>
 public sealed record SubmitStaffReportCommand(
     Guid EventId,
@@ -43,7 +43,7 @@ public sealed class SubmitStaffReportCommandHandler(
     PositioningAccess access,
     IStaffIncidentSink incidents,
     IFileStorage storage,
-    TimeProvider clock) : IRequestHandler<SubmitStaffReportCommand, StaffIncidentItem?>
+    TimeProvider clock, IStaffDutyQuery duty) : IRequestHandler<SubmitStaffReportCommand, StaffIncidentItem?>
 {
     public const int MaxDescriptionLength = 1000;
     public const long MaxPhotoBytes = 5 * 1024 * 1024;
@@ -56,14 +56,8 @@ public sealed class SubmitStaffReportCommandHandler(
         if (reporting is null || reporting.Assignments.Count == 0) return null;
 
         var now = clock.GetUtcNow();
-        if (reporting.AlertsStartAt is not { } opensAt)
-        {
-            throw new DomainException("Giải chưa có giờ xuất phát, đã kết thúc, bị hủy hoặc tạm khóa nên không gửi được báo cáo.");
-        }
-        if (now < opensAt)
-        {
-            throw new DomainException("Báo cáo sự cố mở từ 1 giờ trước giờ xuất phát.");
-        }
+        if (await duty.GetCheckedInAtAsync(request.EventId, request.UserId, cancellationToken) is null)
+            throw new DomainException(StaffCheckInRules.NotCheckedIn, "STAFF_CHECK_IN_REQUIRED");
 
         var type = request.IncidentType?.Trim();
         if (type is null || !StaffIncidentTypes.All.Contains(type))

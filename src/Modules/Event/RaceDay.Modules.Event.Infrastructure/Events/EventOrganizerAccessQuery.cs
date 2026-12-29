@@ -15,6 +15,7 @@ public sealed class EventOrganizerAccessQuery(EventDbContext db) : IEventOrganiz
             .Select(x => new
             {
                 x.Id, x.OrganizerUserId, x.Status, x.Name, x.EventDate,
+                x.KitPickupOpensAt, x.KitPickupClosesAt,
                 // Same rule as RaceEvent.EarliestStartTime: earliest distance start, else the event start.
                 StartTime = x.Distances.Min(distance => distance.StartAt) ?? x.StartTime
             })
@@ -32,6 +33,8 @@ public sealed class EventOrganizerAccessQuery(EventDbContext db) : IEventOrganiz
             race.StartTime is { } startTime
                 // Start times are race-local (Vietnam) wall-clock times, not UTC.
                 ? new DateTimeOffset(RaceLocalTime.ToUtc(race.EventDate, startTime))
-                : null);
+                : null,
+            race.KitPickupOpensAt is { } opens ? new DateTimeOffset(RaceLocalTime.ToUtc(DateOnly.FromDateTime(opens), TimeOnly.FromDateTime(opens))) : null,
+            race.KitPickupClosesAt is { } closes ? new DateTimeOffset(RaceLocalTime.ToUtc(DateOnly.FromDateTime(closes), TimeOnly.FromDateTime(closes))) : null);
     }
 }

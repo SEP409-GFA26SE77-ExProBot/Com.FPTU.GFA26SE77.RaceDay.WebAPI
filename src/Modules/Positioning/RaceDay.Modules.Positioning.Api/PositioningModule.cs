@@ -26,6 +26,7 @@ public static class PositioningModule
     public static IServiceCollection AddPositioningModule(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddScoped<PositioningAccess>();
+        services.AddScoped<IStaffDutyQuery, StaffDutyQuery>();
         services.AddSingleton<IPositionTracker, CachedPositionTracker>();
         services.AddSingleton<PositionEventStream>();
         services.AddSingleton<IPositionEventPublisher>(sp => sp.GetRequiredService<PositionEventStream>());
@@ -82,6 +83,13 @@ public static class PositioningModule
             var list = await sender.Send(new ListStaffCheckInsQuery(eventId, userId), ct);
             return list is null ? Results.Forbid() : Results.Ok(list);
         }).WithSummary("BTC xem nhân sự đang check-in QR (ai không có trong danh sách là chưa check-in).");
+
+        events.MapGet("/check-in", async (Guid eventId, ICurrentUserAccessor user, HttpResponse response, ISender sender, CancellationToken ct) =>
+        {
+            if (user.UserId is not Guid userId) return Results.Forbid();
+            response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await sender.Send(new GetMyStaffDutyQuery(eventId, userId), ct));
+        }).WithSummary("Nhân sự kiểm tra trạng thái điểm danh của mình");
 
         events.MapPost("/check-in", async (Guid eventId, StaffCheckInBody body, ICurrentUserAccessor user,
             ISender sender, CancellationToken ct) =>
