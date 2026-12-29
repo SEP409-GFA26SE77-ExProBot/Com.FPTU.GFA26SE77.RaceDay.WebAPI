@@ -138,6 +138,14 @@ public static class StaffCheckInRules
 
     public static void EnsureOpen(EventOrganizerAccessInfo race, DateTimeOffset now)
     {
+        if (race.Status is "Cancelled" or "Completed" or "Suspended")
+            throw new DomainException("Giải đã kết thúc, bị hủy hoặc tạm khóa nên không check-in được.");
+        if (race.StaffCheckInOpensAtUtc is { } opens && race.StaffCheckInClosesAtUtc is { } closes)
+        {
+            if (now < opens || now > closes)
+                throw new DomainException("Ngoài khung giờ check-in VĐV và nhân sự. Liên hệ BTC để mở giờ check-in.");
+            return;
+        }
         var opensAt = PositioningAccess.RaceDayOpensAt(race);
         if (opensAt is null)
         {

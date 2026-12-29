@@ -43,7 +43,7 @@ public class CheckInWorkflowTests
         Assert.Equal(date, h.Race.EventDate);
         Assert.Equal(start, h.Distance.StartAt);
         Assert.Equal(opened, await handler.Handle(action, default));
-        h.Events.Received(1).Update(h.Race);
+        h.Events.Received(2).Update(h.Race);
 
         var staffId = Guid.NewGuid();
         h.Current.UserId.Returns(staffId);
@@ -55,7 +55,7 @@ public class CheckInWorkflowTests
         h.Current.UserId.Returns(h.OrganizerId);
         gate.Enabled.Returns(false);
         await Assert.ThrowsAsync<DomainException>(() => handler.Handle(action, default));
-        h.Events.Received(1).Update(h.Race);
+        h.Events.Received(2).Update(h.Race);
     }
 
     private sealed class CheckInClock(DateTime now) : TimeProvider

@@ -44,6 +44,7 @@ public static class EventModule
     {
         // MediatR đăng ký tập trung ở Host (Program.cs)
         services.AddValidatorsFromAssembly(typeof(CreateRaceEventCommand).Assembly);
+        services.AddTransient(typeof(IPipelineBehavior<,>), typeof(StaffDutyBehavior<,>));
         services.AddDataProtection();
         services.AddEventInfrastructure(configuration);
         services.AddSingleton(new KitPhotoPolicy(configuration.GetValue("Event:RequireKitPhoto", true)));
@@ -396,7 +397,7 @@ public static class EventModule
         organizerApi.MapPost("/{eventId:guid}/simulation/open-runner-check-in", async (
             Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId), ct)))
-            .WithSummary("Mô phỏng: mở khung giờ check-in VĐV cho giải");
+            .WithSummary("Mô phỏng: mở chung check-in VĐV và nhân sự trong 60 phút, không đổi lịch giải");
 
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
             Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
