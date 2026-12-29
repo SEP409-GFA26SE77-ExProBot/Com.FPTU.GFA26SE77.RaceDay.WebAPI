@@ -41,8 +41,9 @@ public static class PrizeAwarding
 
                 if (byRank.TryGetValue(ranked.Rank, out var prize))
                 {
-                    awards.Add(EventPrizeAward.Create(
-                        prize, ranked.Registration.Id, ranked.Registration.UserId, nowUtc));
+                    // Vé nhóm: giải thuộc VĐV đã nhận vé, không phải người mua. Vé chưa ai nhận thì tạm ghi cho người mua.
+                    var ownerId = ranked.Registration.RunnerUserId ?? ranked.Registration.UserId;
+                    awards.Add(EventPrizeAward.Create(prize, ranked.Registration.Id, ownerId, nowUtc));
                 }
             }
         }
