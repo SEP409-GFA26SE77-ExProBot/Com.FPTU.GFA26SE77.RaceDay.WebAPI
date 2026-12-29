@@ -37,6 +37,19 @@ internal sealed class ExpiredKitPhotoWorker(
                             .SetProperty(row => row.KitPhotoKey, (Guid?)null)
                             .SetProperty(row => row.KitPhotoExpiresAtUtc, (DateTime?)null), stoppingToken);
                 }
+                var supportPhotos = await db.Registrations.AsNoTracking()
+                    .Where(row => row.KitSupportPhotoKey != null && row.KitSupportPhotoExpiresAtUtc <= now)
+                    .OrderBy(row => row.KitSupportPhotoExpiresAtUtc)
+                    .Select(row => new { row.Id, Key = row.KitSupportPhotoKey!.Value })
+                    .Take(500).ToListAsync(stoppingToken);
+                foreach (var photo in supportPhotos)
+                {
+                    await storage.DeleteAsync(photo.Key, stoppingToken);
+                    await db.Registrations.Where(row => row.Id == photo.Id && row.KitSupportPhotoKey == photo.Key)
+                        .ExecuteUpdateAsync(update => update
+                            .SetProperty(row => row.KitSupportPhotoKey, (Guid?)null)
+                            .SetProperty(row => row.KitSupportPhotoExpiresAtUtc, (DateTime?)null), stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)

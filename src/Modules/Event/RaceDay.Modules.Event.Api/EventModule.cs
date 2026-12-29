@@ -44,6 +44,7 @@ public static class EventModule
     {
         // MediatR đăng ký tập trung ở Host (Program.cs)
         services.AddValidatorsFromAssembly(typeof(CreateRaceEventCommand).Assembly);
+        services.AddTransient(typeof(IPipelineBehavior<,>), typeof(StaffDutyBehavior<,>));
         services.AddDataProtection();
         services.AddEventInfrastructure(configuration);
         services.AddSingleton(new KitPhotoPolicy(configuration.GetValue("Event:RequireKitPhoto", true)));
@@ -396,7 +397,7 @@ public static class EventModule
         organizerApi.MapPost("/{eventId:guid}/simulation/open-runner-check-in", async (
             Guid eventId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId), ct)))
-            .WithSummary("Mô phỏng: mở khung giờ check-in VĐV cho giải");
+            .WithSummary("Mô phỏng: mở chung check-in VĐV và nhân sự trong 60 phút, không đổi lịch giải");
 
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
             Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
@@ -874,6 +875,48 @@ public static class EventModule
             .DisableAntiforgery()
             .WithSummary("Xác nhận phát kit cùng ảnh chụp");
 
+        userApi.MapGet("/kit-support", async (Guid eventId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await mediator.Send(new ListKitSupportQuery(eventId), ct));
+        }).WithSummary("Yêu cầu hỗ trợ kit trong giải");
+
+        userApi.MapPost("/kit-support/{registrationId:guid}/resolve",
+            [RequestSizeLimit(KitPhotoPolicy.MaxBytes + 64 * 1024)] async (
+                Guid registrationId, Guid eventId, [FromForm] string outcome, [FromForm] string? note,
+                IFormFile? file, IMediator mediator, [FromServices] EventDbContext db,
+                [FromServices] IKitPhotoStorage storage, [FromServices] ILoggerFactory logs, CancellationToken ct) =>
+            {
+                KitPhotoUpload? upload = null;
+                if (file is not null)
+                {
+                    if (file.Length is <= 0 or > KitPhotoPolicy.MaxBytes)
+                        return Results.BadRequest(new { message = "Ảnh phải có dung lượng tối đa 2 MB." });
+                    using var stream = new MemoryStream((int)file.Length);
+                    await file.CopyToAsync(stream, ct);
+                    upload = new KitPhotoUpload(Guid.NewGuid(), stream.ToArray());
+                }
+                try
+                {
+                    return Results.Ok(await RetryTicketWriteAsync(db, () => mediator.Send(
+                        new ResolveKitSupportCommand(eventId, registrationId, outcome, note, upload), ct)));
+                }
+                finally
+                {
+                    if (upload?.StorageAttempted == true)
+                        await DeleteUnattachedKitPhotoAsync(upload.Key, registrationId, db, storage, logs);
+                }
+            }).DisableAntiforgery().WithSummary("Hoàn tất xử lý hỗ trợ kit tại quầy");
+
+        userApi.MapGet("/registrations/{registrationId:guid}/kit-support/photo", async (
+            Guid registrationId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+            var photo = await mediator.Send(new GetKitPhotoQuery(registrationId, Resolution: true), ct);
+            return photo is null ? Results.NotFound() : Results.File(photo.Bytes, photo.ContentType);
+        }).WithSummary("Ảnh xác nhận trao bổ sung kit");
+
         userApi.MapGet("/registrations/{registrationId:guid}/kit/photo", async (
             Guid registrationId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
         {
@@ -1311,7 +1354,7 @@ public static class EventModule
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             if (!await db.Registrations.AsNoTracking()
-                    .AnyAsync(row => row.Id == registrationId && row.KitPhotoKey == key, cleanup.Token))
+                    .AnyAsync(row => row.Id == registrationId && (row.KitPhotoKey == key || row.KitSupportPhotoKey == key), cleanup.Token))
                 await storage.DeleteAsync(key, cleanup.Token);
         }
         catch (Exception ex)

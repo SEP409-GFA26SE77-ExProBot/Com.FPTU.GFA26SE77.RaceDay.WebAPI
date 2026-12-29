@@ -452,14 +452,15 @@ public sealed class PositioningTests
     [InlineData(61, false)]
     [InlineData(60, true)]
     [InlineData(null, false)]
-    public async Task SubmitReport_OpensOneHourBeforeStartWithoutCheckIn(int? minutesUntilStart, bool open)
+    public async Task SubmitReport_RequiresCheckInEvenWhenTheWindowIsOpen(int? minutesUntilStart, bool open)
     {
         var fixture = new Fixture(["duty:float"], minutesUntilStart);
         fixture.CheckIns.GetAsync(EventId, StaffId, Arg.Any<CancellationToken>()).Returns((DateTimeOffset?)null);
         var command = new SubmitStaffReportCommand(EventId, StaffId, "Medical", "Nhân sự bị ngất", null, null, null, null);
 
-        if (open) Assert.NotNull(await fixture.SubmitReport(command));
-        else await Assert.ThrowsAsync<DomainException>(() => fixture.SubmitReport(command));
+        var error = await Assert.ThrowsAsync<DomainException>(() => fixture.SubmitReport(command));
+        Assert.Equal("STAFF_CHECK_IN_REQUIRED", error.Code);
+        await fixture.Storage.DidNotReceiveWithAnyArgs().UploadAsync(default!, default!, default!, default!, default);
     }
 
     [Fact]
@@ -522,7 +523,8 @@ public sealed class PositioningTests
         }
 
         public Task<StaffIncidentItem?> SubmitReport(SubmitStaffReportCommand command)
-            => new SubmitStaffReportCommandHandler(Access, Incidents, Storage, new FixedClock()).Handle(command, CancellationToken.None);
+            => new SubmitStaffReportCommandHandler(Access, Incidents, Storage, new FixedClock(),
+                new StaffDutyQuery(Access, CheckIns, new FixedClock())).Handle(command, CancellationToken.None);
 
         public Task<PositionReceipt?> Handle(ReportPositionBody body, Guid? userId = null)
             => _handler.Handle(new ReportPositionCommand(EventId, userId ?? StaffId, body), CancellationToken.None);

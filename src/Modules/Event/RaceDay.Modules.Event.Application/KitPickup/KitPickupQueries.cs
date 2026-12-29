@@ -83,10 +83,6 @@ public sealed class OpenSimulationRunnerCheckInCommandHandler(
             throw new DomainException("Giải đã kết thúc, bị huỷ hoặc bị đình chỉ: không mở được check-in.");
 
         var now = clock.GetUtcNow().UtcDateTime;
-        var window = KitPickupPolicy.Resolve(race);
-        if (window.ClosesAtUtc.HasValue && window.Contains(now))
-            return GetKitPickupQueryHandler.Describe(race);
-
         var localNow = TimeZoneInfo.ConvertTimeFromUtc(now, RaceLocalTime.Zone);
         var opens = localNow.AddTicks(-(localNow.Ticks % TimeSpan.TicksPerMinute));
         race.SetKitPickup(opens, opens.AddHours(1), race.KitPickupLocation);

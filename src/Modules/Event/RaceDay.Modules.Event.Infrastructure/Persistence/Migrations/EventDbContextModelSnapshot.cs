@@ -1149,6 +1149,31 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
 
+                    b.Property<string>("KitSupportOutcome")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime?>("KitSupportPhotoExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("KitSupportPhotoKey")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("KitSupportResolutionNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("KitSupportResolvedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("KitSupportResolvedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("KitSupportResolvedByUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("LiabilityAccepted")
                         .HasColumnType("boolean");
 
@@ -1262,6 +1287,8 @@ namespace RaceDay.Modules.Event.Infrastructure.Persistence.Migrations
                     b.HasIndex("GroupId");
 
                     b.HasIndex("KitPhotoExpiresAtUtc");
+
+                    b.HasIndex("KitSupportPhotoExpiresAtUtc");
 
                     b.HasIndex("EventId", "IdNumberNormalized");
 

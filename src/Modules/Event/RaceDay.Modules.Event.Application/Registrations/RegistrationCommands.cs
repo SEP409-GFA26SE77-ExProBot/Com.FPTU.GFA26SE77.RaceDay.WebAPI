@@ -85,7 +85,8 @@ public sealed record RegistrationDto(
     DateTime? TicketActivatedAtUtc = null,
     bool CanActivateTicket = false,
     /// <summary>Thuốc đặc trị VĐV đang sử dụng, chỉ để y tế / BTC biết; không dùng để xét duyệt.</summary>
-    string? Medication = null);
+    string? Medication = null,
+    KitSupportDto? KitSupport = null);
 
 public static class RegistrationDtoMapper
 {
@@ -167,7 +168,8 @@ public static class RegistrationDtoMapper
             HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow),
             TicketActivatedAtUtc: r.TicketActivatedAtUtc,
             CanActivateTicket: ticketReady && r.CanActivateTicket,
-            Medication: r.Medication);
+            Medication: r.Medication,
+            KitSupport: groupSummary ? null : KitSupportDto.From(r));
         return groupSummary ? dto with
         {
             Email = r.RecipientEmailNormalized ?? r.Email,

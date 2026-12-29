@@ -340,7 +340,8 @@ public sealed record CheckInListItemDto(
     DateTime? KitNotReceivedReportedAtUtc = null,
     Guid? GroupId = null,
     bool IsProxy = false,
-    bool RequiresTicketClaim = false);
+    bool RequiresTicketClaim = false,
+    DateTime? KitSupportResolvedAtUtc = null);
 
 public sealed record ListEventCheckInsQuery(Guid EventId, Guid? GroupId = null)
     : IRequest<IReadOnlyList<CheckInListItemDto>>;
@@ -405,7 +406,7 @@ public sealed class ListEventCheckInsQueryHandler(
                     r.KitCollectedAtUtc,
                     r.KitNotReceivedReportedAtUtc,
                     r.GroupId,
-                    r.IsProxy, r.RequiresTicketClaim);
+                    r.IsProxy, r.RequiresTicketClaim, r.KitSupportResolvedAtUtc);
             })
             .OrderByDescending(x => x.CheckedInAtUtc.HasValue)
             .ThenByDescending(x => x.CheckedInAtUtc)

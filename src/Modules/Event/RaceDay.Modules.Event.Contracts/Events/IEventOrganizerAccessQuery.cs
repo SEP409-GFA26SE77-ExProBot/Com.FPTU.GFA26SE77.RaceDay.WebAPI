@@ -12,4 +12,6 @@ public sealed record EventOrganizerAccessInfo(
     /// <summary>RaceEventStatus name (Draft, Approved, RegistrationOpen, …).</summary>
     string Status,
     string Name,
-    DateTimeOffset? StartsAtUtc = null);
+    DateTimeOffset? StartsAtUtc = null,
+    DateTimeOffset? StaffCheckInOpensAtUtc = null,
+    DateTimeOffset? StaffCheckInClosesAtUtc = null);
