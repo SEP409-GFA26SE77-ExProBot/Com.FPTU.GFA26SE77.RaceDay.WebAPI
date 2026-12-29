@@ -12,7 +12,7 @@ namespace RaceDay.Modules.Event.Application.Registrations;
 
 /// <summary>
 /// Một trong ba cách tra VĐV: Bib, IdNumber (CCCD/hộ chiếu VĐV đã khai khi đăng ký) hoặc QrPayload.
-/// Nhận kit: ProxyName + ProxyIdNumber khi người khác nhận hộ; OutsideWindowReason khi staff phát ngoài giờ nhận kit;
+/// ProxyName + ProxyIdNumber dành cho dữ liệu nhận hộ cũ; OutsideWindowReason không mở ngoại lệ ngoài giờ.
 /// CapturedAtUtc = lúc quét thật cho lượt đồng bộ offline (chấp nhận trong 24 giờ qua).
 /// </summary>
 public sealed record CheckInRequestDto(
@@ -102,27 +102,20 @@ public sealed class CheckInRegistrationCommandHandler(
             cancellationToken);
 
         var now = DateTime.UtcNow;
-        var at = request.CapturedAtUtc is { } captured
-                 && captured.ToUniversalTime() <= now.AddMinutes(1)
-                 && captured.ToUniversalTime() >= now - MaxCapturedAge
-            ? DateTime.SpecifyKind(captured.ToUniversalTime(), DateTimeKind.Utc)
-            : now;
+        var at = request.CapturedAtUtc?.ToUniversalTime() ?? now;
+        if (at > now.AddMinutes(1) || at < now - MaxCapturedAge)
+            throw new DomainException("Giờ quét offline không hợp lệ hoặc đã quá 24 giờ. Không thể đồng bộ lượt check-in này.",
+                "CHECK_IN_CAPTURE_INVALID");
         if (race.Status == RaceEventStatus.Cancelled)
             throw new DomainException("Giải đã hủy.");
 
         var window = KitPickupPolicy.Resolve(race);
         var outside = !window.Contains(at);
-        var reason = string.IsNullOrWhiteSpace(request.OutsideWindowReason) ? null : request.OutsideWindowReason.Trim();
-        if (reg.CheckedInAtUtc is null && outside && reason is null && !organizerOrAdmin)
-        {
-            throw new DomainException(
-                $"Ngoài giờ nhận kit ({KitPickupPolicy.ToLocalText(window.OpensAtUtc)?.Replace('T', ' ')} → "
-                + $"{KitPickupPolicy.ToLocalText(window.ClosesAtUtc)?.Replace('T', ' ')}). Nhập lý do để vẫn phát kit.",
-                KitPickupPolicy.OutsideWindowCode);
-        }
+        if (reg.CheckedInAtUtc is null)
+            KitPickupPolicy.EnsureWithinWindow(window, at, "check-in");
 
         var proxyId = CheckInRegistrationCommandHandler.NormalizeIdNumber(request.ProxyIdNumber);
-        var firstTime = reg.CheckIn(userId, at, request.ProxyName, proxyId, outside ? reason : null);
+        var firstTime = reg.CheckIn(userId, at, request.ProxyName, proxyId);
         if (firstTime)
         {
             registrations.Update(reg);
@@ -235,6 +228,7 @@ public sealed class CheckInRegistrationCommandHandler(
                 || ticket.EventId != eventId || qrEvent != eventId || ticket.TicketRevision != qrRevision
                 || ticket.BibNumber != qrBib || !TicketQr.IsClaimValid(ticket, sig))
                 throw new DomainException(InvalidTicketQr);
+            EnsureActivated(ticket);
             return ticket;
         }
 
@@ -252,8 +246,28 @@ public sealed class CheckInRegistrationCommandHandler(
             throw new DomainException(InvalidTicketQr);
         }
 
+        if (!reg.IsHeldByRunner)
+            throw new DomainException(ProxyTicketQr);
+
+        EnsureActivated(reg);
         return reg;
     }
+
+    /// <summary>
+    /// QR chỉ có hiệu lực sau khi VĐV bấm «Tôi muốn check-in». Tra BIB/CCCD không qua đây: đó là lối dự phòng khi VĐV không mở được QR.
+    /// </summary>
+    private static void EnsureActivated(EventRegistration reg)
+    {
+        if (!reg.IsTicketActivated)
+            throw new DomainException(TicketNotActivated, TicketNotActivatedCode);
+    }
+
+    public const string TicketNotActivatedCode = "TICKET_NOT_ACTIVATED";
+    public const string TicketNotActivated =
+        "VĐV chưa bấm «Tôi muốn check-in». Nhờ VĐV mở vé trong «Đăng ký của tôi», bấm nút này rồi quét lại QR.";
+
+    public const string ProxyTicketQr =
+        "Vé đăng ký hộ không check-in bằng QR của trưởng nhóm. Tra CCCD hoặc BIB của chính VĐV.";
 
     public const string InvalidTicketQr =
         "QR vé không hợp lệ hoặc đã bị chỉnh sửa. Nhập BIB hoặc CCCD để check-in.";

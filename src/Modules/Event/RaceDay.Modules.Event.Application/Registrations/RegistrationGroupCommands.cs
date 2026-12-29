@@ -182,6 +182,8 @@ public sealed class GroupMemberInputValidator : AbstractValidator<GroupMemberInp
         RuleFor(x => x.ShirtSize).MaximumLength(20);
         RuleFor(x => x.ShirtColor).MaximumLength(50);
         RuleFor(x => x.MedicalCodes).NotEmpty().WithMessage("Cần khai báo tình trạng sức khoẻ.");
+        RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
+            .WithMessage(x => MedicalEligibility.RefusedMemberMessage(x.FullName));
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
     }
@@ -220,7 +222,8 @@ public sealed class CreateRegistrationGroupCommandHandler(
         race.EnsureAcceptsRegistration();
 
         TicketClaimPolicy.EnsureConfigured(configuration);
-        var members = request.Members;
+        IReadOnlyList<GroupMemberInput> members = request.Members
+            .Select(m => m with { ShirtSize = EventShirtSizes.Resolve(race, m.ShirtSize) }).ToList();
         if (members.Any(m => m.IsSelf))
         {
             var account = accounts is null ? null : await accounts.GetByIdAsync(userId, cancellationToken);

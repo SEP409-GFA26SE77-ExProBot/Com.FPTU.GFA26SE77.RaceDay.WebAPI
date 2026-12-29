@@ -32,16 +32,17 @@ public sealed class TicketClaims(EventDbContext db, IUserRepository accounts, IC
     {
         var reg = await ReadAsync(token, ct);
         var account = await accounts.GetByEmailAsync(reg.RecipientEmailNormalized!, ct);
-        return new { email = reg.RecipientEmailNormalized, account = account is null ? "new"
+        return new { email = reg.RecipientEmailNormalized, reg.FullName, reg.Phone, account = account is null ? "new"
             : account.Status == UserStatus.Locked ? "locked" : account.EmailVerified ? "existing" : "pending" };
     }
 
-    public async Task RegisterAsync(string token, string username, string password, CancellationToken ct)
+    public async Task RegisterAsync(string token, string username, string password, CancellationToken ct,
+        string? fullName = null, string? phone = null)
     {
         var reg = await ReadAsync(token, ct);
         if (reg.ParticipantUserId.HasValue) throw new DomainException("Vé đã được nhận.");
         await mediator.Send(new RegisterUserCommand(reg.RecipientEmailNormalized!, username, password,
-            reg.FullName, reg.Phone, reg.DateOfBirth,
+            fullName?.Trim() ?? reg.FullName, phone is null ? reg.Phone : string.IsNullOrWhiteSpace(phone) ? null : phone.Trim(), reg.DateOfBirth,
             Enum.TryParse<GenderDto>(reg.Gender, true, out var gender) && Enum.IsDefined(gender)
                 ? gender : GenderDto.Unknown) { InvitationOnly = true }, ct);
     }
@@ -326,9 +327,7 @@ internal sealed class TicketClaimEmailWorker(IServiceScopeFactory scopes, IConfi
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.ClaimRetryAtUtc, now.AddMinutes(2)), ct);
             if (leased == 0) continue;
             var link = new Uri(origin, "/claim-ticket#" + TicketClaimLink.Create(reg.Id, reg.TicketRevision!.Value, config));
-            await sender.SendAsync(new EmailMessage(reg.RecipientEmailNormalized!, "Nhận vé RaceDay",
-                $"<p><a href=\"{link.AbsoluteUri}\">Nhận vé RaceDay</a></p><p>Đăng nhập hoặc tạo tài khoản để nhận vé.</p>",
-                $"Nhận vé RaceDay: {link.AbsoluteUri}"), ct);
+            await sender.SendAsync(RegistrationEmailTemplates.TicketClaim(reg, link), ct);
             await db.Registrations.Where(r => r.Id == reg.Id && r.TicketRevision == reg.TicketRevision)
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.ClaimSentAtUtc, DateTime.UtcNow), ct);
         }

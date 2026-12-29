@@ -80,7 +80,10 @@ public sealed record RegistrationDto(
     bool RequiresTicketClaim = false,
     DateTime? ClaimedAtUtc = null,
     bool TicketSuspended = false,
-    bool HasKitPhoto = false);
+    bool HasKitPhoto = false,
+    /// <summary>Null = VĐV chưa bấm «Tôi muốn check-in», khi đó <see cref="QrPayload"/> cũng null.</summary>
+    DateTime? TicketActivatedAtUtc = null,
+    bool CanActivateTicket = false);
 
 public static class RegistrationDtoMapper
 {
@@ -116,12 +119,13 @@ public static class RegistrationDtoMapper
 
         string? ticketCode = null;
         object? qr = null;
-        if (!string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed
+        var ticketReady = !string.IsNullOrWhiteSpace(r.BibNumber) && r.Status == RegistrationStatus.Confirmed
             && race?.Status != RaceEventStatus.Cancelled
-            && (!r.RequiresTicketClaim || (viewerIsParticipant && r.CanUseClaimedTicket)))
+            && (!r.RequiresTicketClaim || (viewerIsParticipant && r.CanUseClaimedTicket));
+        if (ticketReady)
         {
             ticketCode = $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}"[..Math.Min(80, $"RD-{r.EventId:N}-{r.BibNumber}-{r.UserId:N}".Length)];
-            qr = TicketQr.Payload(r, distance);
+            if (r.IsTicketActivated && r.IsHeldByRunner) qr = TicketQr.Payload(r, distance);
         }
 
         var dto = new RegistrationDto(
@@ -158,7 +162,9 @@ public static class RegistrationDtoMapper
             race?.Status == RaceEventStatus.Cancelled,
             race?.Status == RaceEventStatus.Cancelled ? race.CancellationReason : null,
             r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended,
-            HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow));
+            HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow),
+            TicketActivatedAtUtc: r.TicketActivatedAtUtc,
+            CanActivateTicket: ticketReady && r.CanActivateTicket);
         return groupSummary ? dto with
         {
             Email = r.RecipientEmailNormalized ?? r.Email,
@@ -214,6 +220,8 @@ public sealed class CreateRegistrationCommandValidator : AbstractValidator<Creat
         RuleFor(x => x.ShirtColor).MaximumLength(50);
         RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
+        RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
+            .WithMessage(MedicalEligibility.RefusedMessage);
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -238,6 +246,7 @@ public sealed class CreateRegistrationCommandHandler(
             ?? throw new DomainException("Không tìm thấy giải.");
 
         race.EnsureAcceptsRegistration();
+        var shirtSize = EventShirtSizes.Resolve(race, request.ShirtSize);
         var distance = race.GetDistance(request.DistanceId);
         if (!distance.HasAvailableSlot)
         {
@@ -361,7 +370,7 @@ public sealed class CreateRegistrationCommandHandler(
             request.EmergencyName,
             request.EmergencyPhone,
             request.ShirtType,
-            request.ShirtSize,
+            shirtSize,
             request.ShirtColor,
             medicalJson,
             request.HealthCertFileName,
@@ -581,7 +590,6 @@ public sealed class ApproveRegistrationCommandHandler(
         registrations.Update(reg);
 
         var ticketCode = RegistrationEmailTemplates.BuildTicketCode(reg);
-        var qrJson = RegistrationEmailTemplates.BuildQrJson(reg, distance);
 
         await eventBus.PublishAsync(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
@@ -597,7 +605,7 @@ public sealed class ApproveRegistrationCommandHandler(
         try
         {
             await emailSender.SendAsync(
-                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode, qrJson),
+                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode),
                 cancellationToken);
         }
         catch (Exception ex)
@@ -745,6 +753,8 @@ public sealed class ResubmitRejectedRegistrationCommandValidator
         RuleFor(x => x.ShirtColor).MaximumLength(50);
         RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
+        RuleFor(x => x.MedicalCodes).Must(MedicalEligibility.IsEligible)
+            .WithMessage(MedicalEligibility.RefusedMessage);
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
         RuleFor(x => x.LiabilityAccepted).Equal(true)
@@ -788,6 +798,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
         }
 
+        var shirtSize = EventShirtSizes.Resolve(race, request.ShirtSize, reg.ShirtSize);
         var medicalJson = JsonSerializer.Serialize(request.MedicalCodes ?? Array.Empty<string>());
         reg.UpdateProfileAndResubmit(
             request.FullName,
@@ -802,7 +813,7 @@ public sealed class ResubmitRejectedRegistrationCommandHandler(
             request.EmergencyName,
             request.EmergencyPhone,
             request.ShirtType,
-            request.ShirtSize,
+            shirtSize,
             request.ShirtColor,
             medicalJson,
             request.HealthCertFileName,

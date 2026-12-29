@@ -11,7 +11,7 @@ namespace RaceDay.Modules.Event.Application.Registrations;
 
 /// <summary>
 /// VĐV tick «không bệnh lý» (hoặc để trống medical) → auto Confirm + cấp BIB sau thanh toán / resubmit.
-/// Có bệnh lý đặc biệt → giữ PendingApproval để BTC duyệt tay.
+/// Đơn mới có bệnh lý bị từ chối từ lúc gửi (<see cref="MedicalEligibility"/>); chỉ đơn cũ còn khai bệnh lý mới giữ PendingApproval để BTC duyệt tay.
 /// </summary>
 internal static class RegistrationAutoApproval
 {
@@ -53,7 +53,6 @@ internal static class RegistrationAutoApproval
         registrations.Update(reg);
 
         var ticketCode = RegistrationEmailTemplates.BuildTicketCode(reg);
-        var qrJson = RegistrationEmailTemplates.BuildQrJson(reg, distance);
 
         await eventBus.PublishAsync(
             new RegistrationConfirmedIntegrationEvent(reg.Id, reg.EventId, reg.UserId, reg.BibNumber!, ticketCode),
@@ -66,7 +65,7 @@ internal static class RegistrationAutoApproval
         try
         {
             await emailSender.SendAsync(
-                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode, qrJson),
+                RegistrationEmailTemplates.TicketConfirmed(reg, race, distance, ticketCode),
                 cancellationToken);
         }
         catch (Exception ex)

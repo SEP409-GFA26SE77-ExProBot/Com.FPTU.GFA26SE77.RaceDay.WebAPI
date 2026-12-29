@@ -393,6 +393,11 @@ public static class EventModule
             .WithDescription("Body { opensAt, closesAt, location } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
                 + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát).");
 
+        organizerApi.MapPost("/{eventId:guid}/simulation/open-runner-check-in", async (
+            Guid eventId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId), ct)))
+            .WithSummary("Mô phỏng: mở khung giờ check-in VĐV cho giải");
+
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
             Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
@@ -435,10 +440,10 @@ public static class EventModule
 
         organizerApi.MapPut("/{eventId:guid}/apparel", async (
             Guid eventId, ReplaceEventApparelRequest body, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib), ct)))
+            Results.Ok(await mediator.Send(new ReplaceEventApparelCommand(eventId, body.Shirt, body.Bib, body.ShirtSizes), ct)))
             .WithSummary("Thay thế cấu hình mẫu áo, size áo và mẫu BIB")
             .WithDescription("Body gồm shirt (name, description, imageUrl = ảnh áo 2 mặt, sizeChartImageUrl = ảnh bảng size) "
-                + "và bib (name, description, imageUrl). Ảnh tải lên R2 qua POST /organizer/{eventId}/apparel/images; DB chỉ lưu URL.")
+                + "và bib (name, description, imageUrl), shirtSizes (1–20 size cho VĐV chọn, mỗi size ≤ 20 ký tự; bỏ trống = giữ nguyên). Ảnh tải lên R2 qua POST /organizer/{eventId}/apparel/images; DB chỉ lưu URL.")
             .Accepts<ReplaceEventApparelRequest>("application/json")
             .Produces<EventApparelDto>();
 
@@ -827,8 +832,8 @@ public static class EventModule
                 "Body: { eventId, bib?, idNumber?, qrPayload? } — gửi một trong ba; thứ tự ưu tiên bib → idNumber → qrPayload. "
                 + "idNumber = số CCCD/giấy tờ VĐV khai khi đăng ký (bỏ qua khoảng trắng, dấu chấm, gạch nối). "
                 + "Nhiều đăng ký Confirmed trùng CCCD → 400, dùng BIB/QR. QR JSON từ vé: { user_id, bib, event_id, distance }. "
-                + "Nhận kit: proxyName + proxyIdNumber khi nhận hộ; ngoài giờ nhận kit staff nhận 400 code=KIT_OUTSIDE_WINDOW, "
-                + "gửi lại kèm outsideWindowReason (BTC/Admin không bị giới hạn giờ). capturedAtUtc: giờ quét thật khi đồng bộ offline (≤ 24 giờ). "
+                + "Ngoài khung giờ check-in trả 400 code=KIT_OUTSIDE_WINDOW cho mọi vai trò, không có ngoại lệ bằng lý do. "
+                + "capturedAtUtc: giữ giờ quét offline hợp lệ trong 24 giờ; quá hạn hoặc giờ quét không hợp lệ bị từ chối. "
                 + "Quyền: Admin, chủ giải, hoặc staff Active đã LinkUser.");
 
         userApi.MapPost("/check-in/{registrationId:guid}/kit", async (
@@ -837,21 +842,22 @@ public static class EventModule
             .WithSummary("Staff xác nhận VĐV đã nhận kit (sau khi check-in)")
             .WithDescription(
                 "Query: eventId. VĐV phải đã check-in (POST /check-in). Ghi một lần; gọi lại trả alreadyConfirmed = true. "
+                + "Chỉ phát kit trong khung giờ quy định cho mọi vai trò; ngoài giờ trả KIT_OUTSIDE_WINDOW. "
                 + "Sau khi xác nhận, VĐV thấy nút «Chưa nhận kit» trên /my-registrations đến khi chuyển Running. "
                 + "Quyền giống POST /check-in.");
 
         userApi.MapPost("/check-in/{registrationId:guid}/kit/photo",
             [RequestSizeLimit(KitPhotoPolicy.MaxBytes + 64 * 1024)] async (
-                Guid registrationId, Guid eventId, IFormFile file, [FromForm] string? outsideWindowReason,
-                IMediator mediator, EventDbContext db, IKitPhotoStorage storage, ILoggerFactory logs, CancellationToken ct) =>
+                Guid registrationId, Guid eventId, IFormFile file,
+                IMediator mediator, [FromServices] EventDbContext db, [FromServices] IKitPhotoStorage storage,
+                [FromServices] ILoggerFactory logs, CancellationToken ct) =>
             {
                 if (file.Length is <= 0 or > KitPhotoPolicy.MaxBytes)
                     return Results.BadRequest(new { message = "Ảnh nhận kit phải có dung lượng tối đa 2 MB." });
                 using var photo = new MemoryStream((int)file.Length);
                 await file.CopyToAsync(photo, ct);
                 var upload = new KitPhotoUpload(Guid.NewGuid(), photo.ToArray());
-                var command = new ConfirmKitCollectedCommand(eventId, registrationId,
-                    new KitHandoverRequest(null, null, outsideWindowReason), upload);
+                var command = new ConfirmKitCollectedCommand(eventId, registrationId, Photo: upload);
                 var committed = false;
                 try
                 {
@@ -905,6 +911,18 @@ public static class EventModule
                 "Body: { note? (≤ 500), evidenceLinks? (≤ 5 fileUrl prize-dispute hoặc link kết quả) }. Tạo báo cáo gửi Manager và khiếu nại gửi BTC "
                 + "(tiêu đề «Người chạy chưa nhận thưởng»).")
             .Produces<RegistrationPrizeDto>();
+
+        userApi.MapPost("/registrations/{registrationId:guid}/activate-ticket", async (
+                Guid registrationId, IMediator mediator, [FromServices] EventDbContext db, HttpContext context, CancellationToken ct) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Ok(await RetryTicketWriteAsync(db, () => mediator.Send(new ActivateTicketCommand(registrationId), ct)));
+            })
+            .WithSummary("VĐV bấm «Tôi muốn check-in» để sinh QR")
+            .WithDescription(
+                "Chỉ tài khoản chính chủ (vé nhóm: người đã nhận vé; trưởng nhóm không lấy được QR vé đăng ký hộ). Vé phải confirmed, có BIB, không bị tạm khóa, giải chưa hủy. "
+                + "Ghi một lần, không hoàn tác; gọi lại trả cùng vé. Trước khi bấm, qrPayload = null và quét QR trả code=TICKET_NOT_ACTIVATED.")
+            .Produces<RegistrationDto>();
 
         userApi.MapPost("/registrations/{registrationId:guid}/kit-not-received", async (
                 Guid registrationId, ReportKitNotReceivedRequest? body, IMediator mediator, CancellationToken ct) =>
@@ -989,7 +1007,8 @@ public static class EventModule
             Results.Ok(await claims.ContextAsync(body.Token ?? "", ct)));
         publicApi.MapPost("/ticket-claims/register", async (TicketSignup body, [FromServices] TicketClaims claims, CancellationToken ct) =>
         {
-            await claims.RegisterAsync(body.Token ?? "", body.Username ?? "", body.Password ?? "", ct);
+            await claims.RegisterAsync(body.Token ?? "", body.Username ?? "", body.Password ?? "", ct,
+                body.FullName, body.Phone);
             return Results.NoContent();
         });
         userApi.MapPost("/ticket-claims/accept", async (TicketToken body, [FromServices] TicketClaims claims, CancellationToken ct) =>
@@ -1282,7 +1301,7 @@ public static class EventModule
     }
 
     private sealed record TicketToken(string? Token);
-    private sealed record TicketSignup(string? Token, string? Username, string? Password);
+    private sealed record TicketSignup(string? Token, string? Username, string? Password, string? FullName, string? Phone);
     private sealed record TicketCorrection(string? Email, string? Reason, bool Reissue = false);
 
     private static async Task DeleteUnattachedKitPhotoAsync(Guid key, Guid registrationId,
@@ -1562,7 +1581,8 @@ public static class EventModule
 
     private sealed record ReplaceEventApparelRequest(
         EventShirtDesignDto? Shirt,
-        EventBibDesignDto? Bib);
+        EventBibDesignDto? Bib,
+        IReadOnlyList<string>? ShirtSizes = null);
 
     private sealed record CreateRegistrationRequest(
         Guid DistanceId,

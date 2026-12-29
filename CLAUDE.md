@@ -156,10 +156,10 @@ Organizer page "Thông báo" (UserWeb `organizer/events/[id]/notifications`; the
 
 ## Kit pickup (added 2026-11-28)
 
-- Check-in = BIB/kit handed over, recorded once. Window per event: `RaceEvent.KitPickupOpensAt/ClosesAt` (Vietnam wall-clock, `timestamp without time zone`) + `KitPickupLocation`; both null = default `KitPickupPolicy`: earliest start (distance `StartAt`, else event `StartTime`) − 3 h → start. No start time = nothing enforced.
-- `POST /event/check-in` outside the window: active staff get 400 `{ error, code: "KIT_OUTSIDE_WINDOW" }` and must resend with `outsideWindowReason`; organizer/Admin are not limited (the flag is still returned). `DomainException(message, code)` → middleware adds `code` to the JSON.
+- Check-in records presence; kit handover is a separate confirmation after a committed check-in. Window per event: `RaceEvent.KitPickupOpensAt/ClosesAt` (Vietnam wall-clock, `timestamp without time zone`) + `KitPickupLocation`; both null = default `KitPickupPolicy`: earliest start (distance `StartAt`, else event `StartTime`) − 3 h → start. No start time = nothing enforced.
+- New check-ins and kit handovers outside the window return 400 `{ error, code: "KIT_OUTSIDE_WINDOW" }` for every role, including organizer/Admin. Legacy `outsideWindowReason` inputs do not bypass the window. Read-only preview and replay of an already committed action remain available.
 - Proxy pickup: `proxyName` + `proxyIdNumber` (both or neither) stored on the registration; responses and audit carry only the last 4 digits. Result also returns shirt type/size/colour so staff hand over the right shirt.
-- Offline replays send `capturedAtUtc` (accepted within 24 h) so the window is judged at scan time; if it still falls outside, admin-fe/StaffMobile resend with reason "Phát kit lúc mất mạng, đồng bộ sau". CCCD lookup and proxy pickup need network.
+- Offline replays send `capturedAtUtc` (accepted within 24 h) so check-in is judged at scan time even if synchronization happens after closing. Outside-window captures are rejected without automatic retry with a reason; expired/future captures return `CHECK_IN_CAPTURE_INVALID` instead of falling back to now. Kit handover uses server time and requires an already synchronized check-in. CCCD lookup needs network.
 - Audit `KitCollected` (staff, time, proxy name + last 4, outside flag, reason). Endpoints: `GET /event/{id}/kit-pickup` (organizer, Admin, active staff), `PUT /event/organizer/{id}/kit-pickup` `{ opensAt, closesAt, location }` (yyyy-MM-ddTHH:mm Vietnam time). UserWeb: card "Nhận race kit" on Cấu hình BIB. Migration `20261128084454_AddKitPickup`.
 
 ## Prizes and prize payouts (added 2026-12-05, branch `feature/event-prizes`)

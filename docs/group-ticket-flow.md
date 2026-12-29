@@ -60,7 +60,7 @@ flowchart TD
     E --> H["Tự duyệt hoặc chờ BTC duyệt từng hồ sơ"]
     F --> I["Thành viên mở link, lấy ngữ cảnh lời mời"]
     I --> J{"Trạng thái tài khoản?"}
-    J -->|new| K["Tự chọn username và password"]
+    J -->|new| K["Form đăng ký chung: điền sẵn thông tin, tự chọn username và password"]
     K --> L["Nhập OTP xác thực email"]
     J -->|pending| L
     L --> M["Đăng nhập"]
@@ -99,16 +99,20 @@ Email chứa link dạng:
 https://<USER_WEB_ORIGIN>/claim-ticket#<token>
 ```
 
-Client lấy token sau dấu `#`, gọi `ticket-claims/context` để nhận `{ email, account }`.
+Client lấy token sau dấu `#`, gọi `ticket-claims/context` để nhận `{ email, fullName, phone, account }`.
 
 | `account` | Cách xử lý |
 |---|---|
-| `new` | Gọi API đăng ký theo lời mời với token, username và password. Email và họ tên lấy từ lời mời ở server. Sau đó xác minh OTP và đăng nhập. |
+| `new` | Mở form đăng ký tài khoản hiện có, điền sẵn họ tên, email, điện thoại. Họ tên và điện thoại được sửa; email chỉ đọc. Tự chọn username, password, xác nhận password; gửi đăng ký theo lời mời, sau đó xác minh OTP và đăng nhập. |
 | `pending` | Tái sử dụng tài khoản chưa xác thực: nhập OTP hoặc gửi lại OTP. Không gọi đăng ký lại để đổi username/password của tài khoản này. |
 | `existing` | Đăng nhập bằng tài khoản hiện có, hoặc dùng phiên đúng tài khoản đang mở. |
 | `locked` | Thông báo tài khoản bị khóa, hướng dẫn liên hệ hỗ trợ. |
 
 Sau xác minh và đăng nhập, gọi `ticket-claims/accept` với Bearer token của VĐV và token lời mời. Server đọc trạng thái IAM hiện tại: tài khoản phải active, `EmailVerified = true` và email chuẩn hóa khớp email đích. Sai tài khoản thì đổi tài khoản, giữ lời mời để tiếp tục.
+
+UserWeb và RunnerMobile dùng lại form đăng ký, xác thực và đăng nhập chung, không có form tạo tài khoản riêng trong màn nhận vé. Lời mời được giữ qua các bước; đúng tài khoản đã xác thực thì tự nhận vé và mở chi tiết, không cần bấm nhận vé lần nữa. UserWeb dùng `/register?claim=1`, `/verify-email?claim=1` và `/login?from=%2Fclaim-ticket`; token vẫn được giữ trong cookie HttpOnly của BFF, không đưa vào query đăng ký/đăng nhập.
+
+Họ tên và điện thoại sửa trong form chỉ lưu vào tài khoản, không thay đổi hồ sơ đăng ký giải trên vé. Để trống điện thoại tùy chọn được giữ nguyên khi nhận vé hoặc đọc hồ sơ sau đó. Nếu email đích sai, đại diện/người có quyền sửa email nhận vé rồi gửi lại lời mời qua chức năng hiện có.
 
 Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đổi người mua và không tự duyệt hồ sơ. Gọi accept lại bằng cùng tài khoản trả lại cùng `registrationId` nếu link vẫn hợp lệ; hết hạn hoặc bị đổi phiên bản thì link không còn dùng được.
 
@@ -116,7 +120,8 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 - **Vé của tôi:** `GET /api/v1/event/registrations/mine`; lấy chi tiết bằng `GET /api/v1/event/registrations/{registrationId}`.
 - **Nhóm tôi quản lý:** `GET /api/v1/event/registration-groups/mine`; chỉ trả nhóm thuộc người gọi có vé theo luồng mới.
-- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB và giải chưa bị hủy. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
+- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB, giải chưa bị hủy và VĐV đã bấm «Tôi muốn check-in» (`POST /api/v1/event/registrations/{registrationId}/activate-ticket`). Quét QR khi VĐV chưa bấm trả `code = TICKET_NOT_ACTIVATED`. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
+- Trưởng nhóm xem được BIB của mọi thành viên nhưng không có QR của họ. Vé đăng ký hộ kiểu cũ (`IsProxy`, không `RequiresTicketClaim`) không có tài khoản chính chủ: không sinh QR, quét QR cũ bị từ chối; staff tra CCCD/BIB của chính VĐV.
 - QR mới chứa `registration_id`, `event_id`, `bib`, `revision`, `sig`; chữ ký ràng buộc thêm người nhận vé. Không lấy `user_id` của người mua để dựng QR mới.
 
 ## 4. Check-in, nhận kit và thi đấu
@@ -125,7 +130,7 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 1. Staff đăng nhập và chọn đúng giải được phân công.
 2. Quét QR cá nhân hoặc tra BIB/CCCD bằng `POST /api/v1/event/check-in/preview`.
-3. Đối chiếu người thực tế với thông tin trả về. Preview chưa ghi nhận có mặt.
+3. Quét QR: client gọi preview rồi gửi luôn `POST /api/v1/event/check-in`, không cần staff bấm xác nhận. Tra BIB/CCCD bằng tay: đối chiếu người thực tế rồi bấm «Xác nhận check-in». Riêng preview không ghi nhận có mặt.
 4. Với vé mới, chỉ cho xác nhận khi `canConfirmPresence = true` và VĐV thực tế có mặt. Body ghi check-in phải có `confirmPresence: true`, không kèm thông tin người nhận hộ.
 5. Server yêu cầu đăng ký `confirmed`, đã liên kết tài khoản, có BIB, vé không bị khóa và giải chưa hủy; sau đó ghi `PresentAtUtc`/`PresentByUserId`.
 6. Quét lại không ghi đè thời điểm có mặt đầu tiên. Chỉ xác nhận người được chọn, không check-in toàn nhóm.
@@ -136,7 +141,7 @@ Trong DTO, `checkedInAtUtc` của vé mới được chiếu từ `PresentAtUtc`
 
 ### 4.2. Nhận kit
 
-`POST /api/v1/event/check-in/{registrationId}/kit?eventId={eventId}` ghi nhận kit riêng. Với vé mới phải có JSON body: `{}` khi phát trực tiếp trong giờ, hoặc thêm `outsideWindowReason` khi cần giải trình ngoài giờ. Vé phải `confirmed` và chưa bị tạm khóa; nhận kit không bắt buộc đã claim/check-in trước. Nếu staff phát ngoài khung giờ và không có lý do, server trả mã `KIT_OUTSIDE_WINDOW`.
+Phát kit là bước sau khi check-in đã được máy chủ ghi nhận. Vé phải `confirmed`, có check-in và không bị tạm khóa; vé nhận qua email phải đã được nhận hợp lệ. `POST /api/v1/event/check-in/{registrationId}/kit/photo?eventId={eventId}` gửi ảnh xác nhận; endpoint JSON `/kit` được giữ theo cấu hình yêu cầu ảnh hiện có. Ngoài khung giờ, cả check-in lẫn phát kit bị từ chối với mã `KIT_OUTSIDE_WINDOW` cho mọi vai trò, kể cả BTC/Admin. `outsideWindowReason` của client cũ không mở ngoại lệ.
 
 **StaffMobile và AdminWeb đã bỏ thao tác nhận kit hộ và không gửi `proxyName`/`proxyIdNumber` khi phát kit.** Người dùng phải đối chiếu và trao kit trực tiếp cho VĐV, tách riêng với xác nhận có mặt. Đây là thay đổi client; WebAPI vẫn giữ khả năng nhận kit hộ qua `KitHandoverRequest`, chưa thay đổi hợp đồng API backend.
 
@@ -192,10 +197,10 @@ Các bước nhận vé lần lượt dùng các body:
 Body trên dùng cho context và accept; accept phải thêm header `Authorization: Bearer <access-token>`.
 
 ```json
-{ "token": "<token>", "username": "runner.new", "password": "<mat-khau-tu-chon>" }
+{ "token": "<token>", "username": "runner.new", "password": "<mat-khau-tu-chon>", "fullName": "Nguyễn Văn An", "phone": "0901234567" }
 ```
 
-Body đăng ký lời mời không nhận email thay thế từ client. Mật khẩu tối thiểu 8 ký tự; username tuân theo validation IAM.
+Body đăng ký lời mời không nhận email thay thế từ client. `fullName` và `phone` là giá trị đã kiểm tra/chỉnh sửa trong form; `phone: ""` bỏ trống điện thoại. Client cũ không gửi hai trường này vẫn dùng dữ liệu từ vé. Mật khẩu tối thiểu 8 ký tự; username tuân theo validation IAM.
 
 ```json
 { "email": "runner@example.com", "otp": "123456" }
@@ -215,11 +220,7 @@ Tra cứu rồi xác nhận có mặt bằng BIB:
 
 Khi dùng QR, thay `bib` bằng `qrPayload` là chuỗi JSON **nguyên vẹn** từ QR. Không rút QR có chữ ký thành BIB rồi gửi lại. Khi dùng giấy tờ, thay bằng `idNumber`.
 
-Body xác nhận kit ngoài giờ trên StaffMobile:
-
-```json
-{ "outsideWindowReason": "BTC xác nhận hỗ trợ phát kit ngoài khung giờ." }
-```
+Không có body hoặc UI xin ngoại lệ ngoài giờ. Check-in offline gửi thêm `capturedAtUtc` là giờ quét thật: trong giờ quy định và còn trong 24 giờ thì được ghi nhận dù đồng bộ sau khi đóng; quét ngoài giờ, quá 24 giờ hoặc thời điểm không hợp lệ bị từ chối. Client không tự gửi lại kèm lý do. Lượt đang chờ đồng bộ chưa đủ điều kiện phát kit; giờ phát kit kiểm tra theo thời điểm xác nhận ở server.
 
 ## 6. Link an toàn và gửi email
 
@@ -267,8 +268,8 @@ Tạm khóa dùng `{ "reason": "Đang đối chiếu quyền sở hữu vé." }`
 | UserWeb | Mở `/claim-ticket#<token>`, đăng ký/xác minh OTP/đăng nhập và nhận vé trong web. |
 | RunnerMobile | Có “Nhận vé từ email” để dán link và làm luồng trong app, OTP 6 ô; có “Nhóm tôi quản lý”. Nhận trên web xong thì đăng nhập cùng tài khoản trong app sẽ thấy vé, không phải claim lại. |
 | Android App Links | App đã có phần nhận link. Mở thẳng app từ email còn phụ thuộc domain được cấu hình và xác minh liên kết Android; không giả định mọi URL web/local sẽ tự mở app. |
-| StaffMobile | Tra cứu/đối chiếu, xác nhận có mặt từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
-| AdminWeb | Tra cứu/đối chiếu, xác nhận có mặt và phát kit riêng; form phát kit đã bỏ thông tin người nhận hộ, giữ lý do phát ngoài giờ. |
+| StaffMobile | Quét QR là check-in luôn; tra BIB/CCCD thì đối chiếu rồi xác nhận từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
+| AdminWeb | Quét QR là check-in luôn; tra CCCD thì đối chiếu rồi xác nhận. Check-in xong mới phát kit; không có form nhận hộ hoặc lý do ngoại lệ ngoài giờ. |
 
 Hai cấu hình nhận vé của WebAPI:
 
@@ -308,7 +309,7 @@ Tài liệu này chỉ mô tả cấu hình; không yêu cầu tự sửa `.env`
 8. Vé đã nhận nhưng pending_approval chưa có QR; bị từ chối, khóa, hủy giải hoặc QR sai chữ ký/phiên bản không được check-in.
 9. Nhóm 5 người, 3 người đến: chỉ 3 thao tác ghi có mặt. Nhận kit và giờ súng không tự tạo 2 lượt còn lại.
 10. Staff sai giải bị từ chối; preview không ghi có mặt; quét lặp giữ mốc đầu tiên; StaffMobile vé mới mất mạng không xếp hàng xác nhận.
-11. StaffMobile và AdminWeb không có lựa chọn nhận hộ, body xác nhận kit không chứa `proxyName`/`proxyIdNumber`; phát kit không ghi có mặt. Ngoài giờ phải gửi lý do khi server yêu cầu.
+11. StaffMobile, AdminWeb và UserWeb không có cách xin ngoại lệ ngoài giờ. Phát kit chỉ sau check-in đã đồng bộ và trong giờ quy định; ngoài giờ bị từ chối kể cả gửi lý do hoặc dùng tài khoản BTC/Admin. Phát kit không tự ghi check-in.
 12. Sửa email/cấp lại đồng thời với accept, resend hoặc quét QR: không phục hồi link/QR cũ hay ghi đè chủ vé hiện tại.
 
 Khi email không tới: xác định đang chờ **OTP** hay **link nhận vé**, kiểm tra đúng email đích, trạng thái đăng ký, thời hạn, các mốc hàng đợi/đã gửi, log worker và email sender, rồi kiểm tra SMTP và spam. Không đưa token, OTP hoặc thông tin SMTP bí mật vào log/chụp màn hình báo lỗi.

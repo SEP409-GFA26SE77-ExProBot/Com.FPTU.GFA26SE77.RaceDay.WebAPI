@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using MediatR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -16,6 +17,9 @@ using RaceDay.Modules.Iam.Application.Auth.Register;
 using RaceDay.Modules.Iam.Application.Users;
 using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Modules.Iam.Domain.Users;
+using RaceDay.Modules.Iam.Domain.Roles;
+using RaceDay.Modules.Iam.Infrastructure.Persistence;
+using RaceDay.Modules.Iam.Infrastructure.Repositories;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -23,6 +27,31 @@ namespace RaceDay.Modules.Event.IntegrationTests;
 
 public class TicketClaimPersistenceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Claim_profile_repair_preserves_phone_cleared_during_invitation_signup(bool invitationSignup)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new IamDbContext(new DbContextOptionsBuilder<IamDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var role = Role.Create("User", "Runner");
+        var user = User.Create("runner@test.vn", "runner", "hash", "Edited Runner", role.Id);
+        if (invitationSignup) user.ProtectTicketClaimCredentials();
+        user.ConfirmEmailVerification();
+        db.AddRange(role, user);
+        await db.SaveChangesAsync();
+        var users = new UserRepository(db);
+
+        await users.FillMissingProfileAsync(user.Id, new ClaimedRunnerProfile(
+            user.Email, "Original Runner", "0900000000", new DateOnly(2000, 2, 3), "Female", "001234567890"));
+
+        Assert.Equal("Edited Runner", user.FullName);
+        Assert.Equal(invitationSignup ? null : "0900000000", user.Phone);
+        Assert.Equal("001234567890", user.IdNumber);
+    }
+
     [Fact]
     public async Task Resend_revokes_link_then_only_verified_recipient_can_claim_idempotently()
     {
@@ -65,11 +94,28 @@ public class TicketClaimPersistenceTests
         var mediator = Substitute.For<IMediator>();
         var claim = new TicketClaims(db, users, current, new EventRegistrationRepository(db), config, mediator);
 
+        var context = JsonSerializer.SerializeToElement(await claim.ContextAsync(original, default));
+        Assert.Equal(recipient.Email, context.GetProperty("email").GetString());
+        Assert.Equal("Runner", context.GetProperty("FullName").GetString());
+        Assert.Equal("0900000000", context.GetProperty("Phone").GetString());
+
         await claim.RegisterAsync(original, "newrunner", "Password1!", default);
         await mediator.Received(1).Send(Arg.Is<RegisterUserCommand>(command =>
             command.FullName == "Runner" && command.Phone == "0900000000"
             && command.DateOfBirth == new DateOnly(2000, 2, 3) && command.Gender == GenderDto.Female
             && command.InvitationOnly), Arg.Any<CancellationToken>());
+
+        await claim.RegisterAsync(original, "editedrunner", "Password1!", default, "  Edited Runner  ", "0912345678");
+        await mediator.Received(1).Send(Arg.Is<RegisterUserCommand>(command =>
+            command.Email == recipient.Email && command.FullName == "Edited Runner" && command.Phone == "0912345678"
+            && command.InvitationOnly), Arg.Any<CancellationToken>());
+        await claim.RegisterAsync(original, "nophone", "Password1!", default, "Runner", "");
+        await mediator.Received(1).Send(Arg.Is<RegisterUserCommand>(command =>
+            command.Username == "nophone" && command.Phone == null), Arg.Any<CancellationToken>());
+        var unchanged = await db.Registrations.SingleAsync();
+        Assert.Equal("Runner", unchanged.FullName);
+        Assert.Equal("0900000000", unchanged.Phone);
+        Assert.Equal(recipient.Email, unchanged.RecipientEmailNormalized);
 
         await claim.ResendAsync(group.Id, reg.Id, default);
         await Assert.ThrowsAsync<DomainException>(() => claim.ContextAsync(original, default));

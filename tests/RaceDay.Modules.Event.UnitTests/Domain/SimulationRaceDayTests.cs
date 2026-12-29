@@ -44,10 +44,24 @@ public class SimulationRaceDayTests
             EventDocument.Create(race.Id, "plan", "Kế hoạch", "plan.pdf", "/files/plan.pdf", required: true),
             EventDocument.Create(race.Id, "rules", "Điều lệ", "rules.pdf", "/files/rules.pdf", required: true)
         ]);
+        // The window can be edited only while the event is Draft or Rejected.
+        if (closesAt is { } close)
+        {
+            race.SetRegistrationWindow(Now.AddDays(-2), close);
+        }
+
         race.SubmitForApproval();
         race.Approve();
-        race.SetRegistrationWindow(Now.AddDays(-2), closesAt);
-        Assert.True(race.TryAutoOpenRegistration(Now.AddDays(-1)));
+        if (closesAt is null)
+        {
+            // No stored window. Manual open leaves ClosesAt empty so race-day close can stamp it.
+            race.OpenRegistration();
+        }
+        else
+        {
+            Assert.True(race.TryAutoOpenRegistration(Now.AddDays(-1)));
+        }
+
         return (race, distance);
     }
 

@@ -12,5 +12,6 @@
     <ProjectReference Include="..\RaceDay.Modules.Simulation.Infrastructure\RaceDay.Modules.Simulation.Infrastructure.csproj" />
     <ProjectReference Include="..\RaceDay.Modules.Simulation.Contracts\RaceDay.Modules.Simulation.Contracts.csproj" />
     <ProjectReference Include="..\..\..\Shared\RaceDay.Shared.Web\RaceDay.Shared.Web.csproj" />
+    <ProjectReference Include="..\..\Event\RaceDay.Modules.Event.Contracts\RaceDay.Modules.Event.Contracts.csproj" />
   </ItemGroup>
 </Project>

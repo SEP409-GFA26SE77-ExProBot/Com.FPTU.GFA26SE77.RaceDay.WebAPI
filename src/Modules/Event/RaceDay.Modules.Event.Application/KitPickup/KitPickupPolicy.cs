@@ -1,5 +1,6 @@
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Shared.Application.Time;
+using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.KitPickup;
 
@@ -13,12 +14,21 @@ public sealed record KitPickupWindow(DateTime? OpensAtUtc, DateTime? ClosesAtUtc
 /// <summary>
 /// Kit pickup rule (2026-11-28): the organizer sets opening/closing times; when not set, pickup opens
 /// <see cref="DefaultLead"/> before the earliest start and closes at the start. Times are Vietnam wall-clock.
-/// Staff outside the window must give a reason; organizer and Admin are not limited.
+/// Check-in and kit handover must be inside the window for every role.
 /// </summary>
 public static class KitPickupPolicy
 {
     public static readonly TimeSpan DefaultLead = TimeSpan.FromHours(3);
     public const string OutsideWindowCode = "KIT_OUTSIDE_WINDOW";
+
+    public static void EnsureWithinWindow(KitPickupWindow window, DateTime atUtc, string operation)
+    {
+        if (window.Contains(atUtc)) return;
+        throw new DomainException(
+            $"Ngoài giờ {operation} ({ToLocalText(window.OpensAtUtc)?.Replace('T', ' ')} → "
+            + $"{ToLocalText(window.ClosesAtUtc)?.Replace('T', ' ')}). Chỉ được {operation} trong khung giờ quy định.",
+            OutsideWindowCode);
+    }
 
     public static KitPickupWindow Resolve(RaceEvent race)
     {

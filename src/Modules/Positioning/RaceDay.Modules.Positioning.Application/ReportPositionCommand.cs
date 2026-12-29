@@ -18,6 +18,8 @@ public interface IPositionTracker
 {
     Task<PositionRecordResult> RecordAsync(Guid eventId, Guid userId, PositionSample sample, bool? isOutside, CancellationToken ct);
     Task<PositionSample?> GetLatestAsync(Guid eventId, Guid userId, CancellationToken ct);
+    /// <summary>Drops the live sample so a checked-out session cannot be shown or reused after the next check-in.</summary>
+    Task ClearAsync(Guid eventId, Guid userId, CancellationToken ct);
 }
 
 public interface IPositionEventPublisher
@@ -98,9 +100,33 @@ public sealed class ReportPositionCommandHandler(
             : null;
         var sample = new PositionSample(point, accuracy, capturedAt);
         var recorded = await tracker.RecordAsync(request.EventId, request.UserId, sample, alertZone, cancellationToken);
+        if (!reporting.IsOrganizer
+            && await checkIns.GetAsync(request.EventId, request.UserId, cancellationToken) is null)
+        {
+            // Check-out won the race: do not leave this sample live or publish it.
+            await tracker.ClearAsync(request.EventId, request.UserId, cancellationToken);
+            return PositionReceipt.NotCheckedIn;
+        }
+
+        var zoneStatus = zoned.Length == 0 && assignments.Length > 0 ? PositionReceipt.NotZoneChecked
+            : nearestAssignment is null ? "unconfigured" : outside switch
+            {
+                true => "outside",
+                false => "inside",
+                null => "uncertain"
+            };
         if (recorded.Accepted && assignments.Length > 0 && capturedAt >= now - ListLiveStaffPositionsQueryHandler.LiveSampleAge)
         {
-            events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(request.UserId, assignments, sample));
+            events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(
+                request.UserId, assignments, sample, PhotographerZone.LiveGps, zoneStatus));
+            if (!reporting.IsOrganizer
+                && await checkIns.GetAsync(request.EventId, request.UserId, cancellationToken) is null)
+            {
+                await tracker.ClearAsync(request.EventId, request.UserId, cancellationToken);
+                events.Publish(request.EventId, ListLiveStaffPositionsQueryHandler.ToPosition(
+                    request.UserId, assignments, sample: null, PhotographerZone.MissingGps, PhotographerZone.Unavailable));
+                return PositionReceipt.NotCheckedIn;
+            }
         }
         if (recorded.BecameOutside && nearestAssignment is not null)
         {
@@ -131,13 +157,7 @@ public sealed class ReportPositionCommandHandler(
             }
         }
 
-        return new PositionReceipt(zoned.Length == 0 && assignments.Length > 0 ? PositionReceipt.NotZoneChecked
-            : nearestAssignment is null ? "unconfigured" : outside switch
-        {
-            true => "outside",
-            false => "inside",
-            null => "uncertain"
-        }, broomCheckpoint);
+        return new PositionReceipt(zoneStatus, broomCheckpoint);
     }
 
     /// <summary>Course checkpoints (not the start) within <see cref="BroomArrivalRadiusMeters"/>, on every distance.</summary>

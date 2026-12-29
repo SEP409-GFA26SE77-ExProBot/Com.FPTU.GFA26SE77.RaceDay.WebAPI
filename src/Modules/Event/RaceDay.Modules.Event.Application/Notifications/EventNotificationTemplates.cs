@@ -206,7 +206,7 @@ internal static class EventNotificationTemplates
     public static PushMessage TicketConfirmedPush(EventRegistration reg, RaceEvent race, EventDistance distance) =>
         new(
             Title: $"Vé điện tử sẵn sàng · BIB {reg.BibNumber}",
-            Body: $"{race.Name} ({distance.Name}) đã duyệt hồ sơ. Xem mã QR trong Vé của tôi.",
+            Body: $"{race.Name} ({distance.Name}) đã duyệt hồ sơ. Khi đến quầy, mở vé và bấm Tôi muốn check-in để hiện mã QR.",
             ClickUrl: "/my-registrations",
             Data: new Dictionary<string, string>
             {
@@ -249,7 +249,8 @@ internal static class EventNotificationTemplates
             Thời gian nhận Kit: {openText} → {closeText}
             Địa điểm: {locationText}
 
-            Vui lòng mang theo CCCD/CMND và mã QR vé điện tử trên RaceDay để nhận bộ Kit.
+            Vui lòng mang theo CCCD/CMND. Tại quầy, mở vé trong «Đăng ký của tôi» và bấm «Tôi muốn check-in»
+            để hiện mã QR cho nhân viên quét.
             """;
 
         var html = Wrap(
@@ -265,7 +266,7 @@ internal static class EventNotificationTemplates
               {Row("Địa điểm", locationText)}
             </table>
             <p style="color:#475569;font-size:14px;line-height:1.6;margin:0;">
-              Xuất trình mã QR trong mục <strong>Vé của tôi</strong> kèm giấy tờ tùy thân tại quầy Check-in để nhận áo, BIB và chip.
+              Tại quầy Check-in, mở vé trong mục <strong>Đăng ký của tôi</strong> và bấm <strong>Tôi muốn check-in</strong> để hiện mã QR. Xuất trình mã QR kèm giấy tờ tùy thân để nhận áo, BIB và chip.
             </p>
             """);
 
@@ -280,7 +281,7 @@ internal static class EventNotificationTemplates
         var loc = string.IsNullOrWhiteSpace(window.Location) ? race.Location : window.Location;
         return new PushMessage(
             Title: $"Nhận Race Kit · {race.Name}",
-            Body: $"BIB {reg.BibNumber} · Mở từ {openTime} tại {loc}. Nhớ mang QR vé & CCCD.",
+            Body: $"BIB {reg.BibNumber} · Mở từ {openTime} tại {loc}. Mang CCCD, bấm Tôi muốn check-in để hiện QR.",
             ClickUrl: "/my-registrations",
             Data: new Dictionary<string, string>
             {

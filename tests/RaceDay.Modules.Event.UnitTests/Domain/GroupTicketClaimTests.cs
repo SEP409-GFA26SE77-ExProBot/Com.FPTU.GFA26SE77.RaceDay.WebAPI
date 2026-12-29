@@ -20,6 +20,8 @@ public class GroupTicketClaimTests
         Assert.Equal(person, reg.RunnerUserId);
 
         reg.Confirm("1001");
+        Assert.Null(RegistrationDtoMapper.ToDto(reg, viewerIsParticipant: true).QrPayload);
+        reg.ActivateTicket(person, now);
         Assert.NotNull(RegistrationDtoMapper.ToDto(reg, viewerIsParticipant: true).QrPayload);
         var summary = RegistrationDtoMapper.ToDto(reg, groupSummary: true);
         Assert.Null(summary.QrPayload);
