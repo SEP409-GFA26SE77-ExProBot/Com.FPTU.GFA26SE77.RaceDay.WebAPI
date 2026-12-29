@@ -40,7 +40,8 @@ public sealed record GroupMemberInput(
     IReadOnlyList<string>? MedicalCodes,
     string? HealthCertFileName,
     string? HealthCertUrl,
-    string? Medication = null);
+    string? Medication = null,
+    string? BibName = null); // tên in trên BIB (khác số BIB)
 
 public sealed record RegistrationGroupDto(
     Guid Id,
@@ -187,6 +188,8 @@ public sealed class GroupMemberInputValidator : AbstractValidator<GroupMemberInp
             .WithMessage(x => MedicalEligibility.RefusedMemberMessage(x.FullName));
         RuleFor(x => x.Medication).MaximumLength(EventRegistration.MedicationMaxLength)
             .WithMessage($"Thuốc đặc trị tối đa {EventRegistration.MedicationMaxLength} ký tự.");
+        RuleFor(x => x.BibName).MaximumLength(EventRegistration.BibNameMaxLength)
+            .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
     }
@@ -386,6 +389,7 @@ public sealed class CreateRegistrationGroupCommandHandler(
                 request.LiabilityAccepted,
                 group.Id,
                 isProxy: !m.IsSelf,
+                bibName: m.BibName,
                 medication: m.Medication);
 
             reg.RequireTicketClaim(emails[i]);
