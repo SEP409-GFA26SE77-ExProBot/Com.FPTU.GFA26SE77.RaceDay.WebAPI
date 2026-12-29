@@ -970,6 +970,93 @@ public class CheckInWorkflowTests
         Assert.Throws<DomainException>(() => race.SetKitPickup(new DateTime(2026, 12, 13, 9, 0, 0), new DateTime(2026, 12, 13, 8, 0, 0), null));
     }
 
+    [Fact]
+    public async Task Kit_support_resolves_once_and_keeps_original_kit_evidence()
+    {
+        var h = new Harness();
+        var now = DateTime.UtcNow;
+        h.Registration.CheckIn(h.OrganizerId);
+        h.Registration.ConfirmKitCollected(h.OrganizerId, now);
+        var originalPhoto = Guid.NewGuid();
+        h.Registration.AttachKitPhoto(originalPhoto, now.AddDays(30));
+        h.Registration.ReportKitNotReceived(h.Registration.RunnerUserId!.Value, "Thiếu áo", now);
+        var handler = new ResolveKitSupportCommandHandler(h.Events, h.Registrations, h.Staff,
+            h.Current, h.UnitOfWork, Substitute.For<IKitPhotoStorage>());
+        var result = await handler.Handle(new(h.Race.Id, h.Registration.Id, "verified", "Đã đối chiếu tại quầy"), default);
+        Assert.Equal("resolved", result.Status);
+        Assert.Equal(h.OrganizerId, result.ResolvedByUserId);
+        Assert.Equal("Organizer", result.ResolvedByName);
+        Assert.Equal(now, h.Registration.KitCollectedAtUtc);
+        Assert.Equal(originalPhoto, h.Registration.KitPhotoKey);
+        Assert.Equal(result, RegistrationDtoMapper.ToDto(h.Registration).KitSupport);
+        Assert.Null(RegistrationDtoMapper.ToDto(h.Registration, groupSummary: true).KitSupport);
+        var duplicate = await Assert.ThrowsAsync<DomainException>(() => handler.Handle(
+            new(h.Race.Id, h.Registration.Id, "other", "Overwrite"), default));
+        Assert.Equal("KIT_SUPPORT_RESOLVED", duplicate.Code);
+        await h.UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("supplemented", null)]
+    [InlineData("other", " ")]
+    [InlineData("invalid", "note")]
+    public void Kit_support_rejects_incomplete_resolution(string outcome, string? note)
+    {
+        var h = new Harness();
+        var now = DateTime.UtcNow;
+        Assert.Throws<DomainException>(() => h.Registration.ResolveKitSupport(h.OrganizerId, outcome, note, now));
+        h.Registration.CheckIn(h.OrganizerId);
+        h.Registration.ConfirmKitCollected(h.OrganizerId, now);
+        h.Registration.ReportKitNotReceived(h.Registration.RunnerUserId!.Value, null, now);
+        Assert.Throws<DomainException>(() => h.Registration.ResolveKitSupport(h.OrganizerId, outcome, note, now));
+        Assert.Null(h.Registration.KitSupportResolvedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(EventStaffRole.RaceStaff, true)]
+    [InlineData(EventStaffRole.Photographer, false)]
+    public async Task Kit_support_only_allows_assigned_race_staff(EventStaffRole role, bool allowed)
+    {
+        var h = new Harness();
+        var id = Guid.NewGuid();
+        var member = TestStaff.Member(h.Race.Id, role, "Staff", "staff@test.vn");
+        member.LinkUser(id);
+        h.Current.UserId.Returns(id);
+        h.Staff.ListActiveByUserIdAsync(id, Arg.Any<CancellationToken>()).Returns([member]);
+        h.Registrations.ListByEventAsync(h.Race.Id, default).Returns([h.Registration]);
+        var query = new ListKitSupportQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);
+        if (allowed) Assert.Empty(await query.Handle(new(h.Race.Id), default));
+        else await Assert.ThrowsAsync<DomainException>(() => query.Handle(new(h.Race.Id), default));
+    }
+
+    [Fact]
+    public async Task Kit_support_supplement_saves_separate_photo_and_authorizes_its_reader()
+    {
+        var h = new Harness();
+        h.Race.SetKitPickup(VietnamNow(-1), VietnamNow(1), null);
+        var now = DateTime.UtcNow;
+        h.Registration.CheckIn(h.OrganizerId);
+        h.Registration.ConfirmKitCollected(h.OrganizerId, now);
+        var originalKey = Guid.NewGuid();
+        h.Registration.AttachKitPhoto(originalKey, now.AddDays(30));
+        h.Registration.ReportKitNotReceived(h.Registration.RunnerUserId!.Value, "Thiếu áo", now);
+        var storage = Substitute.For<IKitPhotoStorage>();
+        var handler = new ResolveKitSupportCommandHandler(h.Events, h.Registrations, h.Staff, h.Current, h.UnitOfWork, storage);
+        var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP8zwACTGCSAQANHQEDgslx/wAAAABJRU5ErkJggg==");
+        var upload = new KitPhotoUpload(Guid.NewGuid(), bytes);
+        var result = await handler.Handle(new(h.Race.Id, h.Registration.Id, "supplemented", "Đã trao áo", upload), default);
+        Assert.True(result.HasResolutionPhoto);
+        Assert.Equal(originalKey, h.Registration.KitPhotoKey);
+        Assert.Equal(upload.Key, h.Registration.KitSupportPhotoKey);
+        await storage.Received(1).SaveAsync(upload.Key, bytes, Arg.Any<CancellationToken>());
+        storage.ReadAsync(upload.Key, Arg.Any<CancellationToken>()).Returns(bytes);
+        var reader = new GetKitPhotoQueryHandler(h.Registrations, h.Events, h.Staff, h.Current, storage);
+        h.Current.UserId.Returns(h.Registration.RunnerUserId);
+        Assert.Equal(bytes, (await reader.Handle(new(h.Registration.Id, Resolution: true), default))!.Bytes);
+        h.Current.UserId.Returns(Guid.NewGuid());
+        Assert.Null(await reader.Handle(new(h.Registration.Id, Resolution: true), default));
+    }
+
     private sealed class Harness
     {
         public Guid OrganizerId { get; } = Guid.NewGuid();

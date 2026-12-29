@@ -210,6 +210,40 @@ public sealed class EventRegistration : AggregateRoot
     /// <summary>Runner pressed «Chưa nhận kit» after staff confirmed the kit.</summary>
     public DateTime? KitNotReceivedReportedAtUtc { get; private set; }
     public string? KitNotReceivedNote { get; private set; }
+    public DateTime? KitSupportResolvedAtUtc { get; private set; }
+    public Guid? KitSupportResolvedByUserId { get; private set; }
+    public string? KitSupportResolvedByName { get; private set; }
+    public string? KitSupportOutcome { get; private set; }
+    public string? KitSupportResolutionNote { get; private set; }
+    public Guid? KitSupportPhotoKey { get; private set; }
+    public DateTime? KitSupportPhotoExpiresAtUtc { get; private set; }
+
+    public void ResolveKitSupport(Guid staffId, string outcome, string? note, DateTime atUtc,
+        Guid? photoKey = null, DateTime? photoExpiresAtUtc = null, string? resolvedByName = null)
+    {
+        if (KitNotReceivedReportedAtUtc is null)
+            throw new DomainException("VĐV chưa gửi yêu cầu hỗ trợ kit.");
+        if (KitSupportResolvedAtUtc is not null)
+            throw new DomainException("Yêu cầu đã được xử lý. Vui lòng làm mới danh sách.", "KIT_SUPPORT_RESOLVED");
+        if (outcome is not ("supplemented" or "verified" or "other"))
+            throw new DomainException("Kết quả xử lý không hợp lệ.");
+        var text = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        if (outcome == "other" && text is null)
+            throw new DomainException("Vui lòng ghi rõ kết quả xử lý.");
+        if (text?.Length > KitReasonMaxLength)
+            throw new DomainException($"Ghi chú tối đa {KitReasonMaxLength} ký tự.");
+        if (outcome == "supplemented" && (photoKey is null || photoExpiresAtUtc <= atUtc || photoExpiresAtUtc is null))
+            throw new DomainException("Cần chụp ảnh xác nhận trao bổ sung kit.", "KIT_PHOTO_REQUIRED");
+        KitSupportOutcome = outcome;
+        KitSupportResolutionNote = text;
+        KitSupportResolvedAtUtc = atUtc;
+        KitSupportResolvedByUserId = staffId;
+        KitSupportResolvedByName = resolvedByName;
+        KitSupportPhotoKey = photoKey;
+        KitSupportPhotoExpiresAtUtc = photoExpiresAtUtc;
+        Touch();
+        Record(RegistrationTimelineSteps.KitSupportResolved, atUtc, staffId, $"{outcome}: {text}");
+    }
 
     private readonly List<RegistrationTimelineEntry> _pendingTimeline = [];
 
