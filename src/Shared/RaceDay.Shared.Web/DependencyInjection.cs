@@ -75,6 +75,8 @@ public static class DependencyInjection
             AddPartitionedWindowPolicy(options, "device-token", configuration.GetValue("RateLimiting:DeviceTokenPermitPerMinute", 300), queueLimit: 0);
             // Organizer tìm nhân sự theo email (GET /event/organizer/staff/lookup): hạn chế dò email.
             AddPartitionedWindowPolicy(options, "staff-lookup", configuration.GetValue("RateLimiting:StaffLookupPermitPerMinute", 30), queueLimit: 0);
+            // Auth & OTP endpoints (/iam/auth/*): chống brute-force mật khẩu / OTP từ Internet mà không nghẽn BFF.
+            AddPartitionedWindowPolicy(options, "auth-strict", configuration.GetValue("RateLimiting:AuthPermitPerMinute", 60), queueLimit: 0);
         });
 
         return services;
@@ -153,20 +155,24 @@ public static class DependencyInjection
             }
         }
 
-        var forwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(forwardedFor))
-        {
-            var firstIp = forwardedFor.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(firstIp))
-            {
-                return $"ip:{firstIp}";
-            }
-        }
-
+        // Prefer Nginx-overwritten X-Real-IP (derived from verified Cloudflare CF-Connecting-IP via set_real_ip_from)
+        // before X-Forwarded-For, and take the rightmost proxy-appended IP in X-Forwarded-For so clients cannot spoof bucket keys.
         var realIp = context.Request.Headers["X-Real-IP"].FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(realIp))
         {
             return $"ip:{realIp.Trim()}";
+        }
+
+        var forwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(forwardedFor))
+        {
+            var proxyAppendedIp = forwardedFor
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .LastOrDefault();
+            if (!string.IsNullOrWhiteSpace(proxyAppendedIp))
+            {
+                return $"ip:{proxyAppendedIp}";
+            }
         }
 
         return $"ip:{context.Connection.RemoteIpAddress?.ToString() ?? "anonymous"}";
