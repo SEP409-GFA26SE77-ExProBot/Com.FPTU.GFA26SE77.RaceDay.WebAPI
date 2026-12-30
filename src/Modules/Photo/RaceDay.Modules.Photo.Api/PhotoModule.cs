@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using FluentValidation;
 using MediatR;
@@ -431,7 +433,10 @@ public static class PhotoModule
             return false;
         }
 
-        return string.Equals(provided.ToString(), expected, StringComparison.Ordinal);
+        var providedBytes = Encoding.UTF8.GetBytes(provided.ToString());
+        var expectedBytes = Encoding.UTF8.GetBytes(expected);
+        return providedBytes.Length == expectedBytes.Length
+            && CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
     }
 
     private sealed record CorrectBibBody(string? Bib = null, IReadOnlyList<string>? Bibs = null);
