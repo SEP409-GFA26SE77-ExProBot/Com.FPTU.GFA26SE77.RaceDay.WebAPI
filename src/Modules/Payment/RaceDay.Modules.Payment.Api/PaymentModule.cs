@@ -104,14 +104,20 @@ public static class PaymentModule
             .WithSummary("Hủy payment đang pending (chủ đơn)")
             .WithDescription("FE nút «Hủy thanh toán» — live + mock. Không hủy khi đã paid.");
 
-        // Mock PayOS UI — cùng hành vi live: pay → ConfirmPaymentPaid → redirect returnUrl?code=00&status=PAID&orderCode=
+        // Mock PayOS UI — chỉ mở khi PayOS:UseMock=true; khóa cứng (404) trên môi trường live.
         api.MapGet("/mock-checkout/{paymentId:guid}", async (
             Guid paymentId,
             string? returnUrl,
             string? cancelUrl,
+            IPayOsGateway payOs,
             IPaymentRepository payments,
             CancellationToken ct) =>
         {
+            if (!payOs.IsMock)
+            {
+                return Results.NotFound();
+            }
+
             var payment = await payments.GetByIdAsync(paymentId, ct);
             if (payment is null)
             {
@@ -124,8 +130,13 @@ public static class PaymentModule
         .AllowAnonymous()
         .ExcludeFromDescription();
 
-        api.MapPost("/mock-checkout/{paymentId:guid}/pay", async (Guid paymentId, IMediator mediator, CancellationToken ct) =>
+        api.MapPost("/mock-checkout/{paymentId:guid}/pay", async (Guid paymentId, IPayOsGateway payOs, IMediator mediator, CancellationToken ct) =>
         {
+            if (!payOs.IsMock)
+            {
+                return Results.NotFound();
+            }
+
             // Same payload shape as PayOS webhook data (code=00 / PAID)
             var raw = $"{{\"code\":\"00\",\"desc\":\"success\",\"success\":true,\"data\":{{\"orderCode\":0,\"amount\":0,\"code\":\"00\",\"desc\":\"Thanh cong\",\"paymentLinkId\":\"mock-{paymentId:N}\",\"status\":\"PAID\"}},\"signature\":\"mock\"}}";
             var paid = await mediator.Send(
@@ -134,13 +145,19 @@ public static class PaymentModule
             return Results.Ok(paid);
         })
         .AllowAnonymous()
+        .ExcludeFromDescription()
         .WithSummary("Mock: giả lập PayOS PAID — cùng ConfirmPaymentPaid như webhook live")
         .WithDescription(
             "Dev only (UseMock=true). Luồng giống live: ConfirmPaymentPaid → PaymentCompleted → Event pending_approval. "
             + "Sau đó FE gọi POST /{id}/sync (no-op nếu đã paid) giống returnUrl flow.");
 
-        api.MapPost("/mock-checkout/{paymentId:guid}/cancel", async (Guid paymentId, IPaymentRepository payments, IPaymentUnitOfWork uow, CancellationToken ct) =>
+        api.MapPost("/mock-checkout/{paymentId:guid}/cancel", async (Guid paymentId, IPayOsGateway payOs, IPaymentRepository payments, IPaymentUnitOfWork uow, CancellationToken ct) =>
         {
+            if (!payOs.IsMock)
+            {
+                return Results.NotFound();
+            }
+
             var payment = await payments.GetByIdAsync(paymentId, ct)
                 ?? throw new InvalidOperationException("Payment not found");
             payment.MarkCancelled();
@@ -246,9 +263,14 @@ public static class PaymentModule
               const cancelUrl = {{JsonSerializer.Serialize(can)}};
               function appendPayOsParams(url, extra){
                 if(!url) return null;
-                const u = new URL(url, window.location.origin);
-                Object.entries(extra).forEach(([k,v]) => u.searchParams.set(k, v));
-                return u.toString();
+                try {
+                  const u = new URL(url, window.location.origin);
+                  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+                  Object.entries(extra).forEach(([k,v]) => u.searchParams.set(k, v));
+                  return u.toString();
+                } catch {
+                  return null;
+                }
               }
               async function pay(){
                 const r = await fetch('/api/v1/payment/mock-checkout/{{payment.Id}}/pay',{method:'POST'});

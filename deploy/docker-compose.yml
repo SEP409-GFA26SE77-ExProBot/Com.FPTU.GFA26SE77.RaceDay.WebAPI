@@ -112,7 +112,7 @@ services:
         TORCH_INDEX_URL: ${PHOTO_OCR_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
     restart: unless-stopped
     ports:
-      - "8089:8089"
+      - "127.0.0.1:8089:8089"
     mem_limit: ${PHOTO_OCR_MEM_LIMIT:-3584m}
     cpus: ${PHOTO_OCR_CPUS:-2.5}
     environment:
