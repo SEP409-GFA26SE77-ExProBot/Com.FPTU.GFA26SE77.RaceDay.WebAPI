@@ -50,7 +50,7 @@ public sealed class ListManagerEventsQueryHandler(IRaceEventRepository events, I
     /// <summary>Statuses <see cref="RaceEvent.SuspendByManager"/> accepts.</summary>
     public static readonly IReadOnlySet<RaceEventStatus> Suspendable = new HashSet<RaceEventStatus>
     {
-        RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed
+        RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed, RaceEventStatus.InProgress
     };
 
     public async Task<ManagerEventPageDto> Handle(ListManagerEventsQuery request, CancellationToken cancellationToken)

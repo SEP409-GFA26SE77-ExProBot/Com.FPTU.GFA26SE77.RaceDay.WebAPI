@@ -56,4 +56,25 @@ public class RateLimitPartitionTests
 
         Assert.Equal("ip:172.17.0.2", key);
     }
+
+    [Fact]
+    public void ResolveAccountPartitionKey_Separates_Web_Users_Behind_One_Address()
+    {
+        static string Key(string authorization)
+        {
+            var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Parse("172.17.0.2");
+            context.Request.Headers.Authorization = authorization;
+            return DependencyInjection.ResolveAccountPartitionKey(context);
+        }
+
+        static string Token(string subject) => "Bearer " + new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler()
+            .CreateToken($"{{\"sub\":\"{subject}\"}}");
+
+        Assert.Equal("user:runner-1", Key(Token("runner-1")));
+        Assert.Equal("user:runner-2", Key(Token("runner-2")));
+        Assert.Equal("ip:172.17.0.2", Key("Bearer not-a-token"));
+        Assert.Equal("ip:172.17.0.2", Key("Basic abc"));
+        Assert.Equal("ip:172.17.0.2", Key(""));
+    }
 }

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using MediatR;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +26,7 @@ using RaceDay.Modules.Iam.Application.Users.UpdateMe;
 using RaceDay.Modules.Iam.Application.Users.UpdateUser;
 using RaceDay.Modules.Iam.Infrastructure;
 using RaceDay.Shared.Application.Abstractions;
+using RaceDay.Shared.Domain.Exceptions;
 using RaceDay.Shared.Web.Auth;
 using RaceDay.Shared.Web.OpenApi;
 
@@ -139,7 +141,8 @@ public static class IamModule
         })
             .RequireAuthorization(AuthPolicies.PublicUser)
             .WithSummary("Cập nhật hồ sơ cá nhân (họ tên, SĐT, DOB, gender, CCCD/hộ chiếu, avatarUrl)")
-            .WithDescription("idNumber: CCCD/CMND gồm 9 hoặc 12 chữ số, hoặc hộ chiếu gồm 6–12 ký tự bắt đầu bằng chữ. Bỏ qua/null để giữ giá trị hiện tại; gửi chuỗi rỗng để xóa.");
+            .WithDescription("idNumber: CCCD gồm 12 chữ số, hoặc hộ chiếu gồm 6–12 chữ và số, theo loại giấy tờ của ảnh trong hồ sơ. Không nhận CMND. "
+                + "Bỏ qua/null để giữ giá trị hiện tại; gửi chuỗi rỗng để xóa.");
 
         publicApi.MapPost("/me/avatar", async (
             IFormFile file,
@@ -181,13 +184,48 @@ public static class IamModule
                 AvatarUrl: stored.FileUrl,
                 DateOfBirth: me.DateOfBirth,
                 Gender: me.Gender,
-                IdNumber: me.IdNumber), ct);
+                IdNumber: null), ct); // null = giữ nguyên số đã lưu
 
             return Results.Ok(updated);
         })
             .DisableAntiforgery()
             .RequireAuthorization(AuthPolicies.PublicUser)
             .WithSummary("Upload ảnh đại diện → avatars/ + cập nhật profile");
+
+        publicApi.MapPost("/me/identity-photo",
+            [RequestSizeLimit(2 * IdentityPhotoPolicy.MaxBytes)] async (
+                IFormFile file, [FromForm] string? documentType, [FromForm] bool? isGuardianDocument, [FromForm] bool? consent,
+                HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            NoStore(response);
+            if (file.Length is <= 0 or > IdentityPhotoPolicy.MaxBytes)
+            {
+                throw new DomainException("Ảnh giấy tờ tối đa 5 MB.");
+            }
+
+            using var content = new MemoryStream((int)file.Length);
+            await file.CopyToAsync(content, ct);
+            return Results.Ok(await mediator.Send(new UploadIdentityPhotoCommand(
+                content.ToArray(), documentType, isGuardianDocument ?? false, consent ?? false), ct));
+        })
+            .DisableAntiforgery()
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .RequireRateLimiting("identity-photo-upload")
+            .Produces<IdentityPhotoUploadDto>()
+            .WithSummary("Tải hoặc thay ảnh giấy tờ tùy thân trong hồ sơ")
+            .WithDescription("Form: file (JPG/PNG, tối đa 5 MB), documentType = cccd | passport, isGuardianDocument, consent = true. "
+                + "CCCD có QR thì trả fields để điền hồ sơ, không đọc được thì qrDetected = false và ảnh vẫn được lưu. "
+                + "Hồ sơ chỉ đổi khi gọi PUT /me.");
+
+        publicApi.MapGet("/me/identity-photo", async (HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            NoStore(response);
+            var photo = await mediator.Send(new GetMyIdentityPhotoQuery(), ct);
+            return photo is null ? Results.NotFound() : Results.File(photo, "image/jpeg");
+        })
+            .RequireAuthorization(AuthPolicies.PublicUser)
+            .RequireRateLimiting("identity-photo-view")
+            .WithSummary("Ảnh giấy tờ của chính mình");
 
         publicApi.MapGet("/me/push-tokens", async (IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new ListMyPushTokensQuery(), ct)))
@@ -289,6 +327,14 @@ public static class IamModule
         })
         .WithSummary("Admin đặt lại mật khẩu user");
 
+        adminApi.MapDelete("/users/{userId:guid}/identity-photo", async (Guid userId, IMediator mediator, CancellationToken ct) =>
+        {
+            await mediator.Send(new DeleteIdentityPhotoCommand(userId), ct);
+            return Results.NoContent();
+        })
+        .WithSummary("Xóa ảnh giấy tờ của user khi có yêu cầu rút đồng ý")
+        .WithDescription("Xóa cả file trong kho và dữ liệu đọc từ QR. Thông tin trong hồ sơ và trên vé giữ nguyên.");
+
         adminApi.MapDelete("/users/{userId:guid}", async (Guid userId, IMediator mediator, CancellationToken ct) =>
         {
             await mediator.Send(new DeleteUserCommand(userId), ct);
@@ -297,6 +343,12 @@ public static class IamModule
         .WithSummary("Xóa user");
 
         return app;
+    }
+
+    private static void NoStore(HttpResponse response)
+    {
+        response.Headers.CacheControl = "private, no-store";
+        response.Headers["X-Content-Type-Options"] = "nosniff";
     }
 }
 

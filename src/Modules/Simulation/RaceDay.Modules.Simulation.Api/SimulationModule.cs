@@ -134,8 +134,18 @@ public static class SimulationModule
             return Results.Ok(book.ListParticipants(runId, p, size, excludedOnly == true));
         }).WithSummary("Danh sách VĐV của lượt, gồm người chỉ xem. Phân trang, không gửi kèm snapshot 250ms.");
 
-        api.MapPost("/runs/{runId:guid}/start", (Guid runId, SimulationSessionBook book, ISimulationAuthorizer authorizer, CancellationToken ct) =>
-            Mutate(runId, book, authorizer, () => book.StartAsync(runId, ct), ct));
+        api.MapPost("/runs/{runId:guid}/start", (
+            Guid runId,
+            SimulationSessionBook book,
+            ISimulationAuthorizer authorizer,
+            ISimulationRaceLifecycle lifecycle,
+            CancellationToken ct) =>
+            Mutate(runId, book, authorizer, async () =>
+            {
+                var snapshot = await book.StartAsync(runId, ct);
+                await lifecycle.OnRunStartedAsync(snapshot.EventId, ct);
+                return snapshot;
+            }, ct)).WithSummary("Xuất phát lượt giả lập. Giải đang mở đăng ký sẽ đóng đăng ký.");
         api.MapPost("/runs/{runId:guid}/pause", (Guid runId, SimulationSessionBook book, ISimulationAuthorizer authorizer, CancellationToken ct) =>
             Mutate(runId, book, authorizer, () => book.PauseAsync(runId, ct), ct));
         api.MapPost("/runs/{runId:guid}/resume", (Guid runId, SimulationSessionBook book, ISimulationAuthorizer authorizer, CancellationToken ct) =>

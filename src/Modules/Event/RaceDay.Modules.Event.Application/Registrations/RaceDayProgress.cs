@@ -125,7 +125,7 @@ public sealed class ConfirmKitCollectedCommandHandler(
         var now = DateTime.UtcNow;
         if (race.Status == RaceEventStatus.Cancelled)
             throw new DomainException("Giải đã hủy.");
-        KitPickupPolicy.EnsureWithinWindow(KitPickupPolicy.Resolve(race), now, "phát kit");
+        KitPickupPolicy.EnsureWithinWindow(race, race.GetDistance(reg.DistanceId), now, "phát kit");
 
         if (request.Photo is null && photoPolicy?.Required == true)
             throw new DomainException("Cần chụp ảnh xác nhận đã nhận kit.", "KIT_PHOTO_REQUIRED");

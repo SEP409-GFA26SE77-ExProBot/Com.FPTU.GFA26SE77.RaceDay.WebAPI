@@ -99,7 +99,7 @@ public static class BroomSweep
 {
     public static DateTime? StartUtc(EventCutoffSchedule raceEvent, EventCutoffDistance distance)
         => (distance.StartAt ?? raceEvent.EventStartTime) is { } start
-            ? RaceLocalTime.ToUtc(raceEvent.EventDate, start)
+            ? RaceLocalTime.ToUtc(distance.StartDate ?? raceEvent.EventDate, start)
             : null;
 
     public static string Label(EventCutoffDistance distance, EventCutoffCheckpoint checkpoint)
@@ -114,6 +114,7 @@ public static class BroomSweep
 /// <summary>
 /// Sent by the cut-off monitor each tick. For every broom arrival older than the grace period, sets runners of that
 /// distance who are still Running and have no passage at this checkpoint or a later one to DNF, then records the BIBs.
+/// At the finish checkpoint the distance also ends.
 /// </summary>
 public sealed record ApplyBroomDnfCommand(DateTime NowUtc, TimeSpan GracePeriod) : IRequest<int>;
 
@@ -122,7 +123,8 @@ public sealed class ApplyBroomDnfCommandHandler(
     IEventCutoffScheduleQuery schedule,
     ICheckpointScanRepository scans,
     IBroomDnfWriter dnf,
-    ILogger<ApplyBroomDnfCommandHandler> logger) : IRequestHandler<ApplyBroomDnfCommand, int>
+    ILogger<ApplyBroomDnfCommandHandler> logger,
+    IDistanceFinisher? finisher = null) : IRequestHandler<ApplyBroomDnfCommand, int>
 {
     public async Task<int> Handle(ApplyBroomDnfCommand request, CancellationToken cancellationToken)
     {
@@ -147,6 +149,10 @@ public sealed class ApplyBroomDnfCommandHandler(
                     {
                         runners ??= await schedule.ListRaceRunnersAsync(group.Key, cancellationToken);
                         bibs = await SweepAsync(arrival, distance, checkpoint, runners, request.NowUtc, cancellationToken);
+                        if (finisher is not null && string.Equals(checkpoint.Type, "Finish", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await finisher.FinishAsync(group.Key, distance.DistanceId, cancellationToken);
+                        }
                     }
 
                     // Event gone (suspended, cancelled) or checkpoint removed: close the arrival with nobody changed.

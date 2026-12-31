@@ -1,12 +1,12 @@
 using FluentValidation;
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
-using RaceDay.Shared.Application.Time;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.RaceMonitoring.Contracts.Notifications;
 
@@ -74,15 +74,11 @@ public sealed class ChangeRaceStatusCommandHandler(
         }
 
         // Kết quả đã công bố là cơ sở trao giải — khóa đổi trạng thái thi đấu cho tới khi BTC hủy công bố.
-        race.GetDistance(reg.DistanceId).EnsureResultsEditable();
+        var distance = race.GetDistance(reg.DistanceId);
+        distance.EnsureResultsEditable();
 
-        // EventDate + distance/event start time are Vietnam wall-clock values.
-        var startTime = race.GetDistance(reg.DistanceId).StartAt ?? race.StartTime;
-        DateTime? scheduledStart = startTime.HasValue
-            ? RaceLocalTime.ToUtc(race.EventDate, startTime.Value)
-            : null;
         var change = reg.ChangeRaceStatus(target, request.Reason, userId,
-            clock.GetUtcNow().UtcDateTime, scheduledStart);
+            clock.GetUtcNow().UtcDateTime, DistanceSchedule.StartUtc(race, distance));
         registrations.Update(reg);
         await changes.AddAsync(change, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);

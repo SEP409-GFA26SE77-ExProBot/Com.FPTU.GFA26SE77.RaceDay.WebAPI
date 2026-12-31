@@ -140,6 +140,8 @@ public static class StaffCheckInRules
     {
         if (race.Status is "Cancelled" or "Completed" or "Suspended")
             throw new DomainException("Giải đã kết thúc, bị hủy hoặc tạm khóa nên không check-in được.");
+        // Staff work the desk of any distance, so its own check-in window opens attendance too.
+        if (race.DistanceCheckIns?.Any(window => now >= window.OpensAtUtc && now <= window.ClosesAtUtc) == true) return;
         if (race.StaffCheckInOpensAtUtc is { } opens && race.StaffCheckInClosesAtUtc is { } closes)
         {
             if (now < opens || now > closes)

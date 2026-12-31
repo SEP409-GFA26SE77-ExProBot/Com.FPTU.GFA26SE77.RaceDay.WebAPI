@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Contracts.Simulation;
+using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -173,7 +174,8 @@ public sealed class SimulationResultCommitter(
     IEventSosOpsAccessQuery access,
     ILogger<SimulationResultCommitter> logger,
     ISimulationResultsPublicationQuery publication,
-    ISimulationStatusWriter? statusWriter = null) : ISimulationResultCommitPort
+    ISimulationStatusWriter? statusWriter = null,
+    IDistanceCompletion? completion = null) : ISimulationResultCommitPort
 {
     public const string ChangedDistanceOrEventReason =
         "Đăng ký đã đổi event hoặc cự ly sau khi kiểm tra. Không ghi với dữ liệu mới.";
@@ -275,7 +277,49 @@ public sealed class SimulationResultCommitter(
                 cancellationToken));
         }
 
+        await FinishDistanceAsync(command, items, cancellationToken);
         return new SimulationCommitBatch(true, null, items);
+    }
+
+    /// <summary>
+    /// Ghi xong kết quả thì kết thúc cự ly, VĐV không có kết quả được chốt DNF/DNS. Còn kết quả chưa chắc đã ghi
+    /// (Retryable / Unknown) thì chờ BTC ghi lại. Lỗi ở bước này không làm mất kết quả đã ghi: lần ghi hoặc công bố sau
+    /// sẽ kết thúc cự ly.
+    /// </summary>
+    private async Task FinishDistanceAsync(
+        SimulationCommitCommand command,
+        List<SimulationCommitItemResult> items,
+        CancellationToken cancellationToken)
+    {
+        if (completion is null
+            || items.All(x => x.Outcome != SimulationCommitOutcomes.CommittedThisRun)
+            || items.Any(x => x.Outcome is SimulationCommitOutcomes.Retryable or SimulationCommitOutcomes.Unknown))
+        {
+            return;
+        }
+
+        var skipped = items
+            .Where(x => x.Outcome == SimulationCommitOutcomes.Skipped)
+            .Select(x => x.RegistrationId)
+            .ToHashSet();
+        var end = new DistanceEnd(
+            RanInSimulation: command.StartedRegistrationIds?.ToHashSet(),
+            SimulationDecisions: command.Drafts
+                .Where(x => x.Decision is { AutomaticCheckInDns: false } && skipped.Contains(x.RegistrationId))
+                .ToDictionary(x => x.RegistrationId, x => x.Decision!));
+        try
+        {
+            var closed = await completion.FinishAsync(command.EventId, command.DistanceId, end, cancellationToken);
+            foreach (var runner in closed.Where(x => x.Change.SimulationRunId == command.RunId))
+            {
+                var index = items.FindIndex(x => x.RegistrationId == runner.Change.RegistrationId);
+                items[index] = items[index] with { Outcome = SimulationCommitOutcomes.CommittedThisRun, Reason = null };
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not finish distance {DistanceId} after the simulation commit", command.DistanceId);
+        }
     }
 
     private async Task<SimulationCommitItemResult> CommitOneAsync(

@@ -25,7 +25,6 @@ public sealed record UpdateDraftRaceEventCommand(
     object? TicketPricing = null,
     bool SetRegistrationWindow = false,
     DateTime? RegistrationOpensAtUtc = null,
-    DateTime? RegistrationClosesAtUtc = null,
     IReadOnlyList<EventDocumentDto>? Documents = null,
     DateOnly? EndDate = null,
     bool ClearEndDate = false,
@@ -170,9 +169,10 @@ public sealed class UpdateDraftRaceEventCommandHandler(
                 var targetOpens = request.SetRegistrationWindow
                     ? request.RegistrationOpensAtUtc
                     : race.RegistrationOpensAtUtc;
-                var targetCloses = request.SetRegistrationWindow
-                    ? request.RegistrationClosesAtUtc
-                    : race.RegistrationClosesAtUtc;
+                // Hạn đăng ký tính từ ngày thi đấu (ngày mới nếu lần lưu này đổi ngày).
+                DateTime? targetCloses = targetOpens.HasValue
+                    ? race.ResolveRegistrationClosesAtUtc(request.Date ?? race.EventDate)
+                    : null;
 
                 TicketPricingValidator.Validate(
                     serializedTicketPricing,
@@ -199,14 +199,12 @@ public sealed class UpdateDraftRaceEventCommandHandler(
 
         if (request.SetRegistrationWindow)
         {
-            race.SetRegistrationWindow(request.RegistrationOpensAtUtc, request.RegistrationClosesAtUtc);
+            race.SetRegistrationOpensAt(request.RegistrationOpensAtUtc);
         }
-        else if (request.Date.HasValue
-                 && race.RegistrationOpensAtUtc.HasValue
-                 && race.RegistrationClosesAtUtc.HasValue)
+        else if (request.Date.HasValue && race.RegistrationOpensAtUtc.HasValue)
         {
-            // Kiểm tra lại lịch ĐK hiện tại khi BTC dời ngày tổ chức sớm hơn.
-            race.SetRegistrationWindow(race.RegistrationOpensAtUtc, race.RegistrationClosesAtUtc);
+            // Đổi ngày tổ chức → tính lại hạn đăng ký và kiểm tra lại ngày áp dụng của các loại vé.
+            race.SetRegistrationOpensAt(race.RegistrationOpensAtUtc);
         }
 
         if (request.SetBibConfig)

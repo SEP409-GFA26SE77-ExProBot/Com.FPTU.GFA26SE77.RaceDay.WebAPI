@@ -196,6 +196,34 @@ public class RaceNotificationServiceTests
     }
 
     [Fact]
+    public async Task SweepScheduledReminders_DistanceOnTheNextDay_FollowsItsOwnDayAndCheckInWindow()
+    {
+        var (service, emailSender, pushNotifier, _, _) = CreateSut();
+        var raceDate = new DateOnly(2026, 12, 20);
+        var (race, d10, d21) = BuildRace(raceDate, new TimeOnly(5, 0));
+        d10.KeepStartDate(raceDate.AddDays(1));
+        var runner21 = ConfirmedRunner(race, d21, RunnerId1, "21-001", "r21@test.vn");
+        var runner10 = ConfirmedRunner(race, d10, RunnerId2, "10-001", "r10@test.vn");
+        Task<int> SweepAsync(DateOnly day, int hour) => service.SweepScheduledRemindersAsync(
+            [race], (_, _) => Task.FromResult<IReadOnlyList<EventRegistration>>([runner21, runner10]),
+            RaceLocalTime.ToUtc(day, new TimeOnly(hour, 30)), CancellationToken.None);
+
+        // Ngày trước ngày giải: BTC và VĐV 21K.
+        Assert.Equal(2, await SweepAsync(raceDate.AddDays(-1), 9));
+        await emailSender.DidNotReceive().SendAsync(Arg.Is<EmailMessage>(m => m.To == "r10@test.vn"), Arg.Any<CancellationToken>());
+
+        // 01:30 ngày giải: chỉ khung nhận kit của 21K (02:00 đến 05:00) sắp mở.
+        Assert.Equal(1, await SweepAsync(raceDate, 1));
+        await pushNotifier.DidNotReceive().SendToUserAsync(RunnerId2, Arg.Any<PushMessage>(), Arg.Any<CancellationToken>());
+
+        // Ngày trước ngày của 10K: chỉ VĐV 10K, email ghi ngày của cự ly.
+        Assert.Equal(1, await SweepAsync(raceDate, 9));
+        await emailSender.Received(1).SendAsync(
+            Arg.Is<EmailMessage>(m => m.To == "r10@test.vn" && m.PlainTextBody.Contains("21/12/2026")), Arg.Any<CancellationToken>());
+        Assert.Equal(1, await SweepAsync(raceDate.AddDays(1), 1));
+    }
+
+    [Fact]
     public async Task NotifyResultsPublished_Sends_Email_And_Fcm_Once_Per_Runner()
     {
         var (service, emailSender, pushNotifier, _, _) = CreateSut();

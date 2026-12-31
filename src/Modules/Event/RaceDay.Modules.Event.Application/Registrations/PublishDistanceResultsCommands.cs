@@ -110,6 +110,7 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
     IEventUnitOfWork unitOfWork,
     ICurrentUserAccessor currentUser,
     IEventBus eventBus,
+    DistanceCloseOut closeOut,
     RaceNotificationService? notificationService = null)
     : IRequestHandler<SetDistanceResultsPublishedCommand, DistanceResultsPublishStatusDto>
 {
@@ -124,6 +125,7 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
         var existingAwards = await prizeAwards.ListByDistanceAsync(distance.Id, cancellationToken);
         IReadOnlyList<Domain.Prizes.EventPrizeAward> createdAwards = [];
         IReadOnlyList<EventRegistration>? loadedRegistrations = null;
+        IReadOnlyList<ClosedRunner> closedRunners = [];
 
         if (request.Published)
         {
@@ -135,6 +137,14 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
                 loadedRegistrations = await registrations.ListByEventAsync(race.Id, cancellationToken);
                 createdAwards = PrizeAwarding.Compute(distance.Id, eventPrizes, loadedRegistrations, now);
                 await prizeAwards.AddRangeAsync(createdAwards, cancellationToken);
+            }
+
+            // Công bố kết quả = cự ly đã chạy xong; chưa có ai hoàn thành thì chưa coi là kết thúc.
+            loadedRegistrations ??= await registrations.ListByEventAsync(race.Id, cancellationToken);
+            if (loadedRegistrations.Any(r => r.DistanceId == distance.Id && r.Status == RegistrationStatus.Finished))
+            {
+                race.FinishDistance(distance.Id, DistanceCompletion.DistancesWithRunners(loadedRegistrations), now);
+                closedRunners = await closeOut.ApplyAsync(distance, loadedRegistrations, now, null, cancellationToken);
             }
         }
         else
@@ -151,6 +161,7 @@ public sealed class SetDistanceResultsPublishedCommandHandler(
 
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        await closeOut.NotifyAsync(race, distance, closedRunners, cancellationToken);
         if (request.Published && notificationService is not null)
         {
             loadedRegistrations ??= await registrations.ListByEventAsync(race.Id, cancellationToken);

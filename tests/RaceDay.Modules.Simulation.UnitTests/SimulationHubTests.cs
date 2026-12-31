@@ -68,6 +68,7 @@ public class SimulationHubTests
         builder.Services.AddSingleton<ISimulationBroadcaster, NoopSimulationBroadcaster>();
         builder.Services.AddSingleton<ISimulationJournalGateway, TestSimulationJournal>();
         builder.Services.AddSingleton<SimulationSessionBook>();
+        builder.Services.AddSingleton<ISimulationRaceLifecycle, NoopRaceLifecycle>();
         builder.Services.AddSingleton<ISimulationAuthorizer, DenyAuthorizer>();
         builder.Services.AddSingleton<IStaffCheckpointWorkspace>(workspace);
         await using var app = builder.Build();
@@ -132,6 +133,7 @@ public class SimulationHubTests
         builder.Services.AddSingleton<ISimulationBroadcaster, SignalRSimulationBroadcaster>();
         builder.Services.AddSingleton<ISimulationJournalGateway, TestSimulationJournal>();
         builder.Services.AddSingleton<SimulationSessionBook>();
+        builder.Services.AddSingleton<ISimulationRaceLifecycle, NoopRaceLifecycle>();
         builder.Services.AddSingleton<IEventOrganizerAccessQuery>(new AllowUser(userId));
         builder.Services.AddScoped<ISimulationAuthorizer, SimulationAuthorizer>();
 
@@ -301,6 +303,7 @@ public class SimulationHubTests
         builder.Services.AddSingleton<ISimulationBroadcaster, NoopSimulationBroadcaster>();
         builder.Services.AddSingleton<ISimulationJournalGateway, TestSimulationJournal>();
         builder.Services.AddSingleton<SimulationSessionBook>();
+        builder.Services.AddSingleton<ISimulationRaceLifecycle, NoopRaceLifecycle>();
         builder.Services.AddSingleton<ISimulationAuthorizer, AllowAll>();
         var app = builder.Build();
         app.MapSimulationEndpoints();
@@ -416,5 +419,10 @@ public class SimulationHubTests
     {
         public Task EnsureCanManageAsync(Guid eventId, CancellationToken cancellationToken = default)
             => throw new DomainException("Bạn không có quyền điều khiển giả lập của giải này.");
+    }
+
+    private sealed class NoopRaceLifecycle : ISimulationRaceLifecycle
+    {
+        public Task OnRunStartedAsync(Guid eventId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

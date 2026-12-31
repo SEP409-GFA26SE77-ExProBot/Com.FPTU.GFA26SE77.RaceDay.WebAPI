@@ -14,6 +14,7 @@ public static class DashboardReports
     private static readonly (string Label, string[] Statuses)[] EventGroups = [
         ("Đang chuẩn bị", ["draft", "approved"]), ("Chờ duyệt", ["pending"]),
         ("Đang mở đăng ký", ["registration-open"]), ("Đã đóng đăng ký", ["closed"]),
+        ("Đang chạy", ["in-progress"]),
         ("Đã hoàn thành", ["completed"]), ("Cần chú ý", ["rejected", "suspended", "cancelled"])];
     private static readonly (string Label, string[] Statuses)[] RegistrationGroups = [
         ("Chờ thanh toán", ["pending_payment"]), ("Chờ duyệt", ["pending_approval"]),
@@ -120,6 +121,6 @@ public static class DashboardReports
         "rejected" => "Từ chối", "registration-open" => "Đang mở đăng ký", "closed" => "Đã đóng đăng ký",
         "completed" or "finished" => "Đã hoàn thành", "cancelled" => "Đã hủy", "suspended" => "Tạm đình chỉ",
         "pending_payment" => "Chờ thanh toán", "confirmed" => "Đã xác nhận", "not_started" => "Chưa xuất phát",
-        "running" => "Đang chạy", "dns" => "Không xuất phát (DNS)", "dnf" => "Không hoàn thành (DNF)",
+        "running" or "in-progress" => "Đang chạy", "dns" => "Không xuất phát (DNS)", "dnf" => "Không hoàn thành (DNF)",
         "dq" => "Bị loại (DQ)", _ => status };
 }

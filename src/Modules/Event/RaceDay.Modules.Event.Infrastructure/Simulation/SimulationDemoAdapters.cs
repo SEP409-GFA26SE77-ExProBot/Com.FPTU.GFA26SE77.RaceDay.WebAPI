@@ -244,10 +244,10 @@ public sealed class SimulationOfficialStartSource(EventDbContext db) : ISimulati
             from distance in db.Distances.AsNoTracking()
             join race in db.RaceEvents.AsNoTracking() on distance.EventId equals race.Id
             where distance.EventId == eventId && distance.Id == distanceId
-            select new { race.EventDate, distance.StartAt, race.StartTime }
+            select new { race.EventDate, distance.StartDate, distance.StartAt, race.StartTime }
         ).FirstOrDefaultAsync(cancellationToken);
 
-        return row is null ? null : new OfficialStartClocks(row.EventDate, row.StartAt, row.StartTime);
+        return row is null ? null : new OfficialStartClocks(row.StartDate ?? row.EventDate, row.StartAt, row.StartTime);
     }
 }
 

@@ -209,4 +209,35 @@ public class EventHandlerWorkflowTests
         Assert.NotEqual(default, result.FinishedAtUtc);
         await uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task FinishRegistration_WithoutChipStart_CountsFromTheOwnDayOfTheDistance()
+    {
+        var eventDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-4));
+        var race = PendingRace(eventDate, new TimeOnly(5, 0));
+        race.Approve();
+        race.OpenRegistration();
+        var distance = race.Distances.First();
+        var reg = EventRegistration.Create(
+            race.Id, distance.Id, UserId, "Runner", "runner@raceday.vn", "0901111222", null, null, null,
+            null, null, null, null, null, null, null, null, "[]", null, null, true);
+        reg.Confirm("BIB-9");
+        var events = Substitute.For<IRaceEventRepository>();
+        var regs = Substitute.For<IEventRegistrationRepository>();
+        var current = Substitute.For<ICurrentUserAccessor>();
+        events.GetByIdWithDetailsAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
+        regs.GetByEventAndBibAsync(race.Id, "BIB-9", Arg.Any<CancellationToken>()).Returns(reg);
+        current.UserId.Returns(OrganizerId);
+        var handler = new FinishRegistrationCommandHandler(
+            events, regs, Substitute.For<IEventStaffMemberRepository>(), current, Substitute.For<IEventUnitOfWork>());
+        var command = new FinishRegistrationCommand(race.Id, "BIB-9", distance.Id);
+
+        distance.RescheduleStart(eventDate.AddDays(9), new TimeOnly(5, 0));
+        await Assert.ThrowsAsync<DomainException>(() => handler.Handle(command, CancellationToken.None));
+
+        distance.RescheduleStart(eventDate.AddDays(3), new TimeOnly(5, 0));
+        var result = await handler.Handle(command, CancellationToken.None);
+        // Tính từ ngày của giải thì đã hơn 4 ngày.
+        Assert.InRange(result.ResultSeconds!.Value, 1, (decimal)TimeSpan.FromDays(3).TotalSeconds);
+    }
 }

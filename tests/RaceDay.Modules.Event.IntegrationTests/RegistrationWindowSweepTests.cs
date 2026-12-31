@@ -50,13 +50,13 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
 
     public Task DisposeAsync() => _connection.DisposeAsync().AsTask();
 
-    private static RaceEvent NewApproved(string name, DateTime? opensAt, DateTime? closesAt)
+    private static RaceEvent NewApproved(string name, DateTime? opensAt, DateOnly? raceDate = null)
     {
         var race = RaceEvent.CreateDraft(
             OrganizerId,
             name,
             "Ho Hoan Kiem, Ha Noi",
-            new DateOnly(2027, 6, 1),
+            raceDate ?? new DateOnly(2027, 6, 1),
             new GeoPoint(21.0285, 105.8542),
             OrganizerInfo.Create("VTS", "org@raceday.vn", "0901234567"),
             totalRunnersCap: 50,
@@ -85,7 +85,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
             EventDocument.Create(race.Id, "plan", "Kế hoạch", "plan.pdf", "/files/plan.pdf", required: true),
             EventDocument.Create(race.Id, "rules", "Điều lệ", "rules.pdf", "/files/rules.pdf", required: true)
         ]);
-        race.SetRegistrationWindow(opensAt, closesAt);
+        race.SetRegistrationOpensAt(opensAt);
         race.SubmitForApproval();
         race.Approve();
         return race;
@@ -108,7 +108,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Opens_Approved_Event_Whose_Window_Started()
     {
-        var id = await SaveAsync(NewApproved("Due", Now.AddHours(-1), Now.AddDays(2)));
+        var id = await SaveAsync(NewApproved("Due", Now.AddHours(-1)));
 
         await using var sweepDb = Db(); // DbContext mới, chưa track cự ly
         var (opened, closed) = await RegistrationWindowHostedService.SweepAsync(sweepDb, Now);
@@ -120,7 +120,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Leaves_Event_Approved_Before_OpensAt()
     {
-        var id = await SaveAsync(NewApproved("Early", Now.AddMinutes(1), Now.AddDays(2)));
+        var id = await SaveAsync(NewApproved("Early", Now.AddMinutes(1)));
 
         await using var sweepDb = Db();
         var (opened, closed) = await RegistrationWindowHostedService.SweepAsync(sweepDb, Now);
@@ -132,7 +132,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Does_Not_Open_Event_Whose_Window_Already_Ended()
     {
-        var id = await SaveAsync(NewApproved("Expired window", Now.AddDays(-3), Now.AddMinutes(-1)));
+        var id = await SaveAsync(NewApproved("Expired window", Now.AddDays(-3), new DateOnly(2027, 1, 5)));
 
         await using var sweepDb = Db();
         var (opened, closed) = await RegistrationWindowHostedService.SweepAsync(sweepDb, Now);
@@ -144,7 +144,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Does_Not_Open_Event_Without_OpensAt()
     {
-        var id = await SaveAsync(NewApproved("No window", null, null));
+        var id = await SaveAsync(NewApproved("No window", null));
 
         await using var sweepDb = Db();
         var (opened, _) = await RegistrationWindowHostedService.SweepAsync(sweepDb, Now);
@@ -156,7 +156,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Does_Not_Open_Event_With_Expired_Package()
     {
-        var race = NewApproved("Expired package", Now.AddHours(-1), Now.AddDays(2));
+        var race = NewApproved("Expired package", Now.AddHours(-1));
         race.SetPackageInfo(Guid.NewGuid(), Now.AddMinutes(-1));
         var id = await SaveAsync(race);
 
@@ -170,7 +170,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Closes_Open_Event_When_ClosesAt_Reached()
     {
-        var race = NewApproved("To close", Now.AddDays(-2), Now.AddDays(1));
+        var race = NewApproved("To close", Now.AddDays(-2), new DateOnly(2027, 1, 6));
         Assert.True(race.TryAutoOpenRegistration(Now.AddDays(-1)));
         var id = await SaveAsync(race);
 
@@ -178,15 +178,42 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
         var (opened, closed) = await RegistrationWindowHostedService.SweepAsync(sweepDb, Now.AddDays(1));
 
         Assert.Equal((0, 1), (opened, closed));
-        Assert.Equal(RaceEventStatus.Closed, await StatusAsync(id));
+        Assert.Equal(RaceEventStatus.InProgress, await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task Sweep_Starts_Closed_Event_At_Its_Start_Time_And_Leaves_Old_Ones()
+    {
+        var today = new DateOnly(2027, 1, 5); // Now = 10:00 giờ Việt Nam
+        async Task<Guid> SaveClosedAsync(string name, DateOnly date, TimeOnly start)
+        {
+            var race = NewApproved(name, Now.AddDays(-20));
+            race.OpenRegistration();
+            race.RescheduleDistanceStart(race.Distances.Single().Id, date, start);
+            race.CloseRegistration();
+            return await SaveAsync(race);
+        }
+
+        var due = await SaveClosedAsync("Due start", today, new TimeOnly(10, 0));
+        var later = await SaveClosedAsync("Later start", today, new TimeOnly(10, 1));
+        var old = await SaveClosedAsync("Old", today.AddDays(-1), new TimeOnly(6, 0));
+
+        await using (var sweepDb = Db())
+        {
+            await RegistrationWindowHostedService.SweepAsync(sweepDb, Now);
+        }
+
+        Assert.Equal(RaceEventStatus.InProgress, await StatusAsync(due));
+        Assert.Equal(RaceEventStatus.Closed, await StatusAsync(later));
+        Assert.Equal(RaceEventStatus.Closed, await StatusAsync(old));
     }
 
     [Fact]
     public async Task Sweep_Handles_Many_Events_And_Is_Idempotent()
     {
-        var due1 = await SaveAsync(NewApproved("Due 1", Now.AddHours(-2), Now.AddDays(3)));
-        var due2 = await SaveAsync(NewApproved("Due 2", Now.AddMinutes(-5), Now.AddDays(3)));
-        var early = await SaveAsync(NewApproved("Early", Now.AddHours(5), Now.AddDays(3)));
+        var due1 = await SaveAsync(NewApproved("Due 1", Now.AddHours(-2)));
+        var due2 = await SaveAsync(NewApproved("Due 2", Now.AddMinutes(-5)));
+        var early = await SaveAsync(NewApproved("Early", Now.AddHours(5)));
 
         await using (var first = Db())
         {
@@ -208,7 +235,7 @@ public class RegistrationWindowSweepTests : IAsyncLifetime
     [Fact]
     public async Task Sweep_Does_Not_Reopen_Suspended_Event()
     {
-        var race = NewApproved("Suspended", Now.AddHours(-1), Now.AddDays(2));
+        var race = NewApproved("Suspended", Now.AddHours(-1));
         race.SuspendByManager("Vi phạm quy định nền tảng");
         var id = await SaveAsync(race);
 

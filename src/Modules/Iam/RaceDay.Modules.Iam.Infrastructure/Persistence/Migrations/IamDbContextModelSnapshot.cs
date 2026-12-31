@@ -189,6 +189,66 @@ namespace RaceDay.Modules.Iam.Infrastructure.Persistence.Migrations
                     b.ToTable("email_otps", "iam");
                 });
 
+            modelBuilder.Entity("RaceDay.Modules.Iam.Domain.Users.IdentityPhoto", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("ConsentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consent_at_utc");
+
+                    b.Property<string>("ConsentVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("consent_version");
+
+                    b.Property<string>("DocumentType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("document_type");
+
+                    b.Property<bool>("IsGuardianDocument")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_guardian_document");
+
+                    b.Property<DateOnly?>("QrDateOfBirth")
+                        .HasColumnType("date")
+                        .HasColumnName("qr_date_of_birth");
+
+                    b.Property<string>("QrFullName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("qr_full_name");
+
+                    b.Property<short?>("QrGender")
+                        .HasColumnType("smallint")
+                        .HasColumnName("qr_gender");
+
+                    b.Property<string>("QrIdNumber")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)")
+                        .HasColumnName("qr_id_number");
+
+                    b.Property<string>("StorageKey")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("storage_key");
+
+                    b.Property<DateTime>("UploadedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("uploaded_at_utc");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("identity_photos", "iam");
+                });
+
             modelBuilder.Entity("RaceDay.Modules.Iam.Domain.Users.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -332,6 +392,15 @@ namespace RaceDay.Modules.Iam.Infrastructure.Persistence.Migrations
                     b.HasOne("RaceDay.Modules.Iam.Domain.Users.User", null)
                         .WithOne("Profile")
                         .HasForeignKey("RaceDay.Modules.Iam.Domain.Profiles.Profile", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RaceDay.Modules.Iam.Domain.Users.IdentityPhoto", b =>
+                {
+                    b.HasOne("RaceDay.Modules.Iam.Domain.Users.User", null)
+                        .WithOne()
+                        .HasForeignKey("RaceDay.Modules.Iam.Domain.Users.IdentityPhoto", "UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

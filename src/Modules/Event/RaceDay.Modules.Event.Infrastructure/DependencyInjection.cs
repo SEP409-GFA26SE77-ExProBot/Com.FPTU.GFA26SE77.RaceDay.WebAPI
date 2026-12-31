@@ -58,6 +58,8 @@ public static class DependencyInjection
         services.AddScoped<PackagePricingService>();
         services.AddScoped<IEventUnitOfWork, EventUnitOfWork>();
         services.AddScoped<Registrations.TicketClaims>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Registrations.GroupMemberAccounts>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Registrations.IWaitingTicketClaimer, Registrations.WaitingTicketClaimer>();
         services.AddScoped<RaceDay.Modules.Iam.Contracts.Profiles.IClaimedRunnerProfileQuery,
             Registrations.ClaimedRunnerProfileQuery>();
         services.AddHostedService<Registrations.TicketClaimEmailWorker>();
@@ -73,6 +75,7 @@ public static class DependencyInjection
         services.AddScoped<RaceDay.Modules.Event.Application.Registrations.IRegistrationTimelineQuery, RaceDay.Modules.Event.Infrastructure.Registrations.RegistrationTimelineQuery>();
         services.AddSingleton<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<RaceDay.Modules.Event.Infrastructure.Registrations.RaceStartMonitor>());
+        services.AddHostedService<RaceDay.Modules.Event.Infrastructure.Registrations.DistanceCutoffMonitor>();
         services.AddScoped<IEventComplaintRepository, EventComplaintRepository>();
         services.AddScoped<ICertificatePdfService, QuestPdfCertificateQuery>();
         services.AddScoped<ILeaderboardPdfService, QuestPdfLeaderboardService>();
@@ -122,6 +125,13 @@ public static class DependencyInjection
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationCandidateQuery>();
         services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationResultsPublicationQuery,
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationResultsPublicationQuery>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationRaceLifecycle,
+            RaceDay.Modules.Event.Application.Simulation.SimulationRaceLifecycle>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Registrations.DistanceCloseOut>();
+        services.AddScoped<RaceDay.Modules.Event.Application.Registrations.IDistanceCompletion,
+            RaceDay.Modules.Event.Application.Registrations.DistanceCompletion>();
+        services.AddScoped<RaceDay.Modules.Event.Contracts.Events.IDistanceFinisher,
+            RaceDay.Modules.Event.Application.Registrations.DistanceCompletion>();
         services.AddScoped<RaceDay.Modules.Event.Contracts.Simulation.ISimulationOfficialStartSource,
             RaceDay.Modules.Event.Infrastructure.Simulation.SimulationOfficialStartSource>();
         services.AddScoped<RaceDay.Modules.Event.Application.Simulation.ISimulationFinishWriter,
@@ -239,7 +249,7 @@ public sealed class EventDataSeeder(
             var next = DistanceLeaderboardTypes.Normalize(d.Type, d.DistanceKm);
             if (string.Equals(d.Type, next, StringComparison.Ordinal))
                 continue;
-            d.UpdateDetails(d.Name, d.DistanceKm, d.Capacity, d.Price, d.StartAt, d.EndAt, next, d.Color);
+            d.UpdateDetails(d.Name, d.DistanceKm, d.Capacity, d.Price, d.StartAt, d.EndAt, d.StartDate, d.EndDate, next, d.Color);
             changed++;
         }
 

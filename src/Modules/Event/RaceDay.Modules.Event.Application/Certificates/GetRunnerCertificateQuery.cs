@@ -80,7 +80,7 @@ public sealed class GetRunnerCertificateQueryHandler(
             EventName: race.Name,
             Bib: reg.BibNumber,
             Distance: $"{distance.Type} · {distance.Name}",
-            RaceDate: race.EventDate,
+            RaceDate: distance.StartsOn(race.EventDate),
             Status: RegistrationDtoMapper.ToApiStatus(reg.Status),
             FinishTime: finishTime,
             ResultSeconds: resultSeconds,

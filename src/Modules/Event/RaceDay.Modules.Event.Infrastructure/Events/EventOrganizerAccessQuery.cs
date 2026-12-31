@@ -1,7 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Contracts.Events;
+using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Infrastructure.Persistence;
-using RaceDay.Shared.Application.Time;
 
 namespace RaceDay.Modules.Event.Infrastructure.Events;
 
@@ -14,10 +15,9 @@ public sealed class EventOrganizerAccessQuery(EventDbContext db) : IEventOrganiz
         var race = await db.RaceEvents.AsNoTracking().Where(x => x.Id == eventId)
             .Select(x => new
             {
-                x.Id, x.OrganizerUserId, x.Status, x.Name, x.EventDate,
+                x.Id, x.OrganizerUserId, x.Status, x.Name, x.EventDate, x.StartTime,
                 x.KitPickupOpensAt, x.KitPickupClosesAt,
-                // Same rule as RaceEvent.EarliestStartTime: earliest distance start, else the event start.
-                StartTime = x.Distances.Min(distance => distance.StartAt) ?? x.StartTime
+                Distances = x.Distances.Select(d => new { d.StartDate, d.StartAt, d.CheckInOpensAt, d.CheckInClosesAt }).ToList()
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (race is null)
@@ -30,11 +30,16 @@ public sealed class EventOrganizerAccessQuery(EventDbContext db) : IEventOrganiz
             race.OrganizerUserId,
             race.Status.ToString(),
             race.Name,
-            race.StartTime is { } startTime
-                // Start times are race-local (Vietnam) wall-clock times, not UTC.
-                ? new DateTimeOffset(RaceLocalTime.ToUtc(race.EventDate, startTime))
-                : null,
-            race.KitPickupOpensAt is { } opens ? new DateTimeOffset(RaceLocalTime.ToUtc(DateOnly.FromDateTime(opens), TimeOnly.FromDateTime(opens))) : null,
-            race.KitPickupClosesAt is { } closes ? new DateTimeOffset(RaceLocalTime.ToUtc(DateOnly.FromDateTime(closes), TimeOnly.FromDateTime(closes))) : null);
+            ToUtc(RaceEvent.EarliestStartOf(race.EventDate, race.StartTime, race.Distances.Select(d => (d.StartDate, d.StartAt)))),
+            ToUtc(race.KitPickupOpensAt),
+            ToUtc(race.KitPickupClosesAt),
+            race.Distances
+                .Where(d => d.CheckInOpensAt.HasValue && d.CheckInClosesAt.HasValue)
+                .Select(d => new EventCheckInWindow(ToUtc(d.CheckInOpensAt)!.Value, ToUtc(d.CheckInClosesAt)!.Value))
+                .ToList());
     }
+
+    /// <summary>Stored times are race-local (Vietnam) wall-clock times, not UTC.</summary>
+    private static DateTimeOffset? ToUtc(DateTime? local)
+        => local is { } value ? new DateTimeOffset(KitPickupPolicy.LocalToUtc(value)) : null;
 }

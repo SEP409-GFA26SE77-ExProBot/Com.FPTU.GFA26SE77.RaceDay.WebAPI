@@ -107,10 +107,26 @@ public sealed class EventDistance : Entity
     /// <summary>Platform VN-only — always VND.</summary>
     public string Currency { get; private set; } = "VND";
     public string Color { get; private set; } = "#FC4C02";
-    /// <summary>Giờ xuất phát cự ly (ngày giải).</summary>
+    /// <summary>Giờ xuất phát cự ly, trong ngày <see cref="StartsOn"/>.</summary>
     public TimeOnly? StartAt { get; private set; }
-    /// <summary>Giờ kết thúc / cutoff cự ly (ngày giải).</summary>
+    /// <summary>Giờ kết thúc / cutoff cự ly, trong ngày <see cref="EndsOn"/>.</summary>
     public TimeOnly? EndAt { get; private set; }
+    /// <summary>Ngày xuất phát riêng của cự ly (giờ Việt Nam). Null = theo ngày của giải.</summary>
+    public DateOnly? StartDate { get; private set; }
+    /// <summary>Ngày cut-off riêng (giờ Việt Nam). Null = cùng ngày xuất phát.</summary>
+    public DateOnly? EndDate { get; private set; }
+    /// <summary>
+    /// Giờ mở check-in và nhận kit riêng của cự ly, giờ Việt Nam không offset như RaceEvent.KitPickupOpensAt.
+    /// Null (cả hai) = theo khung chung của giải (xem KitPickupPolicy).
+    /// </summary>
+    public DateTime? CheckInOpensAt { get; private set; }
+    public DateTime? CheckInClosesAt { get; private set; }
+
+    /// <summary>Ngày xuất phát thật khi giải diễn ra ngày <paramref name="eventDate"/>.</summary>
+    public DateOnly StartsOn(DateOnly eventDate) => StartDate ?? eventDate;
+
+    /// <summary>Ngày cut-off thật. Không đặt ngày riêng mà cut-off sớm hơn giờ xuất phát thì là ngày hôm sau.</summary>
+    public DateOnly EndsOn(DateOnly eventDate) => EndDate ?? StartsOn(eventDate).AddDays(EndAt < StartAt ? 1 : 0);
 
     /// <summary>Cutoff cự ly phải sau giờ xuất phát ít nhất 30 phút.</summary>
     public static readonly TimeSpan MinCutoffAfterStart = TimeSpan.FromMinutes(30);
@@ -118,10 +134,13 @@ public sealed class EventDistance : Entity
     public const string CutoffTooEarlyMessage =
         "Giờ kết thúc / cutoff cự ly phải sau giờ xuất phát ít nhất 30 phút.";
 
-    /// <summary>True khi thiếu một trong hai giờ, hoặc cutoff ≥ giờ xuất phát + 30 phút (cùng ngày giải).</summary>
-    public static bool IsCutoffValid(TimeOnly? startAt, TimeOnly? endAt) =>
+    /// <summary>
+    /// True khi thiếu một trong hai giờ, hoặc cutoff ≥ giờ xuất phát + 30 phút.
+    /// <paramref name="days"/> = số ngày từ ngày xuất phát tới ngày cut-off.
+    /// </summary>
+    public static bool IsCutoffValid(TimeOnly? startAt, TimeOnly? endAt, int days = 0) =>
         !startAt.HasValue || !endAt.HasValue ||
-        endAt.Value.ToTimeSpan() - startAt.Value.ToTimeSpan() >= MinCutoffAfterStart;
+        TimeSpan.FromDays(days) + endAt.Value.ToTimeSpan() - startAt.Value.ToTimeSpan() >= MinCutoffAfterStart;
 
     /// <summary>JSON arrays: osrmWaypoints, leafletPolyline, geoJson — FE map payload.</summary>
     public string RouteGeometryJson { get; private set; } = "{}";
@@ -137,6 +156,14 @@ public sealed class EventDistance : Entity
     public bool ResultsPublished { get; private set; }
 
     public DateTime? ResultsPublishedAtUtc { get; private set; }
+
+    /// <summary>
+    /// Lúc cự ly kết thúc: lần đầu ghi kết quả giả lập hoặc công bố kết quả. Hủy công bố không xóa mốc này, đặt lại giờ xuất phát thì xóa.
+    /// </summary>
+    public DateTime? FinishedAtUtc { get; private set; }
+
+    /// <summary>Lúc BTC bấm «Xuất phát = bây giờ»; từ mốc này cự ly không nhận check-in. Null = cự ly theo giờ xuất phát đã đặt.</summary>
+    public DateTime? StartedAtUtc { get; private set; }
 
     public IReadOnlyCollection<EventCheckpoint> Checkpoints => _checkpoints.AsReadOnly();
 
@@ -276,7 +303,9 @@ public sealed class EventDistance : Entity
         string? routeGeometryJson = null,
         IReadOnlyList<(string ExternalId, string Name, double Km, double Lat, double Lng, CheckpointType Type, string? Cutoff, int? Elevation)>? checkpoints = null,
         TimeOnly? startAt = null,
-        TimeOnly? endAt = null)
+        TimeOnly? endAt = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null)
     {
         if (distanceKm <= 0)
         {
@@ -288,7 +317,7 @@ public sealed class EventDistance : Entity
             throw new DomainException("Sức chứa cự ly không hợp lệ.");
         }
 
-        if (!IsCutoffValid(startAt, endAt))
+        if (endDate is null && !IsCutoffValid(startAt, endAt))
         {
             throw new DomainException(CutoffTooEarlyMessage);
         }
@@ -308,6 +337,8 @@ public sealed class EventDistance : Entity
             Color = string.IsNullOrWhiteSpace(color) ? "#FC4C02" : color.Trim(),
             StartAt = startAt,
             EndAt = endAt,
+            StartDate = startDate,
+            EndDate = endDate,
             RouteGeometryJson = string.IsNullOrWhiteSpace(routeGeometryJson) ? "{}" : routeGeometryJson
         };
 
@@ -333,7 +364,10 @@ public sealed class EventDistance : Entity
         return distance;
     }
 
-    /// <summary>Cập nhật thuộc tính cự ly — giữ Id + RegisteredCount (map/staff/reg không gãy).</summary>
+    /// <summary>
+    /// Cập nhật thuộc tính cự ly — giữ Id + RegisteredCount (map/staff/reg không gãy). Dải BIB dài đúng bằng sức chứa,
+    /// nên đổi sức chứa thì bỏ dải cũ; nơi gọi đặt dải mới bằng <see cref="RestoreBibConfig"/>.
+    /// </summary>
     public void UpdateDetails(
         string name,
         double distanceKm,
@@ -341,6 +375,8 @@ public sealed class EventDistance : Entity
         decimal price,
         TimeOnly? startAt,
         TimeOnly? endAt,
+        DateOnly? startDate,
+        DateOnly? endDate,
         string? type = null,
         string? color = null)
     {
@@ -360,20 +396,9 @@ public sealed class EventDistance : Entity
                 $"Sức chứa ({capacity}) không được nhỏ hơn số VĐV đã đăng ký ({RegisteredCount}).");
         }
 
-        if (HasBibRange && capacity != BibRangeSize)
-        {
-            throw new DomainException(
-                $"Sức chứa ({capacity}) phải khớp dải BIB đã cấu hình ({BibRangeSize} số) cho cự ly «{Name}». " +
-                "Hãy sửa dải BIB cho khớp trước.");
-        }
-
-        if (startAt.HasValue && endAt.HasValue && endAt.Value < startAt.Value)
-        {
-            throw new DomainException("Giờ kết thúc cự ly phải ≥ giờ xuất phát.");
-        }
-
         // Chỉ kiểm tra khi giờ thay đổi để không chặn backfill dữ liệu cũ (UpdateDetails giữ nguyên giờ).
-        if ((startAt != StartAt || endAt != EndAt) && !IsCutoffValid(startAt, endAt))
+        // Có ngày cut-off riêng thì RaceEvent.AssertCanReplaceDistances kiểm tra cả ngày lẫn giờ.
+        if ((startAt != StartAt || endAt != EndAt) && endDate is null && !IsCutoffValid(startAt, endAt))
         {
             throw new DomainException(CutoffTooEarlyMessage);
         }
@@ -381,6 +406,11 @@ public sealed class EventDistance : Entity
         if (!string.IsNullOrWhiteSpace(type))
         {
             Type = type.Trim();
+        }
+
+        if (HasBibRange && capacity != BibRangeSize)
+        {
+            RestoreBibConfig(null, null, null);
         }
 
         Name = string.IsNullOrWhiteSpace(name) ? Type : name.Trim();
@@ -395,16 +425,79 @@ public sealed class EventDistance : Entity
 
         StartAt = startAt;
         EndAt = endAt;
+        StartDate = startDate;
+        EndDate = endDate;
     }
 
-    /// <summary>Đặt giờ xuất phát (giờ Việt Nam). Giờ kết thúc nằm trước giờ mới thì bỏ trống.</summary>
-    public void RescheduleStart(TimeOnly startAt)
+    /// <summary>
+    /// Thời gian cut-off khi xuất phát bằng giả lập: 5 km 2 tiếng, 10 km 3 tiếng, 21 km 4 tiếng, 42 km 6 tiếng.
+    /// Cự ly nằm giữa lấy mốc lớn hơn gần nhất (nới 0,5 km cho đường đo lẻ như 21,0975); dài hơn 42 km cũng là 6 tiếng.
+    /// </summary>
+    public static TimeSpan CutoffAfterStart(double distanceKm) => distanceKm switch
     {
+        <= 5.5 => TimeSpan.FromHours(2),
+        <= 10.5 => TimeSpan.FromHours(3),
+        <= 21.5 => TimeSpan.FromHours(4),
+        _ => TimeSpan.FromHours(6)
+    };
+
+    /// <summary>
+    /// Đặt ngày giờ xuất phát (giờ Việt Nam, <paramref name="startDate"/> null = ngày giải) và cut-off theo
+    /// <see cref="CutoffAfterStart"/>. Cut-off tối đa 6 tiếng nên qua nửa đêm thì <see cref="EndsOn"/> tự hiểu là hôm sau.
+    /// Giờ mới là lượt chạy mới nên bỏ mốc xuất phát và mốc kết thúc của lượt trước; đã công bố kết quả thì cự ly vẫn là đã kết thúc.
+    /// </summary>
+    public void RescheduleStart(DateOnly? startDate, TimeOnly startAt)
+    {
+        StartDate = startDate;
         StartAt = startAt;
-        if (EndAt.HasValue && EndAt.Value < startAt)
+        EndDate = null;
+        EndAt = startAt.Add(CutoffAfterStart(DistanceKm));
+        StartedAtUtc = null;
+        if (!ResultsPublished)
         {
-            EndAt = null;
+            FinishedAtUtc = null;
         }
+    }
+
+    public void MarkStarted(DateTime utcNow) => StartedAtUtc = utcNow;
+
+    public const string StartedCode = "DISTANCE_STARTED";
+
+    /// <summary>Chặn check-in từ lúc BTC cho cự ly xuất phát, kể cả VĐV được duyệt sau đó và khi khung giờ check-in còn mở.</summary>
+    public void EnsureCheckInOpen(DateTime atUtc)
+    {
+        if (StartedAtUtc is { } startedAt && atUtc >= startedAt)
+        {
+            throw new DomainException($"Cự ly «{Name}» đã xuất phát, không check-in được nữa.", StartedCode);
+        }
+    }
+
+    /// <summary>Cự ly đang theo ngày giải giữ lại ngày <paramref name="eventDate"/> khi giải sắp đổi ngày.</summary>
+    public void KeepStartDate(DateOnly eventDate) => StartDate ??= eventDate;
+
+    /// <summary>Khung check-in và nhận kit riêng (giờ Việt Nam). Bỏ trống cả hai = theo khung chung của giải.</summary>
+    public void SetCheckInWindow(DateTime? opensAt, DateTime? closesAt)
+    {
+        if (opensAt.HasValue != closesAt.HasValue)
+        {
+            throw new DomainException(
+                $"Cự ly «{Name}»: cần nhập cả giờ mở và giờ đóng check-in, hoặc bỏ trống cả hai để theo khung chung.");
+        }
+
+        if (opensAt >= closesAt)
+        {
+            throw new DomainException($"Cự ly «{Name}»: giờ đóng check-in phải sau giờ mở.");
+        }
+
+        CheckInOpensAt = opensAt is { } open ? DateTime.SpecifyKind(open, DateTimeKind.Unspecified) : null;
+        CheckInClosesAt = closesAt is { } close ? DateTime.SpecifyKind(close, DateTimeKind.Unspecified) : null;
+    }
+
+    /// <summary>BTC mở check-in cho lượt chạy tới: đặt khung riêng và bỏ mốc đã xuất phát của lượt trước.</summary>
+    public void OpenCheckIn(DateTime opensAt, DateTime closesAt)
+    {
+        SetCheckInWindow(opensAt, closesAt);
+        StartedAtUtc = null;
     }
 
     /// <summary>Giữ dải BIB khi replace cự ly (PersistDistanceReplace → entity mới cùng Id).</summary>
@@ -543,6 +636,8 @@ public sealed class EventDistance : Entity
         BibRangeStart = rangeStart;
         BibRangeEnd = rangeEnd;
     }
+
+    public void MarkFinished(DateTime utcNow) => FinishedAtUtc ??= utcNow;
 
     public void PublishResults(DateTime utcNow)
     {

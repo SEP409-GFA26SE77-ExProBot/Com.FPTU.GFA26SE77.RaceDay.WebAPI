@@ -23,11 +23,12 @@ public sealed class OrganizerDashboardReader(EventDbContext db) : IOrganizerDash
         var work = rows.Select(e => new OrganizerEventWorkDto(e.Id, e.Name, RaceEventDtoMapper.ToApiStatus(e.Status),
             e.EventDate, e.PendingRegistrations, e.PendingComplaints)).ToArray();
         var upcomingIds = rows.Where(e => e.EventDate >= today &&
-            (e.Status == RaceEventStatus.Approved || e.Status == RaceEventStatus.RegistrationOpen || e.Status == RaceEventStatus.Closed))
+            (e.Status == RaceEventStatus.Approved || e.Status == RaceEventStatus.RegistrationOpen || e.Status == RaceEventStatus.Closed
+                || e.Status == RaceEventStatus.InProgress))
             .Select(e => e.Id).ToHashSet();
         // Classify elapsed races for display without changing their persisted workflow status.
         var displayStatuses = rows.Select(e =>
-            (e.Status is RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed)
+            (e.Status is RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed or RaceEventStatus.InProgress)
             && (e.EndDate ?? e.EventDate) < today ? RaceEventStatus.Completed : e.Status).ToArray();
         var staffCount = await db.OrganizerStaffProfiles.AsNoTracking()
             .CountAsync(x => x.OrganizerUserId == userId && x.Status != OrganizerStaffStatus.Removed, ct);

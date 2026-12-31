@@ -21,13 +21,28 @@ public sealed class StaffDutyTests
         else Assert.Throws<DomainException>(() => StaffCheckInRules.EnsureOpen(race, Now.AddMinutes(minutes)));
     }
     [Theory]
+    [InlineData(0, true)]
+    [InlineData(61, false)]
+    [InlineData(120, true)]
+    [InlineData(180, true)]
+    [InlineData(181, false)]
+    public void Own_window_of_a_distance_opens_attendance_beside_the_common_window(int minutes, bool allowed)
+    {
+        var race = new EventOrganizerAccessInfo(Guid.NewGuid(), Guid.NewGuid(), "InProgress", "Race",
+            StaffCheckInOpensAtUtc: Now, StaffCheckInClosesAtUtc: Now.AddHours(1),
+            DistanceCheckIns: [new EventCheckInWindow(Now.AddHours(2), Now.AddHours(3))]);
+        if (allowed) StaffCheckInRules.EnsureOpen(race, Now.AddMinutes(minutes));
+        else Assert.Throws<DomainException>(() => StaffCheckInRules.EnsureOpen(race, Now.AddMinutes(minutes)));
+    }
+    [Theory]
     [InlineData("Completed")]
     [InlineData("Cancelled")]
     [InlineData("Suspended")]
     public void Common_window_never_reopens_terminal_events(string status)
     {
         var race = new EventOrganizerAccessInfo(Guid.NewGuid(), Guid.NewGuid(), status, "Race",
-            StaffCheckInOpensAtUtc: Now, StaffCheckInClosesAtUtc: Now.AddHours(1));
+            StaffCheckInOpensAtUtc: Now, StaffCheckInClosesAtUtc: Now.AddHours(1),
+            DistanceCheckIns: [new EventCheckInWindow(Now, Now.AddHours(1))]);
         Assert.Throws<DomainException>(() => StaffCheckInRules.EnsureOpen(race, Now));
     }
     [Fact]

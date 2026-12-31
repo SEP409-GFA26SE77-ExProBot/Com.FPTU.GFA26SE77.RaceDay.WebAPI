@@ -433,6 +433,7 @@ public sealed partial class SimulationSessionBook
             List<SimulationFinishDraft> drafts;
             List<Guid> alreadyCommitted;
             List<Guid> unresolved;
+            List<Guid> started;
             string previousState;
             SimulationSnapshotDto committing;
             lock (session.Gate)
@@ -475,6 +476,10 @@ public sealed partial class SimulationSessionBook
                 committing = Build(session);
                 alreadyCommitted = session.Committed.ToList();
                 unresolved = session.Unresolved.ToList();
+                started = view.Athletes
+                    .Where(athlete => athlete.Motion != AthleteMotion.Dns)
+                    .Select(athlete => athlete.RegistrationId)
+                    .ToList();
             }
 
             await PublishCommittingAsync(session, previousState, committing, cancellationToken);
@@ -491,7 +496,8 @@ public sealed partial class SimulationSessionBook
                         session.RunId,
                         session.Seed,
                         session.DistanceKm,
-                        session.Checkpoints.Count),
+                        session.Checkpoints.Count,
+                        started),
                     cancellationToken);
             }
             catch

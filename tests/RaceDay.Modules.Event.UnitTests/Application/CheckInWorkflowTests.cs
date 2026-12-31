@@ -20,7 +20,7 @@ public class CheckInWorkflowTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Simulation_opens_the_shared_runner_window_and_staff_can_check_in(bool configured)
+    public async Task Simulation_opens_check_in_for_the_chosen_distance_only_and_staff_can_check_in(bool configured)
     {
         var h = new Harness();
         var now = DateTime.UtcNow;
@@ -31,18 +31,22 @@ public class CheckInWorkflowTests
             h.Race.RescheduleDistanceStart(h.Distance.Id, DateOnly.FromDateTime(local.AddDays(2)), new TimeOnly(8, 0));
         var date = h.Race.EventDate;
         var start = h.Distance.StartAt;
+        var common = KitPickupPolicy.Resolve(h.Race);
         var gate = Substitute.For<ISimulationDemoGate>();
         gate.Enabled.Returns(true);
         var handler = new OpenSimulationRunnerCheckInCommandHandler(h.Events, h.UnitOfWork, h.Current, gate, new CheckInClock(now));
-        var action = new OpenSimulationRunnerCheckInCommand(h.Race.Id);
+        var action = new OpenSimulationRunnerCheckInCommand(h.Race.Id, h.Distance.Id);
 
         var opened = await handler.Handle(action, default);
-        Assert.True(KitPickupPolicy.Resolve(h.Race).Contains(now));
-        Assert.Equal(TimeSpan.FromHours(1), opened.ClosesAtUtc - opened.OpensAtUtc);
+        var own = Assert.Single(opened.Distances);
+        Assert.True(KitPickupPolicy.Resolve(h.Race, h.Distance).Contains(now));
+        Assert.Equal(TimeSpan.FromHours(1), own.ClosesAtUtc - own.OpensAtUtc);
+        Assert.Equal((common.OpensAtUtc, common.ClosesAtUtc), (opened.OpensAtUtc, opened.ClosesAtUtc));
+        Assert.False(KitPickupPolicy.Resolve(h.Race).Contains(now));
         Assert.Equal(configured ? "Kit desk" : null, opened.Location);
         Assert.Equal(date, h.Race.EventDate);
         Assert.Equal(start, h.Distance.StartAt);
-        Assert.Equal(opened, await handler.Handle(action, default));
+        Assert.Equal(own, Assert.Single((await handler.Handle(action, default)).Distances));
         h.Events.Received(2).Update(h.Race);
 
         var staffId = Guid.NewGuid();
@@ -56,6 +60,39 @@ public class CheckInWorkflowTests
         gate.Enabled.Returns(false);
         await Assert.ThrowsAsync<DomainException>(() => handler.Handle(action, default));
         h.Events.Received(2).Update(h.Race);
+    }
+
+    [Fact]
+    public async Task Started_distance_refuses_new_check_ins_but_still_serves_runners_already_checked_in()
+    {
+        var h = new Harness();
+        var staffId = Guid.NewGuid();
+        h.Race.SetKitPickup(VietnamNow(-2), VietnamNow(2), null);
+        typeof(RaceEvent).GetProperty(nameof(RaceEvent.Status))!.SetValue(h.Race, RaceEventStatus.InProgress);
+        var startedAt = DateTime.UtcNow.AddMinutes(-10);
+        h.Race.MarkDistanceStarted(h.Distance.Id, startedAt);
+        var command = new CheckInRegistrationCommand(h.Race.Id, "21K0001", null);
+        var activate = new ActivateTicketCommandHandler(h.Events, h.Registrations, h.Current, h.UnitOfWork,
+            Substitute.For<MediatR.ISender>());
+
+        var refused = await Assert.ThrowsAsync<DomainException>(() => h.CheckIn.Handle(command, default));
+        Assert.Equal(EventDistance.StartedCode, refused.Code);
+        Assert.Contains("Half Marathon", refused.Message);
+        Assert.Equal(EventDistance.StartedCode, (await Assert.ThrowsAsync<DomainException>(
+            () => h.Preview.Handle(new(h.Race.Id, "21K0001", null), default))).Code);
+        h.Current.UserId.Returns(h.Registration.UserId);
+        Assert.Equal(EventDistance.StartedCode, (await Assert.ThrowsAsync<DomainException>(
+            () => activate.Handle(new(h.Registration.Id), default))).Code);
+        Assert.False(RegistrationDtoMapper.ToDto(h.Registration, h.Race, h.Distance).CanActivateTicket);
+        h.Current.UserId.Returns(h.OrganizerId);
+
+        // Lượt quét offline trước lúc xuất phát vẫn là check-in hợp lệ.
+        await h.CheckIn.Handle(command with { CapturedAtUtc = startedAt.AddMinutes(-1) }, default);
+        Assert.Equal(startedAt.AddMinutes(-1), h.Registration.CheckedInAtUtc);
+        Assert.True((await h.CheckIn.Handle(command, default)).AlreadyCheckedIn);
+        Assert.True((await h.Preview.Handle(new(h.Race.Id, "21K0001", null), default)).CheckedIn);
+        Assert.True(h.Registration.ConfirmKitCollected(staffId, DateTime.UtcNow));
+        Assert.True(RegistrationDtoMapper.ToDto(h.Registration, h.Race, h.Distance).CanActivateTicket);
     }
 
     private sealed class CheckInClock(DateTime now) : TimeProvider
@@ -77,10 +114,13 @@ public class CheckInWorkflowTests
         var utcNow = RaceLocalTime.ToUtc(date, new TimeOnly(23, 40));
         var handler = new OpenSimulationRunnerCheckInCommandHandler(h.Events, h.UnitOfWork, h.Current, gate, new CheckInClock(utcNow));
 
-        var opened = await handler.Handle(new OpenSimulationRunnerCheckInCommand(h.Race.Id), default);
+        var opened = await handler.Handle(new OpenSimulationRunnerCheckInCommand(h.Race.Id, h.Distance.Id), default);
 
-        Assert.Equal("2026-12-14T23:40", opened.OpensAtLocal);
-        Assert.Equal("2026-12-15T00:40", opened.ClosesAtLocal);
+        var own = opened.Distances.Single(d => d.DistanceId == h.Distance.Id);
+        Assert.Equal(("2026-12-14T23:40", "2026-12-15T00:40"), (own.OpensAtLocal, own.ClosesAtLocal));
+        var other = opened.Distances.Single(d => d.DistanceId == another.Id);
+        Assert.Equal(("2026-12-14T06:00", "2026-12-14T09:00", (string?)null),
+            (other.OpensAtLocal, other.ClosesAtLocal, other.ConfiguredOpensAt));
         Assert.Equal(date, h.Race.EventDate);
         Assert.Equal(new TimeOnly(8, 0), h.Distance.StartAt);
         Assert.Equal(new TimeOnly(9, 0), another.StartAt);
@@ -179,6 +219,67 @@ public class CheckInWorkflowTests
                 Assert.False(row.TryGetProperty(key, out _));
         Assert.Empty(await handler.Handle(new(h.Race.Id, Guid.NewGuid()), default));
         Assert.Equal(2, (await handler.Handle(new(h.Race.Id), default)).Count);
+    }
+
+    [Theory]
+    [InlineData(RaceStatus.DNS)]
+    [InlineData(RaceStatus.DNF)]
+    [InlineData(RaceStatus.DQ)]
+    public async Task Event_roster_hides_stopped_runners_but_the_group_view_keeps_them(RaceStatus stopped)
+    {
+        var h = new Harness();
+        var groupId = Guid.NewGuid();
+        var runner = h.CreateRegistration(groupId);
+        runner.MarkPaidPendingApproval();
+        runner.Confirm("21K0002");
+        var start = DateTime.UtcNow.AddMinutes(-10);
+        if (stopped == RaceStatus.DNF) runner.RecordChipStart(start);
+        runner.ChangeRaceStatus(stopped, "Lý do", Guid.NewGuid(), DateTime.UtcNow, start);
+        h.Registrations.ListByEventAsync(h.Race.Id, default).Returns(new[] { h.Registration, runner });
+        var handler = new ListEventCheckInsQueryHandler(h.Events, h.Registrations, h.Staff, h.Current);
+
+        Assert.Equal(RegistrationStatus.Confirmed, runner.Status);
+        Assert.Equal(h.Registration.Id, Assert.Single(await handler.Handle(new(h.Race.Id), default)).RegistrationId);
+        Assert.Equal(runner.Id, Assert.Single(await handler.Handle(new(h.Race.Id, groupId), default)).RegistrationId);
+    }
+
+    [Theory]
+    [InlineData(RaceStatus.DNS)]
+    [InlineData(RaceStatus.DNF)]
+    [InlineData(RaceStatus.DQ)]
+    public async Task Stopped_runner_cannot_preview_check_in_or_activate_the_ticket(RaceStatus stopped)
+    {
+        var h = new Harness();
+        var start = DateTime.UtcNow.AddMinutes(-10);
+        if (stopped == RaceStatus.DNF) h.Registration.RecordChipStart(start);
+        h.Registration.ChangeRaceStatus(stopped, "Lý do", Guid.NewGuid(), DateTime.UtcNow, start);
+        h.Race.SetKitPickup(DateTime.UtcNow.AddHours(6), DateTime.UtcNow.AddHours(8), null);
+
+        var preview = await Assert.ThrowsAsync<DomainException>(
+            () => h.Preview.Handle(new(h.Race.Id, "21K0001", null), default));
+        var checkIn = await Assert.ThrowsAsync<DomainException>(
+            () => h.CheckIn.Handle(new(h.Race.Id, "21K0001", null), default));
+
+        Assert.Equal(EventRegistration.RaceStoppedCode, preview.Code);
+        Assert.Equal(EventRegistration.RaceStoppedCode, checkIn.Code);
+        Assert.Contains(stopped.ToString(), checkIn.Message);
+        Assert.Null(h.Registration.CheckedInAtUtc);
+        Assert.False(h.Registration.CanActivateTicket);
+        Assert.Throws<DomainException>(() => h.Registration.ActivateTicket(h.Registration.UserId, DateTime.UtcNow));
+    }
+
+    [Fact]
+    public void Checked_in_runner_who_is_disqualified_cannot_collect_the_kit_but_a_repeated_scan_stays_idempotent()
+    {
+        var h = new Harness();
+        var staff = Guid.NewGuid();
+        Assert.True(h.Registration.CheckIn(staff, DateTime.UtcNow));
+        h.Registration.ChangeRaceStatus(RaceStatus.DQ, "Lý do", staff, DateTime.UtcNow, null);
+
+        Assert.False(h.Registration.CheckIn(staff, DateTime.UtcNow));
+        Assert.Equal(EventRegistration.RaceStoppedCode, Assert.Throws<DomainException>(
+            () => h.Registration.ConfirmKitCollected(staff, DateTime.UtcNow)).Code);
+        Assert.Null(h.Registration.KitCollectedAtUtc);
     }
 
     [Fact]

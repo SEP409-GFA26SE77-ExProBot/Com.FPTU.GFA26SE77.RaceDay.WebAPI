@@ -30,9 +30,9 @@ public sealed class RecentJoinedEventQuery(EventDbContext db) : IRecentJoinedEve
         // ngày giải lưu trong DB có thể muộn hơn ngày thực tế (dữ liệu seed/demo). Đăng ký Confirmed
         // vẫn chỉ hợp lệ khi giải đã diễn ra trong 1 tháng gần đây.
         return db.RaceEvents.AsNoTracking()
-            .Where(e => e.EventDate >= fromDate
+            .Where(e => (e.EndDate ?? e.EventDate) >= fromDate
                 && (e.Status == RaceEventStatus.Approved || e.Status == RaceEventStatus.RegistrationOpen
-                    || e.Status == RaceEventStatus.Closed || e.Status == RaceEventStatus.Completed))
+                    || e.Status == RaceEventStatus.Closed || e.Status == RaceEventStatus.InProgress || e.Status == RaceEventStatus.Completed))
             .Where(e => db.Registrations.Any(r => r.EventId == e.Id && (r.RequiresTicketClaim ? r.ParticipantUserId == runnerUserId && !r.TicketSuspended : r.UserId == runnerUserId && !r.IsProxy)
                 && (r.Status == RegistrationStatus.Finished
                     || (r.Status == RegistrationStatus.Confirmed && e.EventDate <= today))));

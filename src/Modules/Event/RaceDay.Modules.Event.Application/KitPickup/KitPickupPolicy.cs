@@ -1,3 +1,4 @@
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Shared.Application.Time;
 using RaceDay.Shared.Domain.Exceptions;
@@ -12,39 +13,50 @@ public sealed record KitPickupWindow(DateTime? OpensAtUtc, DateTime? ClosesAtUtc
 }
 
 /// <summary>
-/// Kit pickup rule (2026-11-28): the organizer sets opening/closing times; when not set, pickup opens
-/// <see cref="DefaultLead"/> before the earliest start and closes at the start. Times are Vietnam wall-clock.
-/// Check-in and kit handover must be inside the window for every role.
+/// Kit pickup rule: a runner follows the window of their distance. The distance's own window wins, then the common window the
+/// organizer set for the event; when neither is set, pickup opens <see cref="DefaultLead"/> before the start and closes at
+/// the start. Times are Vietnam wall-clock. Check-in and kit handover must be inside the window for every role.
 /// </summary>
 public static class KitPickupPolicy
 {
     public static readonly TimeSpan DefaultLead = TimeSpan.FromHours(3);
     public const string OutsideWindowCode = "KIT_OUTSIDE_WINDOW";
 
-    public static void EnsureWithinWindow(KitPickupWindow window, DateTime atUtc, string operation)
+    /// <summary>Throws outside the window of the distance; returns that window otherwise.</summary>
+    public static KitPickupWindow EnsureWithinWindow(RaceEvent race, EventDistance distance, DateTime atUtc, string operation)
     {
-        if (window.Contains(atUtc)) return;
+        var window = Resolve(race, distance);
+        if (window.Contains(atUtc)) return window;
         throw new DomainException(
-            $"Ngoài giờ {operation} ({ToLocalText(window.OpensAtUtc)?.Replace('T', ' ')} → "
+            $"Ngoài giờ {operation} của cự ly «{distance.Name}» ({ToLocalText(window.OpensAtUtc)?.Replace('T', ' ')} → "
             + $"{ToLocalText(window.ClosesAtUtc)?.Replace('T', ' ')}). Chỉ được {operation} trong khung giờ quy định.",
             OutsideWindowCode);
     }
 
+    /// <summary>Common window of the event: configured, or the default before the earliest start.</summary>
     public static KitPickupWindow Resolve(RaceEvent race)
-    {
-        if (race.KitPickupOpensAt is { } opens && race.KitPickupClosesAt is { } closes)
-        {
-            return new KitPickupWindow(LocalToUtc(opens), LocalToUtc(closes), race.KitPickupLocation, IsDefault: false);
-        }
+        => Configured(race.KitPickupOpensAt, race.KitPickupClosesAt, race)
+           ?? Default(race.EarliestStart is { } start ? LocalToUtc(start) : null, race);
 
-        if (race.EarliestStartTime is not { } start)
-        {
-            return new KitPickupWindow(null, null, race.KitPickupLocation, IsDefault: true);
-        }
+    /// <summary>Window that applies to the runners of one distance.</summary>
+    public static KitPickupWindow Resolve(RaceEvent race, EventDistance distance)
+        => Configured(distance.CheckInOpensAt, distance.CheckInClosesAt, race)
+           ?? Configured(race.KitPickupOpensAt, race.KitPickupClosesAt, race)
+           ?? (DistanceSchedule.StartUtc(race, distance) is { } start ? Default(start, race) : Resolve(race));
 
-        var startUtc = RaceLocalTime.ToUtc(race.EventDate, start);
-        return new KitPickupWindow(startUtc - DefaultLead, startUtc, race.KitPickupLocation, IsDefault: true);
-    }
+    /// <summary>First opening over all distances. Null when nothing is enforced.</summary>
+    public static DateTime? EarliestOpeningUtc(RaceEvent race)
+        => race.Distances.Count == 0
+            ? Resolve(race).OpensAtUtc
+            : race.Distances.Min(distance => Resolve(race, distance).OpensAtUtc);
+
+    private static KitPickupWindow? Configured(DateTime? opensAt, DateTime? closesAt, RaceEvent race)
+        => opensAt is { } opens && closesAt is { } closes
+            ? new KitPickupWindow(LocalToUtc(opens), LocalToUtc(closes), race.KitPickupLocation, IsDefault: false)
+            : null;
+
+    private static KitPickupWindow Default(DateTime? startUtc, RaceEvent race)
+        => new(startUtc - DefaultLead, startUtc, race.KitPickupLocation, IsDefault: true);
 
     public static DateTime LocalToUtc(DateTime local)
         => RaceLocalTime.ToUtc(DateOnly.FromDateTime(local), TimeOnly.FromDateTime(local));

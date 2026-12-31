@@ -1,4 +1,5 @@
 using RaceDay.Modules.Event.Domain.Prizes;
+using RaceDay.Modules.Event.Domain.Staff;
 using RaceDay.Shared.Domain.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -38,7 +39,7 @@ public sealed class RaceEvent : AggregateRoot
     public DateTime? PackageExpiresAtUtc { get; private set; }
     /// <summary>Lịch mở ĐK (UTC). Job auto-open khi Approved và now &gt;= OpensAt.</summary>
     public DateTime? RegistrationOpensAtUtc { get; private set; }
-    /// <summary>Lịch đóng ĐK (UTC). Không được sau PackageExpiresAtUtc.</summary>
+    /// <summary>Hạn đăng ký (UTC), tự tính từ ngày thi đấu: xem ResolveRegistrationClosesAtUtc. BTC không nhập.</summary>
     public DateTime? RegistrationClosesAtUtc { get; private set; }
     /// <summary>
     /// Giờ mở nhận race kit — giờ Việt Nam không offset, như EventDate/StartTime. Null (cả hai) = mặc định
@@ -168,6 +169,39 @@ public sealed class RaceEvent : AggregateRoot
                     $"Tổng slot cự ly ({sum}) vượt quy mô gói ({TotalRunnersCap} VĐV).");
             }
         }
+
+        foreach (var distance in distances)
+        {
+            EnsureDistanceDates(distance);
+        }
+    }
+
+    /// <summary>
+    /// Ngày riêng của cự ly phải nằm trong các ngày của giải, cut-off sau giờ xuất phát ít nhất 30 phút.
+    /// Cự ly không đặt ngày riêng thì theo ngày giải nên không cần kiểm tra.
+    /// </summary>
+    private void EnsureDistanceDates(EventDistance distance)
+    {
+        if (distance.StartDate is null && distance.EndDate is null)
+        {
+            return;
+        }
+
+        var start = distance.StartsOn(EventDate);
+        var end = distance.EndsOn(EventDate);
+        var lastDay = StaffSchedule.LastDay(EventDate, EndDate);
+        if (start < EventDate || start > lastDay || end > lastDay)
+        {
+            var days = lastDay == EventDate ? $"{EventDate:dd/MM/yyyy}" : $"{EventDate:dd/MM/yyyy} đến {lastDay:dd/MM/yyyy}";
+            throw new DomainException(
+                $"Ngày xuất phát và ngày cut-off của cự ly «{distance.Name}» phải nằm trong ngày của giải ({days}). " +
+                "Chọn lại ngày của cự ly hoặc sửa ngày giải ở Thông tin cơ bản.");
+        }
+
+        if (!EventDistance.IsCutoffValid(distance.StartAt, distance.EndAt, end.DayNumber - start.DayNumber))
+        {
+            throw new DomainException($"Cự ly «{distance.Name}»: {EventDistance.CutoffTooEarlyMessage}");
+        }
     }
 
     public void ReplaceDistances(IEnumerable<EventDistance> distances)
@@ -230,6 +264,19 @@ public sealed class RaceEvent : AggregateRoot
         }
 
         EnsureDistanceBibConfigsReady();
+
+        // Gửi duyệt xong là khoá cự ly và BIB, nên phải khớp nhau từ bước này.
+        var misfits = _distances.Where(d => d.Capacity > 0 && d.BibRangeSize != d.Capacity).Select(d => d.Name).ToList();
+        if (misfits.Count > 0)
+        {
+            throw new DomainException(
+                $"Dải BIB chưa khớp số slot của cự ly: {string.Join(", ", misfits)}. Vào Cấu hình BIB lưu lại trước khi gửi duyệt.");
+        }
+
+        foreach (var distance in _distances)
+        {
+            EnsureDistanceDates(distance);
+        }
 
         // Bắt buộc kể cả khi danh sách documents còn trống (chưa Save docs).
         string[] requiredDocKeys = ["official-letter", "security"];
@@ -319,9 +366,10 @@ public sealed class RaceEvent : AggregateRoot
             throw new DomainException("Giải đã bị đình chỉ.");
         }
 
-        if (Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed))
+        if (Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed
+            or RaceEventStatus.InProgress))
         {
-            throw new DomainException("Chỉ đình chỉ được giải đã duyệt, đang mở hoặc đã đóng đăng ký.");
+            throw new DomainException("Chỉ đình chỉ được giải đã duyệt, đang mở, đã đóng đăng ký hoặc đang chạy.");
         }
 
         var previous = Status;
@@ -338,7 +386,8 @@ public sealed class RaceEvent : AggregateRoot
             throw new DomainException("Giải không ở trạng thái bị đình chỉ.");
         }
 
-        if (restoreTo is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed))
+        if (restoreTo is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed
+            or RaceEventStatus.InProgress))
         {
             throw new DomainException("Trạng thái khôi phục không hợp lệ.");
         }
@@ -395,14 +444,13 @@ public sealed class RaceEvent : AggregateRoot
 
     public const int KitPickupLocationMaxLength = 300;
 
-    /// <summary>BTC đặt khung giờ / địa điểm nhận kit. Bỏ trống cả hai mốc giờ = dùng mặc định.</summary>
+    /// <summary>
+    /// BTC đặt khung giờ / địa điểm nhận kit chung của giải. Bỏ trống cả hai mốc giờ = dùng mặc định.
+    /// Cự ly có khung riêng thì không theo khung này (xem <see cref="SetDistanceCheckInWindow"/>).
+    /// </summary>
     public void SetKitPickup(DateTime? opensAt, DateTime? closesAt, string? location)
     {
-        if (Status is RaceEventStatus.Completed or RaceEventStatus.Cancelled or RaceEventStatus.Suspended)
-        {
-            throw new DomainException("Giải đã kết thúc, bị huỷ hoặc bị đình chỉ: không sửa được giờ nhận kit.");
-        }
-
+        EnsureCheckInWindowEditable();
         if (opensAt.HasValue != closesAt.HasValue)
         {
             throw new DomainException("Cần nhập cả giờ mở và giờ đóng nhận kit, hoặc bỏ trống cả hai để dùng mặc định.");
@@ -425,15 +473,45 @@ public sealed class RaceEvent : AggregateRoot
         Touch();
     }
 
-    /// <summary>Giờ xuất phát sớm nhất (giờ Việt Nam): StartAt sớm nhất của các cự ly, không có thì StartTime của giải.</summary>
-    public TimeOnly? EarliestStartTime
+    /// <summary>Khung check-in và nhận kit riêng của một cự ly. Bỏ trống cả hai mốc giờ = theo khung chung của giải.</summary>
+    public void SetDistanceCheckInWindow(Guid distanceId, DateTime? opensAt, DateTime? closesAt)
     {
-        get
+        EnsureCheckInWindowEditable();
+        GetDistance(distanceId).SetCheckInWindow(opensAt, closesAt);
+        Touch();
+    }
+
+    /// <summary>«Mở check-in» của giả lập: chỉ cự ly này nhận check-in trong khung vừa đặt, kể cả khi lượt trước đã xuất phát.</summary>
+    public void OpenDistanceCheckIn(Guid distanceId, DateTime opensAt, DateTime closesAt)
+    {
+        EnsureCheckInWindowEditable();
+        GetDistance(distanceId).OpenCheckIn(opensAt, closesAt);
+        Touch();
+    }
+
+    private void EnsureCheckInWindowEditable()
+    {
+        if (Status is RaceEventStatus.Completed or RaceEventStatus.Cancelled or RaceEventStatus.Suspended)
         {
-            var starts = _distances.Where(d => d.StartAt.HasValue).Select(d => d.StartAt!.Value).ToList();
-            return starts.Count > 0 ? starts.Min() : StartTime;
+            throw new DomainException("Giải đã kết thúc, bị huỷ hoặc bị đình chỉ: không sửa được giờ nhận kit.");
         }
     }
+
+    /// <summary>
+    /// Ngày giờ xuất phát sớm nhất (giờ Việt Nam): tính theo các cự ly, không cự ly nào có giờ thì ngày giải + StartTime.
+    /// Cự ly đã qua ngày mà không chạy (giả lập dời giải sang ngày sau) thì không tính.
+    /// </summary>
+    public DateTime? EarliestStart
+        => EarliestStartOf(EventDate, StartTime, _distances.Select(d => (d.StartDate, d.StartAt)));
+
+    /// <summary>Luật của <see cref="EarliestStart"/> cho truy vấn chỉ đọc vài cột, không nạp cả giải.</summary>
+    public static DateTime? EarliestStartOf(
+        DateOnly eventDate, TimeOnly? startTime, IEnumerable<(DateOnly? StartDate, TimeOnly? StartAt)> distances)
+        => distances
+               .Where(d => d.StartAt.HasValue && (d.StartDate ?? eventDate) >= eventDate)
+               .Select(d => (DateTime?)(d.StartDate ?? eventDate).ToDateTime(d.StartAt!.Value))
+               .Min()
+           ?? (startTime is { } time ? eventDate.ToDateTime(time) : null);
 
     public void OpenRegistration()
     {
@@ -510,7 +588,10 @@ public sealed class RaceEvent : AggregateRoot
         return true;
     }
 
-    /// <summary>Job: RegistrationOpen + đã tới ClosesAt → đóng ĐK (idempotent).</summary>
+    /// <summary>
+    /// Job: RegistrationOpen + đã tới ClosesAt → hết đăng ký (idempotent). Hạn mặc định trùng lúc vào ngày thi đấu nên
+    /// giải chuyển thẳng sang đang chạy; hạn sớm hơn (giải cũ tự đặt ngày đóng) chỉ chuyển sang đã đóng đăng ký.
+    /// </summary>
     public bool TryAutoCloseRegistration(DateTime utcNow)
     {
         if (Status != RaceEventStatus.RegistrationOpen)
@@ -518,56 +599,55 @@ public sealed class RaceEvent : AggregateRoot
         if (!RegistrationClosesAtUtc.HasValue || utcNow < RegistrationClosesAtUtc.Value)
             return false;
 
-        Status = RaceEventStatus.Closed;
+        Status = IsWithinRaceDays(utcNow) ? RaceEventStatus.InProgress : RaceEventStatus.Closed;
         Touch();
         return true;
     }
 
-    public void SetRegistrationWindow(DateTime? opensAtUtc, DateTime? closesAtUtc)
+    /// <summary>Hạn đăng ký mặc định: 23:59:59 (giờ Việt Nam) của ngày liền trước ngày thi đấu.</summary>
+    public static DateTime DefaultRegistrationClosesAtUtc(DateOnly eventDate)
+        => VietnamMidnightUtc(eventDate).AddSeconds(-1);
+
+    /// <summary>
+    /// Hạn đăng ký của giải nếu ngày thi đấu là <paramref name="eventDate"/>: mặc định 23:59:59 ngày liền trước,
+    /// hoặc lúc hết hạn gói nếu gói hết hạn sớm hơn.
+    /// </summary>
+    public DateTime ResolveRegistrationClosesAtUtc(DateOnly eventDate)
+    {
+        var closes = DefaultRegistrationClosesAtUtc(eventDate);
+        return PackageExpiresAtUtc is { } expires && expires < closes ? expires : closes;
+    }
+
+    /// <summary>
+    /// BTC chỉ chọn thời điểm mở đăng ký. Thời điểm đóng luôn tính từ ngày thi đấu
+    /// (<see cref="ResolveRegistrationClosesAtUtc"/>), nên gọi lại hàm này mỗi khi đổi ngày thi đấu.
+    /// </summary>
+    public void SetRegistrationOpensAt(DateTime? opensAtUtc)
     {
         EnsurePackageNotExpired(DateTime.UtcNow);
         if (Status is not (RaceEventStatus.Draft or RaceEventStatus.Rejected))
         {
             throw new DomainException(
-                "Chỉ có thể chỉnh sửa thời gian mở/đóng đăng ký khi giải ở trạng thái nháp hoặc bị từ chối. " +
+                "Chỉ có thể chỉnh sửa thời gian mở đăng ký khi giải ở trạng thái nháp hoặc bị từ chối. " +
                 "Sau khi gửi duyệt hoặc đã mở bán, hãy dùng nút Mở/Đóng đăng ký thủ công nếu cần.");
         }
 
         DateTime? normOpen = opensAtUtc is { } o
             ? (o.Kind == DateTimeKind.Utc ? o : o.Kind == DateTimeKind.Local ? o.ToUniversalTime() : DateTime.SpecifyKind(o, DateTimeKind.Utc))
             : null;
-        DateTime? normClose = closesAtUtc is { } c
-            ? (c.Kind == DateTimeKind.Utc ? c : c.Kind == DateTimeKind.Local ? c.ToUniversalTime() : DateTime.SpecifyKind(c, DateTimeKind.Utc))
-            : null;
+        DateTime? normClose = normOpen.HasValue ? ResolveRegistrationClosesAtUtc(EventDate) : null;
 
-        if (normOpen.HasValue != normClose.HasValue)
+        if (normOpen.HasValue)
         {
-            throw new DomainException(
-                "Cần nhập đầy đủ cả thời điểm mở và thời điểm đóng đăng ký, hoặc bỏ trống cả hai.");
-        }
-
-        if (normOpen.HasValue && normClose.HasValue)
-        {
-            if (normClose.Value <= normOpen.Value)
-            {
-                throw new DomainException("Thời điểm đóng đăng ký phải sau thời điểm mở đăng ký.");
-            }
-
             var openDateVn = DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(normOpen.Value));
-            var closeDateVn = DateOnly.FromDateTime(TicketPricingValidator.ToVietnamLocal(normClose.Value));
             if (openDateVn >= EventDate)
             {
                 throw new DomainException("Thời điểm mở đăng ký phải trước ngày tổ chức giải.");
             }
 
-            if (closeDateVn >= EventDate)
+            if (normClose!.Value <= normOpen.Value)
             {
-                throw new DomainException("Thời điểm đóng đăng ký phải trước ngày tổ chức giải.");
-            }
-
-            if (PackageExpiresAtUtc.HasValue && normClose.Value > PackageExpiresAtUtc.Value)
-            {
-                throw new DomainException("Đóng đăng ký không được sau hạn gói tổ chức.");
+                throw new DomainException("Thời điểm mở đăng ký phải trước hạn gói tổ chức.");
             }
         }
 
@@ -600,26 +680,55 @@ public sealed class RaceEvent : AggregateRoot
     }
 
     /// <summary>
-    /// Dời giờ xuất phát của một cự ly (ngày + giờ Việt Nam, không offset). Dùng cho mô phỏng nên không qua EnsureEditable.
+    /// Dời ngày giờ xuất phát của một cự ly (giờ Việt Nam, không offset). Dùng cho mô phỏng nên không qua EnsureEditable.
+    /// Chỉ cự ly này đổi lịch, cut-off tính lại theo giờ xuất phát mới. Ngày giải là ngày sớm nhất trong cự ly này và các
+    /// cự ly đã chạy; ngày kết thúc giải là ngày cut-off muộn nhất của cự ly này và các cự ly có VĐV chưa kết thúc.
     /// </summary>
-    public void RescheduleDistanceStart(Guid distanceId, DateOnly eventDate, TimeOnly startAt)
+    public void RescheduleDistanceStart(Guid distanceId, DateOnly startDate, TimeOnly startAt)
     {
         var distance = GetDistance(distanceId);
-        EventDate = eventDate;
-        if (EndDate.HasValue && EndDate.Value < eventDate)
+        // Giải chưa duyệt thì chưa có VĐV: cả giải dời theo, để sửa lại hồ sơ chỉ cần sửa ngày giải.
+        var others = IsAwaitingApproval ? [] : _distances.Where(d => d != distance).ToList();
+        foreach (var other in others)
         {
-            EndDate = null;
+            // Đang theo ngày giải thì giữ ngày cũ, nếu không cự ly này xuất phát hoặc hết cut-off theo ngày mới.
+            other.KeepStartDate(EventDate);
         }
 
-        distance.RescheduleStart(startAt);
+        EventDate = others
+            .Where(d => (d.StartedAtUtc ?? d.FinishedAtUtc) is not null)
+            .Select(d => d.StartsOn(EventDate))
+            .Append(startDate)
+            .Min();
+        distance.RescheduleStart(startDate == EventDate ? null : startDate, startAt);
+        EndDate = others.Where(d => d.FinishedAtUtc is null && d.RegisteredCount > 0).Append(distance).Max(d => d.EndsOn(EventDate));
         // Giờ xuất phát của giải = giờ xuất phát sớm nhất của các cự ly, để race_events.StartTime không còn null / lệch.
-        StartTime = EarliestStartTime;
+        StartTime = EarliestStart is { } earliest ? TimeOnly.FromDateTime(earliest) : null;
         Touch();
     }
 
     /// <summary>
-    /// Mô phỏng: tới ngày thi đấu thì đóng đăng ký (RegistrationOpen → Closed) và kéo mốc đóng ĐK về <paramref name="utcNow"/>
-    /// nếu nó còn ở tương lai. Trạng thái khác giữ nguyên. Trả về true khi đã đóng.
+    /// BTC bấm «Xuất phát = bây giờ»: cự ly không nhận check-in từ <paramref name="utcNow"/>. Giải chưa duyệt thì đây chỉ là
+    /// chạy thử, không ghi mốc để ngày đua thật vẫn check-in được.
+    /// </summary>
+    public void MarkDistanceStarted(Guid distanceId, DateTime utcNow)
+    {
+        if (IsAwaitingApproval)
+        {
+            return;
+        }
+
+        GetDistance(distanceId).MarkStarted(utcNow);
+        Touch();
+    }
+
+    private bool IsAwaitingApproval
+        => Status is RaceEventStatus.Draft or RaceEventStatus.Rejected or RaceEventStatus.PendingApproval;
+
+    /// <summary>
+    /// Mở check-in hoặc bắt đầu chạy giả lập: đóng đăng ký (RegistrationOpen → Closed). Khi đã tới ngày thi đấu thì
+    /// kéo mốc đóng ĐK còn ở tương lai về <paramref name="utcNow"/>; giải chưa tới ngày giữ hạn cũ để còn mở lại được.
+    /// Trạng thái khác giữ nguyên. Trả về true khi đã đóng.
     /// </summary>
     public bool CloseRegistrationForRaceDay(DateTime utcNow)
     {
@@ -629,7 +738,8 @@ public sealed class RaceEvent : AggregateRoot
         }
 
         Status = RaceEventStatus.Closed;
-        if (!RegistrationClosesAtUtc.HasValue || RegistrationClosesAtUtc.Value > utcNow)
+        if (utcNow >= VietnamMidnightUtc(EventDate)
+            && (!RegistrationClosesAtUtc.HasValue || RegistrationClosesAtUtc.Value > utcNow))
         {
             RegistrationClosesAtUtc = utcNow;
         }
@@ -638,9 +748,64 @@ public sealed class RaceEvent : AggregateRoot
         return true;
     }
 
+    /// <summary>
+    /// Đã đóng đăng ký + tới giờ xuất phát sớm nhất → đang chạy (idempotent). Giải đã qua ngày kết thúc thì bỏ qua,
+    /// để giải cũ không bị chuyển ngược thành đang chạy.
+    /// </summary>
+    public bool TryStartRace(DateTime utcNow)
+    {
+        if (Status != RaceEventStatus.Closed || !IsWithinRaceDays(utcNow))
+            return false;
+        if (utcNow < VietnamToUtc(EarliestStart ?? EventDate.ToDateTime(TimeOnly.MinValue)))
+            return false;
+
+        Status = RaceEventStatus.InProgress;
+        Touch();
+        return true;
+    }
+
+    /// <summary>
+    /// Cự ly đã có kết quả chính thức (ghi kết quả giả lập hoặc công bố) → kết thúc cự ly đó. Khi mọi cự ly có VĐV
+    /// (<paramref name="distanceIdsWithRunners"/>) đều đã kết thúc thì giải chuyển sang Completed.
+    /// Trả về true khi giải vừa kết thúc.
+    /// </summary>
+    public bool FinishDistance(Guid distanceId, IReadOnlySet<Guid> distanceIdsWithRunners, DateTime utcNow)
+    {
+        GetDistance(distanceId).MarkFinished(utcNow);
+        Touch();
+
+        if (Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen
+            or RaceEventStatus.Closed or RaceEventStatus.InProgress))
+        {
+            return false;
+        }
+
+        if (_distances.Any(d => d.FinishedAtUtc is null && distanceIdsWithRunners.Contains(d.Id)))
+        {
+            return false;
+        }
+
+        Status = RaceEventStatus.Completed;
+        return true;
+    }
+
+    /// <summary>Từ hạn đăng ký mặc định (hết ngày liền trước) tới hết ngày kết thúc giải, giờ Việt Nam.</summary>
+    private bool IsWithinRaceDays(DateTime utcNow)
+        => utcNow >= DefaultRegistrationClosesAtUtc(EventDate)
+           && utcNow < VietnamMidnightUtc((EndDate ?? EventDate).AddDays(1));
+
+    /// <summary>00:00 giờ Việt Nam của <paramref name="date"/>, tính theo UTC.</summary>
+    private static DateTime VietnamMidnightUtc(DateOnly date) => VietnamToUtc(date.ToDateTime(TimeOnly.MinValue));
+
+    /// <summary>Giờ Việt Nam là UTC+7, không có giờ mùa hè.</summary>
+    private static DateTime VietnamToUtc(DateTime local) => DateTime.SpecifyKind(local.AddHours(-7), DateTimeKind.Utc);
+
     public EventDistance GetDistance(Guid distanceId)
         => _distances.FirstOrDefault(d => d.Id == distanceId)
            ?? throw new DomainException("Cự ly không thuộc giải này.");
+
+    /// <summary>Vật phẩm tiếp tế khoá cùng hồ sơ: chỉ sửa khi nháp / bị từ chối.</summary>
+    public void AssertCanEditSupplies() => EnsureEditable();
 
     /// <summary>
     /// Kiểm tra trước khi thay toàn bộ giải thưởng: chỉ sửa khi nháp / bị từ chối, cự ly thuộc giải này,
@@ -838,12 +1003,45 @@ public sealed class RaceEvent : AggregateRoot
     }
 
     /// <summary>
+    /// Dải BIB đi theo số slot khi BTC sửa cự ly: giữ prefix và số bắt đầu đã đặt, dải đứng trước dài ra thì dải sau lùi lại.
+    /// Không đủ chỗ tới 9999 thì xếp liền nhau từ 0001; dải nào vẫn không đủ chỗ thì bỏ trống để BTC cấu hình lại.
+    /// </summary>
+    public static void FitBibRanges(IEnumerable<(EventDistance Distance, string? Prefix, int RangeStart)> saved)
+    {
+        var ordered = saved.OrderBy(x => x.RangeStart).ToList();
+        var last = 0;
+        foreach (var (distance, _, start) in ordered)
+        {
+            last = Math.Max(start, last + 1) + distance.Capacity - 1;
+        }
+
+        var keepStarts = last <= MaxBibNumber;
+        last = 0;
+        foreach (var (distance, prefix, start) in ordered)
+        {
+            var from = keepStarts ? Math.Max(start, last + 1) : last + 1;
+            var to = from + distance.Capacity - 1;
+            if (to < from || to > MaxBibNumber)
+            {
+                distance.RestoreBibConfig(null, null, null);
+                continue;
+            }
+
+            distance.SetBibConfig(prefix, from, to);
+            last = to;
+        }
+    }
+
+    private const int MaxBibNumber = 9999;
+
+    /// <summary>
     /// Ghi dải BIB theo từng cự ly — validate toàn bộ rồi mới apply (fail-safe).
+    /// Chỉ khi giải còn nháp hoặc bị từ chối: gửi duyệt xong là khoá như các phần khác của hồ sơ.
     /// </summary>
     public void ApplyDistanceBibConfigs(
         IReadOnlyList<(Guid DistanceId, string? Prefix, int RangeStart, int RangeEnd)> configs)
     {
-        EnsureCanEditBibConfig();
+        EnsureEditable();
 
         if (_distances.Count == 0)
         {
@@ -984,17 +1182,6 @@ public sealed class RaceEvent : AggregateRoot
         BibPrefix = null;
         BibRangeStart = null;
         BibRangeEnd = null;
-    }
-
-    private void EnsureCanEditBibConfig()
-    {
-        EnsurePackageNotExpired(DateTime.UtcNow);
-        if (Status is RaceEventStatus.Completed
-            or RaceEventStatus.Cancelled
-            or RaceEventStatus.Suspended)
-        {
-            throw new DomainException("Không thể đổi cấu hình BIB ở trạng thái hiện tại.");
-        }
     }
 
     private void Touch() => UpdatedAtUtc = DateTime.UtcNow;
