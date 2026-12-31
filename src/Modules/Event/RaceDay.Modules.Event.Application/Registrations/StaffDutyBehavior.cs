@@ -29,6 +29,10 @@ public sealed class StaffDutyBehavior<TRequest, TResponse>(IStaffDutyQuery duty,
             var reg = await registrations.GetByIdAsync(photo.RegistrationId, ct);
             if (reg is not null && reg.RunnerUserId != current.UserId) eventId = reg.EventId;
         }
+        if (request is GetRegistrationIdentityPhotoQuery identityPhoto)
+        {
+            eventId = (await registrations.GetByIdAsync(identityPhoto.RegistrationId, ct))?.EventId;
+        }
         if (eventId is { } id && current.UserId is { } userId && !current.IsAdmin)
         {
             var race = await events.GetByIdWithDetailsAsync(id, ct);

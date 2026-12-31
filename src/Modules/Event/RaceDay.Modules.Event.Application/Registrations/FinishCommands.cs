@@ -1,11 +1,11 @@
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.Simulation;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
-using RaceDay.Shared.Application.Time;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
 
@@ -92,7 +92,8 @@ public sealed class FinishRegistrationCommandHandler(
         var passedAtUtc = DateTime.UtcNow;
 
         // Mốc tính kết quả: Ưu tiên StartChipAtUtc riêng của VĐV (Net Time). Fallback về giờ chung của giải/cự ly nếu chưa quét Start.
-        var startAtUtc = reg.StartChipAtUtc ?? ResolveStartAtUtc(race, distance);
+        var startAtUtc = reg.StartChipAtUtc ?? DistanceSchedule.StartUtc(race, distance)
+            ?? throw new DomainException("Giải/cự ly chưa cấu hình giờ xuất phát.");
         if (passedAtUtc < startAtUtc)
         {
             throw new DomainException("Finish time không hợp lệ.");
@@ -140,13 +141,5 @@ public sealed class FinishRegistrationCommandHandler(
             RegistrationDtoMapper.ToApiStatus(reg.Status),
             reg.FinishedAtUtc,
             reg.ResultSeconds);
-    }
-
-    private static DateTime ResolveStartAtUtc(RaceEvent race, EventDistance distance)
-    {
-        var startAt = distance.StartAt ?? race.StartTime
-            ?? throw new DomainException("Giải/cự ly chưa cấu hình giờ xuất phát.");
-
-        return RaceLocalTime.ToUtc(race.EventDate, startAt);
     }
 }

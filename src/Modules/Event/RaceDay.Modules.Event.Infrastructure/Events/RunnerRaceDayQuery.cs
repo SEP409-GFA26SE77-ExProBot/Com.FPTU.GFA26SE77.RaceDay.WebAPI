@@ -16,12 +16,14 @@ public sealed class RunnerRaceDayQuery(EventDbContext db) : IRunnerRaceDayQuery
         var row = await (
             from reg in db.Registrations.AsNoTracking()
             join ev in db.RaceEvents.AsNoTracking() on reg.EventId equals ev.Id
+            join distance in db.Distances.AsNoTracking() on reg.DistanceId equals distance.Id
             where (reg.RequiresTicketClaim ? reg.ParticipantUserId == runnerUserId && !reg.TicketSuspended : reg.UserId == runnerUserId)
                   && (reg.Status == RegistrationStatus.Confirmed || reg.Status == RegistrationStatus.Finished)
                   && (ev.Status == RaceEventStatus.RegistrationOpen
                       || ev.Status == RaceEventStatus.Closed
+                      || ev.Status == RaceEventStatus.InProgress
                       || ev.Status == RaceEventStatus.Completed)
-            orderby Math.Abs(ev.EventDate.DayNumber - today.DayNumber)
+            orderby Math.Abs((distance.StartDate ?? ev.EventDate).DayNumber - today.DayNumber)
             select new { reg, ev }
         ).FirstOrDefaultAsync(cancellationToken);
 

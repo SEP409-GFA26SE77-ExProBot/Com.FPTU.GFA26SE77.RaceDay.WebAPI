@@ -66,7 +66,10 @@ internal static class CourseJson
         => JsonSerializer.Serialize(dto, Options);
 
     public static bool IsPublicStatus(string status) =>
-        status is "Approved" or "RegistrationOpen" or "Closed" or "Completed";
+        status is "Approved" or "RegistrationOpen" or "Closed" or "InProgress" or "Completed";
+
+    /// <summary>Gửi duyệt xong là khoá bản đồ, giống cự ly và BIB (RaceEvent.EnsureEditable).</summary>
+    public static bool IsEditableStatus(string status) => status is "Draft" or "Rejected";
 }
 
 public sealed record GetCourseQuery(Guid EventId, Guid DistanceId) : IRequest<CourseConfigDto>;
@@ -182,6 +185,11 @@ public sealed class UpsertCourseCommandHandler(
         if (!currentUser.IsAdmin && info.OrganizerUserId != userId)
         {
             throw new DomainException("Chỉ organizer của giải mới được lưu course.");
+        }
+
+        if (!CourseJson.IsEditableStatus(info.Status))
+        {
+            throw new DomainException("Chỉ sửa được bản đồ khi giải ở trạng thái nháp hoặc bị từ chối.");
         }
 
         var body = request.Body;

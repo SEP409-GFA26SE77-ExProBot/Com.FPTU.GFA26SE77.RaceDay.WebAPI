@@ -109,10 +109,14 @@ public sealed class CheckInRegistrationCommandHandler(
         if (race.Status == RaceEventStatus.Cancelled)
             throw new DomainException("Giải đã hủy.");
 
-        var window = KitPickupPolicy.Resolve(race);
+        var distance = race.GetDistance(reg.DistanceId);
+        var window = KitPickupPolicy.Resolve(race, distance);
         var outside = !window.Contains(at);
         if (reg.CheckedInAtUtc is null)
-            KitPickupPolicy.EnsureWithinWindow(window, at, "check-in");
+        {
+            KitPickupPolicy.EnsureWithinWindow(race, distance, at, "check-in");
+            if (!reg.IsRaceStopped) distance.EnsureCheckInOpen(at);
+        }
 
         var proxyId = CheckInRegistrationCommandHandler.NormalizeIdNumber(request.ProxyIdNumber);
         var firstTime = reg.CheckIn(userId, at, request.ProxyName, proxyId);
@@ -136,19 +140,6 @@ public sealed class CheckInRegistrationCommandHandler(
             await unitOfWork.SaveChangesAsync(cancellationToken);
         }
 
-        string? distanceLabel = null;
-        double? distanceKm = null;
-        try
-        {
-            var distance = race.GetDistance(reg.DistanceId);
-            distanceLabel = $"{distance.Type} · {distance.Name}";
-            distanceKm = distance.DistanceKm;
-        }
-        catch
-        {
-            /* ignore */
-        }
-
         return new CheckInResultDto(
             reg.Id,
             reg.EventId,
@@ -157,8 +148,8 @@ public sealed class CheckInRegistrationCommandHandler(
             RegistrationDtoMapper.ToApiStatus(reg.Status),
             reg.CheckedInAtUtc!.Value,
             AlreadyCheckedIn: !firstTime,
-            distanceLabel,
-            distanceKm,
+            $"{distance.Type} · {distance.Name}",
+            distance.DistanceKm,
             reg.ShirtType,
             reg.ShirtSize,
             reg.ShirtColor,
@@ -377,7 +368,9 @@ public sealed class ListEventCheckInsQueryHandler(
         return items
             .Where(r => request.GroupId is { } groupId
                 ? r.GroupId == groupId
-                : r.Status == RegistrationStatus.Confirmed)
+                // DNS/DNF/DQ chỉ đổi RaceStatus, Status vẫn là Confirmed.
+                : r.Status == RegistrationStatus.Confirmed
+                  && r.RaceStatus is not (RaceStatus.DNS or RaceStatus.DNF or RaceStatus.DQ))
             .Select(r =>
             {
                 string? distanceLabel = null;

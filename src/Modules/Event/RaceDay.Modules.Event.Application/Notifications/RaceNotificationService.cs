@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.KitPickup;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Notifications;
@@ -221,7 +222,8 @@ public sealed class RaceNotificationService(
 
         foreach (var race in activeRaces)
         {
-            if (race.Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed))
+            if (race.Status is not (RaceEventStatus.Approved or RaceEventStatus.RegistrationOpen or RaceEventStatus.Closed
+                or RaceEventStatus.InProgress))
             {
                 continue;
             }
@@ -232,10 +234,10 @@ public sealed class RaceNotificationService(
                 continue;
             }
 
-            // 1. Nhắc T-1 ngày (08:00 - 22:00 VN)
-            if (race.EventDate == tomorrowVn && nowVn.Hour is >= 8 and < 22)
+            // 1. Nhắc T-1 ngày (08:00 - 22:00 VN): VĐV theo ngày của cự ly, BTC theo ngày giải
+            if (nowVn.Hour is >= 8 and < 22)
             {
-                totalSent += await SendDayBeforeRemindersAsync(race, confirmed, utcNow, ct);
+                totalSent += await SendDayBeforeRemindersAsync(race, confirmed, tomorrowVn, utcNow, ct);
             }
 
             if (confirmed.Count == 0)
@@ -243,33 +245,31 @@ public sealed class RaceNotificationService(
                 continue;
             }
 
-            // 2. Nhắc nhận Race Kit (OpensAt - 2h .. ClosesAt)
-            var kit = KitPickupPolicy.Resolve(race);
-            if (kit.OpensAtUtc is { } opens && kit.ClosesAtUtc is { } closes
-                && utcNow >= opens.AddHours(-2) && utcNow <= closes)
-            {
-                totalSent += await SendKitPickupRemindersAsync(race, confirmed, kit, opens, utcNow, ct);
-            }
-
-            // 3. Nhắc T-60 phút trước xuất phát (chỉ FCM)
             foreach (var distance in race.Distances)
             {
-                if ((distance.StartAt ?? race.StartTime) is not { } start)
-                {
-                    continue;
-                }
-
-                var gunUtc = RaceLocalTime.ToUtc(race.EventDate, start);
-                if (utcNow < gunUtc.AddMinutes(-60) || utcNow >= gunUtc.AddMinutes(-5))
-                {
-                    continue;
-                }
-
                 var distanceRunners = confirmed.Where(r => r.DistanceId == distance.Id).ToList();
-                if (distanceRunners.Count > 0)
+                if (distanceRunners.Count == 0)
                 {
-                    totalSent += await SendPreStartRemindersAsync(race, distance, distanceRunners, gunUtc, start, utcNow, ct);
+                    continue;
                 }
+
+                // 2. Nhắc nhận Race Kit (OpensAt - 2h .. ClosesAt)
+                var kit = KitPickupPolicy.Resolve(race, distance);
+                if (kit.OpensAtUtc is { } opens && kit.ClosesAtUtc is { } closes
+                    && utcNow >= opens.AddHours(-2) && utcNow <= closes)
+                {
+                    totalSent += await SendKitPickupRemindersAsync(race, distance, distanceRunners, kit, opens, utcNow, ct);
+                }
+
+                // 3. Nhắc T-60 phút trước xuất phát (chỉ FCM)
+                if ((distance.StartAt ?? race.StartTime) is not { } start
+                    || DistanceSchedule.StartUtc(race, distance) is not { } gunUtc
+                    || utcNow < gunUtc.AddMinutes(-60) || utcNow >= gunUtc.AddMinutes(-5))
+                {
+                    continue;
+                }
+
+                totalSent += await SendPreStartRemindersAsync(race, distance, distanceRunners, gunUtc, start, utcNow, ct);
             }
         }
 
@@ -278,23 +278,22 @@ public sealed class RaceNotificationService(
 
     private async Task<int> SendKitPickupRemindersAsync(
         RaceEvent race,
-        IReadOnlyList<EventRegistration> confirmed,
+        EventDistance distance,
+        IReadOnlyList<EventRegistration> runners,
         KitPickupWindow kit,
         DateTime opensUtc,
         DateTime utcNow,
         CancellationToken ct)
     {
         var stamp = opensUtc.ToString("yyyyMMddHHmm");
-        var distanceMap = race.Distances.ToDictionary(d => d.Id);
-        var items = confirmed
-            .Where(r => distanceMap.ContainsKey(r.DistanceId))
-            .Select(r => (Reg: r, Dist: distanceMap[r.DistanceId], Key: $"kit-pickup:{race.Id}:{stamp}:{Recipient(r)}"))
+        var items = runners
+            .Select(r => (Reg: r, Key: $"kit-pickup:{race.Id}:{stamp}:{Recipient(r)}"))
             .ToList();
 
         var sentKeys = await dispatchStore.ListSentKeysAsync(items.Select(x => x.Key).ToList(), ct);
         var count = 0;
 
-        foreach (var (reg, distance, key) in items)
+        foreach (var (reg, key) in items)
         {
             if (!sentKeys.Add(key))
             {
@@ -329,12 +328,17 @@ public sealed class RaceNotificationService(
     private async Task<int> SendDayBeforeRemindersAsync(
         RaceEvent race,
         IReadOnlyList<EventRegistration> confirmed,
+        DateOnly tomorrow,
         DateTime utcNow,
         CancellationToken ct)
     {
-        var dateStamp = race.EventDate.ToString("yyyyMMdd");
+        var dateStamp = tomorrow.ToString("yyyyMMdd");
         var orgKey = $"remind-t1-org:{race.Id}:{dateStamp}:{race.OrganizerUserId}";
-        var distanceMap = race.Distances.ToDictionary(d => d.Id);
+        var distanceMap = race.Distances.Where(d => d.StartsOn(race.EventDate) == tomorrow).ToDictionary(d => d.Id);
+        if (distanceMap.Count == 0 && race.EventDate != tomorrow)
+        {
+            return 0;
+        }
 
         var runnerItems = confirmed
             .Where(r => distanceMap.ContainsKey(r.DistanceId))
@@ -345,7 +349,7 @@ public sealed class RaceNotificationService(
         var sentKeys = await dispatchStore.ListSentKeysAsync(allKeys, ct);
         var count = 0;
 
-        if (!sentKeys.Contains(orgKey))
+        if (race.EventDate == tomorrow && !sentKeys.Contains(orgKey))
         {
             var orgEmail = await ResolveOrganizerEmailAsync(race, ct);
             if (!string.IsNullOrWhiteSpace(orgEmail))

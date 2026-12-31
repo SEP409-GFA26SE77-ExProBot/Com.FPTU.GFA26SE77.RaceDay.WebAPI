@@ -238,7 +238,7 @@ public static class EventModule
                 body.TotalRunners, body.Organizer, body.Rules,
                 body.TicketPricing,
                 body.SetRegistrationWindow,
-                body.RegistrationOpensAtUtc, body.RegistrationClosesAtUtc,
+                body.RegistrationOpensAtUtc,
                 body.Documents, body.EndDate, body.ClearEndDate,
                 body.SetBibConfig, body.BibPrefix, body.BibRangeStart, body.BibRangeEnd), ct);
             return Results.Ok(result);
@@ -397,22 +397,27 @@ public static class EventModule
         organizerApi.MapPut("/{eventId:guid}/kit-pickup", async (
             Guid eventId, UpdateKitPickupRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpdateKitPickupCommand(eventId, body), ct)))
-            .WithSummary("BTC đặt giờ mở/đóng và địa điểm nhận race kit")
-            .WithDescription("Body { opensAt, closesAt, location } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
-                + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát).");
+            .WithSummary("BTC đặt giờ mở/đóng check-in (chung và riêng từng cự ly) và địa điểm nhận race kit")
+            .WithDescription("Body { opensAt, closesAt, location, distances: [{ distanceId, opensAt, closesAt }] } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
+                + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát). "
+                + "Cự ly bỏ trống cả hai mốc thì theo khung chung; cự ly không có trong distances giữ nguyên khung đang lưu.");
 
-        organizerApi.MapPost("/{eventId:guid}/simulation/open-runner-check-in", async (
-            Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId), ct)))
-            .WithSummary("Mô phỏng: mở chung check-in VĐV và nhân sự trong 60 phút, không đổi lịch giải");
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-runner-check-in", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId, distanceId), ct)))
+            .WithSummary("Mô phỏng: mở check-in của một cự ly trong 60 phút, đóng đăng ký, không đổi lịch giải")
+            .WithDescription("Đặt khung check-in riêng của cự ly và bỏ mốc đã xuất phát của lượt trước. Khung chung và cự ly khác giữ nguyên; "
+                + "check-in nhân sự cũng mở trong khung này.");
 
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
             Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
             .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
-            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
-                + "StartTime của giải = giờ xuất phát sớm nhất của các cự ly; giải đang mở ĐK chuyển sang Closed. "
-                + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
+            .WithDescription("Đặt ngày xuất phát của cự ly = hôm nay và StartAt = giờ:phút hiện tại theo Asia/Ho_Chi_Minh, cut-off tính theo cự ly. "
+                + "Ngày giờ của cự ly khác giữ nguyên; EventDate, EndDate và StartTime của giải tính lại từ các cự ly, giải đang mở ĐK chuyển sang Closed. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật. "
+                + "VĐV đã duyệt của cự ly chưa check-in chuyển DNS ngay (dnsCount). Từ lúc này cự ly không nhận check-in nữa "
+                + "(DISTANCE_STARTED), kể cả VĐV được duyệt sau đó và khi khung giờ còn mở. Cự ly đã kết thúc mà chưa công bố kết quả thì chạy lại từ đầu.")
             .Produces<SimulationStartNowDto>();
 
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-check-in", async (
@@ -420,8 +425,8 @@ public static class EventModule
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(
                 eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
             .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
-            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
-                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. StartTime của giải được cập nhật, giải đang mở ĐK chuyển sang Closed. "
+            .WithDescription("Đặt ngày giờ xuất phát của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
+                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. EventDate và StartTime của giải tính lại từ các cự ly, giải đang mở ĐK chuyển sang Closed. "
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật.")
             .Produces<SimulationStartNowDto>();
 
@@ -503,7 +508,9 @@ public static class EventModule
         .WithDescription(
             "Gửi id để giữ cự ly (map/staff/reg không gãy); "
             + "không id = thêm mới; bỏ id khỏi list = xóa (chặn nếu đã có ĐK). "
-            + "Body: name, distanceKm, capacity, basePrice, type? (chip BXH: 3KM/HM/M/OTHER), startAt?, endAt?. Currency luôn VND. "
+            + "Body: name, distanceKm, capacity, basePrice, type? (chip BXH: 3KM/HM/M/OTHER), startAt?, endAt?, "
+            + "startDate?, endDate? (yyyy-MM-dd, bỏ trống = theo ngày giải). Currency luôn VND. "
+            + "Dải BIB đã đặt tự dời theo capacity. "
             + "Tổng capacity ≤ TotalRunnersCap khi có gói. Map route vẫn theo distanceKm.");
 
         organizerApi.MapPost("/packages/purchases", async (CreatePackagePurchaseRequest body, IMediator mediator, CancellationToken ct) =>
@@ -939,6 +946,19 @@ public static class EventModule
             return photo is null ? Results.NotFound() : Results.File(photo.Bytes, photo.ContentType);
         }).WithSummary("Ảnh xác nhận nhận kit của VĐV hoặc staff được phân công");
 
+        userApi.MapGet("/registrations/{registrationId:guid}/identity-photo", async (
+            Guid registrationId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+            var photo = await mediator.Send(new GetRegistrationIdentityPhotoQuery(registrationId), ct);
+            return photo is null ? Results.NotFound() : Results.File(photo, "image/jpeg");
+        })
+            .RequireRateLimiting("identity-photo-view")
+            .WithSummary("Ảnh giấy tờ của VĐV để đối chiếu khi check-in")
+            .WithDescription("Staff đã điểm danh, chủ giải hoặc Admin; vé đã xác nhận và trong giờ check-in của cự ly trên vé. "
+                + "Trả thẳng ảnh JPEG, không có URL. Mỗi lần mở được ghi nhật ký. Tối đa 30 lượt mỗi phút cho mỗi tài khoản.");
+
         userApi.MapPut("/registrations/{registrationId:guid}/prize/bank-account", async (
                 Guid registrationId, SubmitPrizeBankAccountRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SubmitPrizeBankAccountCommand(
@@ -1034,6 +1054,19 @@ public static class EventModule
             .WithDescription("Body { idNumber, isSelf }. Trả { ok, message }. Không trả thông tin đơn của người khác.")
             .Produces<GroupMemberCheckDto>();
 
+        userApi.MapPost("/{eventId:guid}/registration-groups/lookup-member", async (
+            Guid eventId, LookupGroupMemberRequest body, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await mediator.Send(new LookupGroupMemberQuery(eventId, body.Email), ct));
+        })
+            .RequireRateLimiting("member-lookup")
+            .WithSummary("Tra tài khoản của người được đăng ký hộ theo email để tự điền form")
+            .WithDescription("Body { email }. status: found | no_account | already_registered | self | unavailable. "
+                + "Khi found: fullName, gender hiện đủ; dateOfBirth, phone, idNumber đã che; missingFields là các ô trưởng nhóm phải nhập. "
+                + "Chỉ dùng được khi hồ sơ của trưởng nhóm đã đủ. Tối đa 20 lượt mỗi phút cho mỗi tài khoản.")
+            .Produces<GroupMemberLookupDto>();
+
         userApi.MapPost("/{eventId:guid}/registration-groups", async (
             Guid eventId, CreateRegistrationGroupRequest body, IMediator mediator, [FromServices] EventDbContext db, CancellationToken ct) =>
         {
@@ -1046,6 +1079,7 @@ public static class EventModule
             "Body { members: [{ distanceId, isSelf, fullName, email, phone, dateOfBirth, gender, idNumber, heightCm, weightKg, "
             + "bloodType, emergencyName, emergencyPhone, shirtType, shirtSize, shirtColor, bibName, medicalCodes, healthCertFileName, healthCertUrl }], "
             + "liabilityAccepted }. 2–10 người; người được đăng ký hộ không cần tài khoản, bắt buộc CCCD; mỗi CCCD 1 cự ly / giải. "
+            + "Người đã có tài khoản: để trống fullName, phone, dateOfBirth, gender, idNumber, server lấy từ hồ sơ. "
             + "Thiếu chỗ ở 1 cự ly → không tạo đơn nào. Tiếp: POST /api/v1/payment/checkout/group.")
         .Produces<RegistrationGroupDto>(StatusCodes.Status201Created);
 
@@ -1741,7 +1775,6 @@ public static class EventModule
         object? TicketPricing = null,
         bool SetRegistrationWindow = false,
         DateTime? RegistrationOpensAtUtc = null,
-        DateTime? RegistrationClosesAtUtc = null,
         IReadOnlyList<EventDocumentDto>? Documents = null,
         DateOnly? EndDate = null,
         bool ClearEndDate = false,
@@ -1792,6 +1825,8 @@ public static class EventModule
     }
 
     private sealed record CheckGroupMemberRequest(string? IdNumber, bool IsSelf);
+
+    private sealed record LookupGroupMemberRequest(string? Email);
 
     private sealed record CreateRegistrationGroupRequest(
         IReadOnlyList<GroupMemberInput>? Members,

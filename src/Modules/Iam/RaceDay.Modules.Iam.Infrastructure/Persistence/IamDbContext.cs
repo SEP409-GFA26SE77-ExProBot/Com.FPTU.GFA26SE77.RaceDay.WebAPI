@@ -14,6 +14,7 @@ public sealed class IamDbContext(DbContextOptions<IamDbContext> options) : DbCon
     public DbSet<Profile> Profiles => Set<Profile>();
     public DbSet<EmailOtp> EmailOtps => Set<EmailOtp>();
     public DbSet<UserDeviceToken> UserDeviceTokens => Set<UserDeviceToken>();
+    public DbSet<IdentityPhoto> IdentityPhotos => Set<IdentityPhoto>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -93,6 +94,30 @@ public sealed class IamDbContext(DbContextOptions<IamDbContext> options) : DbCon
             entity.Property(x => x.VerifiedAt).HasColumnName("verified_at");
             entity.Property(x => x.VerifiedBy).HasColumnName("verified_by").HasMaxLength(100);
             entity.Ignore(x => x.DomainEvents);
+        });
+
+        modelBuilder.Entity<IdentityPhoto>(entity =>
+        {
+            entity.ToTable("identity_photos");
+            entity.HasKey(x => x.UserId);
+            entity.Property(x => x.UserId).HasColumnName("user_id").ValueGeneratedNever();
+            entity.Property(x => x.DocumentType).HasColumnName("document_type").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.IsGuardianDocument).HasColumnName("is_guardian_document");
+            // Hai lượt thay ảnh cùng lúc: lượt lưu sau phải lỗi, nếu không file của lượt trước nằm lại trong kho.
+            entity.Property(x => x.StorageKey).HasColumnName("storage_key").HasMaxLength(100).IsRequired().IsConcurrencyToken();
+            entity.Property(x => x.QrIdNumber).HasColumnName("qr_id_number").HasMaxLength(12);
+            entity.Property(x => x.QrFullName).HasColumnName("qr_full_name").HasMaxLength(100);
+            entity.Property(x => x.QrDateOfBirth).HasColumnName("qr_date_of_birth");
+            entity.Property(x => x.QrGender).HasColumnName("qr_gender").HasConversion<short?>();
+            entity.Property(x => x.ConsentAtUtc).HasColumnName("consent_at_utc");
+            entity.Property(x => x.ConsentVersion).HasColumnName("consent_version").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.UploadedAtUtc).HasColumnName("uploaded_at_utc");
+            entity.Ignore(x => x.HasQr);
+
+            entity.HasOne<User>()
+                .WithOne()
+                .HasForeignKey<IdentityPhoto>(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<EmailOtp>(entity =>

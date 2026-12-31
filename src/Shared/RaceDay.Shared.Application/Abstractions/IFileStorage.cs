@@ -11,12 +11,19 @@ public interface IFileStorage
         CancellationToken cancellationToken = default);
 }
 
-public interface IPrivateFileStorage
+/// <summary>Kho riêng tư chỉ đọc và ghi qua API, không tạo được URL cho người ngoài.</summary>
+public interface IPrivateByteStorage
 {
     Task PutAsync(string key, byte[] data, string mime, CancellationToken ct);
+    /// <summary>Null khi không có file.</summary>
+    Task<byte[]?> ReadAsync(string key, CancellationToken ct);
+    Task DeleteAsync(string key, CancellationToken ct);
+}
+
+public interface IPrivateFileStorage : IPrivateByteStorage
+{
     Task<string?> DigestAsync(string key, CancellationToken ct);
     string SignGet(string key);
-    Task DeleteAsync(string key, CancellationToken ct);
 }
 
 public sealed record StoredFile(string FileName, string FileUrl, string ContentType, long SizeBytes);

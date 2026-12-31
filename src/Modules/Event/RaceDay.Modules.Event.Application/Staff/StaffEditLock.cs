@@ -34,11 +34,11 @@ public static class StaffEditLock
     /// <summary>Cần <see cref="RaceEvent.Distances"/> đã nạp để lấy giờ xuất phát sớm nhất.</summary>
     public static EventStaffLockDto For(RaceEvent race, DateTime utcNow)
     {
-        var locked = HasStarted(race.Status, race.EventDate, race.EarliestStartTime, utcNow);
-        return new EventStaffLockDto(
-            locked,
-            StartsAtUtc(race.EventDate, race.EarliestStartTime),
-            locked ? EventStartedMessage : null);
+        var start = race.EarliestStart;
+        var date = start is { } local ? DateOnly.FromDateTime(local) : race.EventDate;
+        TimeOnly? time = start is { } clock ? TimeOnly.FromDateTime(clock) : null;
+        var locked = HasStarted(race.Status, date, time, utcNow);
+        return new EventStaffLockDto(locked, StartsAtUtc(date, time), locked ? EventStartedMessage : null);
     }
 
     /// <summary>Nạp thêm cự ly của <paramref name="race"/> (để có giờ xuất phát sớm nhất) rồi tính trạng thái khoá.</summary>

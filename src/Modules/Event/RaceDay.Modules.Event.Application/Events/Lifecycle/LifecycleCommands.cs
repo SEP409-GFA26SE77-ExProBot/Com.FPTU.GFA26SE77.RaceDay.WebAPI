@@ -4,7 +4,9 @@ using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Staff;
 using RaceDay.Modules.Event.Contracts.Events;
+using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Staff;
+using RaceDay.Modules.Map.Contracts.Courses;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Validation;
 using RaceDay.Shared.Domain.Exceptions;
@@ -18,8 +20,14 @@ public sealed class SubmitRaceEventCommandHandler(
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
     IEventBus eventBus,
+    IEventCoursesReadQuery courses,
     IEventStaffMemberRepository? staff = null) : IRequestHandler<SubmitRaceEventCommand, RaceEventDto>
 {
+    public const string MapNotReadyCode = "MAP_NOT_READY";
+
+    /// <summary>Cùng sai số với nút Áp dụng trên trang Thiết lập bản đồ.</summary>
+    private const double RouteLengthToleranceKm = 0.2;
+
     public async Task<RaceEventDto> Handle(SubmitRaceEventCommand request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
@@ -43,10 +51,10 @@ public sealed class SubmitRaceEventCommandHandler(
             throw new DomainException("Cần cập nhật email ban tổ chức thật trước khi gửi duyệt.");
         }
 
-        if (!race.RegistrationOpensAtUtc.HasValue || !race.RegistrationClosesAtUtc.HasValue)
+        if (!race.RegistrationOpensAtUtc.HasValue)
         {
             throw new DomainException(
-                "Cần thiết lập đầy đủ thời điểm mở và đóng đăng ký ở mục Thông tin cơ bản trước khi gửi duyệt.");
+                "Cần thiết lập thời điểm mở đăng ký ở mục Thông tin cơ bản trước khi gửi duyệt.");
         }
 
         RaceDay.Modules.Event.Domain.Events.TicketPricingValidator.Validate(
@@ -65,6 +73,20 @@ public sealed class SubmitRaceEventCommandHandler(
             }
         }
 
+        // Gửi duyệt xong là khoá bản đồ, nên cự ly nào cũng phải vẽ xong từ bước này.
+        var routes = await courses.ListAsync(race.Id, cancellationToken);
+        var unfinished = race.Distances
+            .Select(d => MapProblem(d, routes.FirstOrDefault(r => r.DistanceId == d.Id)))
+            .OfType<string>()
+            .ToList();
+        if (unfinished.Count > 0)
+        {
+            throw new DomainException(
+                $"Chưa vẽ xong bản đồ. {string.Join("; ", unfinished)}. "
+                + "Vào Thiết lập bản đồ vẽ và bấm Áp dụng trước khi gửi duyệt.",
+                MapNotReadyCode);
+        }
+
         race.SubmitForApproval();
         events.Update(race);
         await eventBus.PublishAsync(
@@ -72,6 +94,19 @@ public sealed class SubmitRaceEventCommandHandler(
             cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return RaceEventDtoMapper.ToDetail(race);
+    }
+
+    private static string? MapProblem(EventDistance distance, RaceCourseSnapshot? route)
+    {
+        if (route is null || route.Polyline.Count < 2 || route.DistanceKm <= 0)
+        {
+            return $"{distance.Name}: chưa có lộ trình";
+        }
+
+        // Đổi số km sau khi vẽ thì lộ trình cũ không còn khớp cự ly.
+        return Math.Round(Math.Abs(route.DistanceKm - distance.DistanceKm), 3) > RouteLengthToleranceKm
+            ? $"{distance.Name}: lộ trình dài {route.DistanceKm:0.##} km, lệch quá 200 m so với cự ly {distance.DistanceKm:0.##} km"
+            : null;
     }
 }
 

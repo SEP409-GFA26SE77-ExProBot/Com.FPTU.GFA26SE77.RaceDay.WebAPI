@@ -29,6 +29,8 @@ public static class RegistrationEmailTemplates
             Đăng nhập hoặc tạo tài khoản bằng email nhận vé ở trên, sau đó xác nhận nhận vé.
             Sau khi nhận thành công, bạn có thể xem vé trong «Đăng ký của tôi» trên RaceDay.
 
+            {ProfileReminder}
+
             Không chia sẻ liên kết nhận vé cho người khác. Nếu bạn không biết về đăng ký này, hãy bỏ qua email.
 
             — Đội ngũ RaceDay
@@ -49,6 +51,7 @@ public static class RegistrationEmailTemplates
               Đăng nhập hoặc tạo tài khoản bằng <strong style="color:#0f172a;">email nhận vé ở trên</strong>, sau đó xác nhận nhận vé.
               Sau khi nhận thành công, bạn có thể xem vé trong <strong>Đăng ký của tôi</strong> trên RaceDay.
             </p>
+            <p style="margin:0 0 20px;color:#475569;font-size:14px;line-height:1.65;">{Esc(ProfileReminder)}</p>
 
             <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto 20px;">
               <tr><td align="center" bgcolor="#ea580c" style="border-radius:10px;background:#ea580c;">
@@ -72,6 +75,64 @@ public static class RegistrationEmailTemplates
         return new EmailMessage(recipientEmail, "Nhận vé RaceDay", html, plain);
     }
 
+    private const string ProfileReminder =
+        "Trước ngày check-in, hãy hoàn thiện hồ sơ gồm thông tin cá nhân và ảnh CCCD hoặc hộ chiếu để lấy được mã QR.";
+
+    /// <summary>Vé đã nằm trong tài khoản (email nhận vé có sẵn tài khoản): báo có vé, không cần bước nhận vé.</summary>
+    public static EmailMessage TicketInAccount(EventRegistration reg, string eventName, Uri ticketLink)
+    {
+        var recipientEmail = reg.RecipientEmailNormalized!;
+        var url = ticketLink.AbsoluteUri;
+        var plain =
+            $"""
+            RaceDay — Vé đã có trong tài khoản của bạn
+
+            Xin chào {reg.FullName},
+
+            Bạn có vé tham dự {eventName}.
+            Vé đã nằm trong «Đăng ký của tôi» của tài khoản {recipientEmail}, bạn không cần làm thêm bước nhận vé.
+
+            Xem vé: {url}
+
+            {ProfileReminder}
+
+            Nếu bạn không biết về đăng ký này, hãy liên hệ Ban tổ chức giải.
+
+            — Đội ngũ RaceDay
+            """;
+
+        var html = Wrap(
+            eyebrow: "VÉ THAM DỰ · RACE DAY",
+            headline: "Vé đã có trong tài khoản của bạn",
+            lead: $"Xin chào <strong style=\"color:#0f172a;\">{Esc(reg.FullName)}</strong>, bạn có vé tham dự <strong style=\"color:#0f172a;\">{Esc(eventName)}</strong>.",
+            bodyHtml:
+            $"""
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
+              {Row("Giải", eventName)}
+              {Row("Vận động viên", reg.FullName)}
+              {Row("Tài khoản giữ vé", recipientEmail)}
+            </table>
+
+            <p style="margin:0 0 20px;color:#475569;font-size:14px;line-height:1.65;">
+              Vé đã nằm trong <strong>Đăng ký của tôi</strong>, bạn không cần làm thêm bước nhận vé.
+            </p>
+
+            <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto 20px;">
+              <tr><td align="center" bgcolor="#ea580c" style="border-radius:10px;background:#ea580c;">
+                <a href="{Esc(url)}" style="display:inline-block;padding:14px 28px;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;line-height:1.4;">Xem vé</a>
+              </td></tr>
+            </table>
+
+            <p style="margin:0 0 20px;color:#475569;font-size:14px;line-height:1.65;">{Esc(ProfileReminder)}</p>
+
+            <p style="margin:0;color:#94a3b8;font-size:12px;line-height:1.6;">
+              Nếu bạn không biết về đăng ký này, hãy liên hệ Ban tổ chức giải.
+            </p>
+            """);
+
+        return new EmailMessage(recipientEmail, "Vé RaceDay đã có trong tài khoản của bạn", html, plain);
+    }
+
     public static EmailMessage PaymentReceived(
         EventRegistration reg,
         RaceEvent race,
@@ -80,7 +141,7 @@ public static class RegistrationEmailTemplates
         string currency)
     {
         var subject = $"[RaceDay] Thanh toán thành công — chờ duyệt · {race.Name}";
-        var when = FormatEventWhen(race);
+        var when = FormatStart(race, distance);
         var plain =
             $"""
             RaceDay — Thanh toán đã nhận
@@ -130,8 +191,8 @@ public static class RegistrationEmailTemplates
         string ticketCode)
     {
         var subject = $"[RaceDay] Vé điện tử · BIB {reg.BibNumber} · {race.Name}";
-        var when = FormatEventWhen(race);
-        var remindStart = race.EventDate.ToDateTime(race.StartTime ?? new TimeOnly(5, 30));
+        var when = FormatStart(race, distance);
+        var remindStart = distance.StartsOn(race.EventDate).ToDateTime(distance.StartAt ?? race.StartTime ?? new TimeOnly(5, 30));
         var checkInHint = remindStart.AddHours(-1.5).ToString("HH:mm");
 
         var plain =
@@ -154,7 +215,7 @@ public static class RegistrationEmailTemplates
 
             NHẮC HẸN RACE DAY
             - Có mặt trước {checkInHint} để check-in / nhận BIB
-            - Mang theo CCCD/CMND khớp hồ sơ đăng ký
+            - Mang theo CCCD hoặc hộ chiếu khớp hồ sơ đăng ký
             - Mang điện thoại, bấm «Tôi muốn check-in» trên RaceDay để hiện mã QR
             - Chuẩn bị trang phục, giày chạy, bình nước
             - Tuân thủ hướng dẫn BTC tại điểm xuất phát
@@ -195,7 +256,7 @@ public static class RegistrationEmailTemplates
               <p style="margin:0 0 10px;color:#c2410c;font-size:12px;letter-spacing:.12em;font-weight:800;">NHẮC HẸN RACE DAY</p>
               <ul style="margin:0;padding-left:18px;color:#334155;font-size:14px;line-height:1.7;">
                 <li>Có mặt trước <strong style="color:#ea580c;">{checkInHint}</strong> để check-in / nhận BIB (≥ 90 phút trước xuất phát).</li>
-                <li>Mang theo <strong>CCCD/CMND</strong> khớp thông tin đăng ký.</li>
+                <li>Mang theo <strong>CCCD hoặc hộ chiếu</strong> khớp thông tin đăng ký.</li>
                 <li>Mang điện thoại, bấm <strong>Tôi muốn check-in</strong> trên RaceDay để hiện mã QR.</li>
                 <li>Chuẩn bị giày chạy, trang phục, bình nước; lắng nghe hướng dẫn BTC tại start line.</li>
                 <li>Giữ an toàn: không đeo tai nghe quá to; tuân thủ cutoff của cự ly.</li>
@@ -257,10 +318,10 @@ public static class RegistrationEmailTemplates
         return new EmailMessage(reg.Email, subject, html, plain);
     }
 
-    private static string FormatEventWhen(RaceEvent race)
+    private static string FormatStart(RaceEvent race, EventDistance distance)
     {
-        var date = race.EventDate.ToString("dddd, dd/MM/yyyy", new System.Globalization.CultureInfo("vi-VN"));
-        var time = race.StartTime?.ToString("HH:mm") ?? "sẽ thông báo";
+        var date = distance.StartsOn(race.EventDate).ToString("dddd, dd/MM/yyyy", new System.Globalization.CultureInfo("vi-VN"));
+        var time = (distance.StartAt ?? race.StartTime)?.ToString("HH:mm") ?? "sẽ thông báo";
         return $"{date} · xuất phát {time}";
     }
 

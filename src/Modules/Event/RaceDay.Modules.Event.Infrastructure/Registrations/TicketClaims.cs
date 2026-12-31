@@ -124,6 +124,7 @@ public sealed class TicketClaims(EventDbContext db, IUserRepository accounts, IC
             reg.QueueTicketClaim(now, expires);
             reg.RecordTicketEmailCorrection(actor, reason, now);
         }
+        await TicketAutoClaim.TryClaimAsync(reg, accounts, registrations, now, ct);
         await SaveAsync(ct);
     }
 
@@ -302,7 +303,7 @@ internal sealed class TicketClaimEmailWorker(IServiceScopeFactory scopes, IConfi
         }
     }
 
-    private async Task DispatchAsync(CancellationToken ct)
+    internal async Task DispatchAsync(CancellationToken ct)
     {
         var origin = TicketClaimPolicy.GetWebOrigin(config);
         if (origin is null) return;
@@ -313,21 +314,26 @@ internal sealed class TicketClaimEmailWorker(IServiceScopeFactory scopes, IConfi
         var now = DateTime.UtcNow;
         var jobs = await db.Registrations.AsNoTracking()
             .Where(r => r.ClaimQueuedAtUtc != null && r.ClaimSentAtUtc == null && r.ClaimExpiresAtUtc > now
-                && (r.ClaimRetryAtUtc == null || r.ClaimRetryAtUtc <= now)
-                && (r.ParticipantUserId == null || (!r.IsProxy && r.ParticipantUserId == r.UserId)) && !r.TicketSuspended
+                && (r.ClaimRetryAtUtc == null || r.ClaimRetryAtUtc <= now) && !r.TicketSuspended
                 && (r.Status == RegistrationStatus.PendingApproval || r.Status == RegistrationStatus.Confirmed)
                 && db.RaceEvents.Any(e => e.Id == r.EventId && e.Status != RaceEventStatus.Cancelled))
             .OrderBy(r => r.ClaimQueuedAtUtc).Take(25).ToListAsync(ct);
         foreach (var reg in jobs)
         {
             var leased = await db.Registrations.Where(r => r.Id == reg.Id && r.TicketRevision == reg.TicketRevision
-                && (r.ParticipantUserId == null || (!r.IsProxy && r.ParticipantUserId == r.UserId)) && r.ClaimSentAtUtc == null
+                && r.ParticipantUserId == reg.ParticipantUserId && r.ClaimSentAtUtc == null
                 && (r.Status == RegistrationStatus.PendingApproval || r.Status == RegistrationStatus.Confirmed)
                 && (r.ClaimRetryAtUtc == null || r.ClaimRetryAtUtc <= now))
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.ClaimRetryAtUtc, now.AddMinutes(2)), ct);
             if (leased == 0) continue;
-            var link = new Uri(origin, "/claim-ticket#" + TicketClaimLink.Create(reg.Id, reg.TicketRevision!.Value, config));
-            await sender.SendAsync(RegistrationEmailTemplates.TicketClaim(reg, link), ct);
+            // Vé đã nằm trong tài khoản thì mở thẳng trang vé; chưa có tài khoản thì gửi link nhận vé.
+            var message = reg.ParticipantUserId.HasValue
+                ? RegistrationEmailTemplates.TicketInAccount(reg,
+                    await db.RaceEvents.Where(e => e.Id == reg.EventId).Select(e => e.Name).FirstAsync(ct),
+                    new Uri(origin, $"/my-registrations/{reg.Id}"))
+                : RegistrationEmailTemplates.TicketClaim(reg,
+                    new Uri(origin, "/claim-ticket#" + TicketClaimLink.Create(reg.Id, reg.TicketRevision!.Value, config)));
+            await sender.SendAsync(message, ct);
             await db.Registrations.Where(r => r.Id == reg.Id && r.TicketRevision == reg.TicketRevision)
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.ClaimSentAtUtc, DateTime.UtcNow), ct);
         }

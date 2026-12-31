@@ -22,7 +22,8 @@ public sealed class PaymentCompletedEventHandler(
     ILogger<PaymentCompletedEventHandler> logger,
     IUserPushNotifier? pushNotifier = null,
     IUserNotificationRepository? inbox = null,
-    IRegistrationGroupRepository? groups = null) : INotificationHandler<IntegrationEventOccurred>
+    IRegistrationGroupRepository? groups = null,
+    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null) : INotificationHandler<IntegrationEventOccurred>
 {
     public async Task Handle(IntegrationEventOccurred notification, CancellationToken cancellationToken)
     {
@@ -153,7 +154,7 @@ public sealed class PaymentCompletedEventHandler(
         await TrackGroupAsync(reg, memberRestored: true, cancellationToken);
         await LatePaymentSupport.FinalizePaidRegistrationAsync(
             reg, race, distance, paid.Amount, paid.Currency,
-            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
+            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox, accounts);
 
         await eventBus.PublishAsync(
             new LatePaymentRestoredIntegrationEvent(paid.PaymentId, reg.Id, reg.EventId, reg.UserId),
@@ -171,7 +172,7 @@ public sealed class PaymentCompletedEventHandler(
         CancellationToken cancellationToken)
         => LatePaymentSupport.FinalizePaidRegistrationAsync(
             reg, race, distance, paid.Amount, paid.Currency,
-            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox);
+            events, registrations, unitOfWork, eventBus, emailSender, logger, cancellationToken, pushNotifier, inbox, accounts);
 
     private async Task TriggerLatePaymentRefundAsync(
         EventRegistration reg,
@@ -215,7 +216,8 @@ public sealed class RestoreLateRegistrationCommandHandler(
     IEmailSender emailSender,
     ILogger<RestoreLateRegistrationCommandHandler> logger,
     IUserPushNotifier? pushNotifier = null,
-    IUserNotificationRepository? inbox = null) : IRequestHandler<RestoreLateRegistrationCommand, bool>
+    IUserNotificationRepository? inbox = null,
+    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null) : IRequestHandler<RestoreLateRegistrationCommand, bool>
 {
     public async Task<bool> Handle(RestoreLateRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -262,7 +264,8 @@ public sealed class RestoreLateRegistrationCommandHandler(
             logger,
             cancellationToken,
             pushNotifier,
-            inbox);
+            inbox,
+            accounts);
 
         await eventBus.PublishAsync(
             new LatePaymentRestoredIntegrationEvent(Guid.Empty, reg.Id, reg.EventId, reg.UserId),
@@ -298,7 +301,8 @@ internal static class LatePaymentSupport
         ILogger logger,
         CancellationToken cancellationToken,
         IUserPushNotifier? pushNotifier = null,
-        IUserNotificationRepository? inbox = null)
+        IUserNotificationRepository? inbox = null,
+        RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null)
     {
         registrations.Update(reg);
 
@@ -329,10 +333,13 @@ internal static class LatePaymentSupport
         {
             var now = DateTime.UtcNow;
             var expires = TicketClaimPolicy.InvitationExpiry(race, distance, now);
+            // Xếp email trước rồi mới gắn vé: vé đã có chủ thì không xếp email được nữa.
             if (expires > now)
                 reg.QueueTicketClaim(now, expires);
             if (!reg.IsProxy)
                 reg.ClaimTicket(reg.UserId, now);
+            else
+                await TryClaimForMemberAsync(reg, accounts, registrations, now, logger, cancellationToken);
         }
 
         var autoApproved = await RegistrationAutoApproval.TryConfirmAsync(
@@ -373,6 +380,25 @@ internal static class LatePaymentSupport
             {
                 logger.LogError(ex, "Failed to send payment-received push for registration {RegistrationId}", reg.Id);
             }
+        }
+    }
+
+    /// <summary>Không gắn được vé cũng không được làm hỏng lượt ghi nhận thanh toán: «Đăng ký của tôi» sẽ gắn lại sau.</summary>
+    private static async Task TryClaimForMemberAsync(
+        EventRegistration reg,
+        RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts,
+        IEventRegistrationRepository registrations,
+        DateTime now,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await TicketAutoClaim.TryClaimAsync(reg, accounts, registrations, now, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not attach registration {RegistrationId} to the member's account.", reg.Id);
         }
     }
 }

@@ -14,4 +14,8 @@ public sealed record EventOrganizerAccessInfo(
     string Name,
     DateTimeOffset? StartsAtUtc = null,
     DateTimeOffset? StaffCheckInOpensAtUtc = null,
-    DateTimeOffset? StaffCheckInClosesAtUtc = null);
+    DateTimeOffset? StaffCheckInClosesAtUtc = null,
+    /// <summary>Own check-in windows of the distances, on top of the common window above.</summary>
+    IReadOnlyList<EventCheckInWindow>? DistanceCheckIns = null);
+
+public sealed record EventCheckInWindow(DateTimeOffset OpensAtUtc, DateTimeOffset ClosesAtUtc);

@@ -1,4 +1,5 @@
 using MediatR;
+using Microsoft.Extensions.Configuration;
 using RaceDay.Modules.Iam.Application.Abstractions;
 using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Shared.Application.Abstractions;
@@ -12,7 +13,9 @@ public sealed class GetMyProfileQueryHandler(
     ICurrentUserAccessor currentUser,
     IUserRepository users,
     IRoleRepository roles,
-    IClaimedRunnerProfileQuery claimedProfiles) : IRequestHandler<GetMyProfileQuery, UserDto>
+    IClaimedRunnerProfileQuery claimedProfiles,
+    IIdentityPhotoRepository? photos = null,
+    IConfiguration? configuration = null) : IRequestHandler<GetMyProfileQuery, UserDto>
 {
     public async Task<UserDto> Handle(GetMyProfileQuery request, CancellationToken cancellationToken)
     {
@@ -26,6 +29,7 @@ public sealed class GetMyProfileQueryHandler(
         var user = await users.GetByIdWithProfileAsync(userId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy người dùng.");
         var role = await roles.GetByIdAsync(user.RoleId, cancellationToken);
-        return UserDtoMapper.ToDto(user, role?.RoleName);
+        var photo = photos is null ? null : await photos.GetAsync(userId, cancellationToken);
+        return UserDtoMapper.ToOwnDto(user, role?.RoleName, photo, ProfileCompleteness.IsRequired(configuration));
     }
 }

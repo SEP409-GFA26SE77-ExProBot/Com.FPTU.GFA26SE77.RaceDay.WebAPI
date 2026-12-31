@@ -1,5 +1,6 @@
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Iam.Contracts.Notifications;
+using RaceDay.Shared.Application.Validation;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
@@ -28,7 +29,8 @@ public static class AccountIdNumberGuard
         var profile = RunnerIdNumber.Normalize(await users.GetIdNumberAsync(userId, cancellationToken));
         if (profile is null)
         {
-            return null;
+            // Hồ sơ chưa có số nên chưa biết loại giấy tờ: áp dụng luật chung, trong đó CMND 9 số bị từ chối.
+            return InputRules.IsValidOptionalIdNumber(requestedIdNumber) ? null : InputValidationExtensions.IdNumberMessage;
         }
 
         return string.Equals(profile, RunnerIdNumber.Normalize(requestedIdNumber), StringComparison.Ordinal)

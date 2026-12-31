@@ -1,13 +1,13 @@
 # Hướng dẫn luồng đăng ký nhóm và nhận vé qua email
 
-Cập nhật: 18/12/2026. Tài liệu mô tả code hiện tại của WebAPI và cách các client sử dụng luồng này.
+Cập nhật: 31/12/2026. Tài liệu mô tả code hiện tại của WebAPI và cách các client sử dụng luồng này.
 
 ## 1. Phạm vi và nguyên tắc
 
 - Mọi **nhóm tạo mới** đều dùng luồng nhận vé qua email, không cần khai báo ID giải để bật tính năng. Giải vẫn phải đáp ứng điều kiện mở đăng ký, cự ly, suất và cấu hình gửi lời mời.
 - Đại diện đăng ký 2–10 VĐV, mỗi người dùng một email riêng và giấy tờ riêng. Một nhóm có thể đăng ký nhiều cự ly trong cùng giải.
 - Chưa cần có tài khoản khi đại diện nhập thông tin thành viên. Hệ thống không tự cấp tài khoản hoặc gửi mật khẩu cho thành viên.
-- Thành viên tự đăng ký hoặc đăng nhập, xác thực email rồi nhận vé. Tái sử dụng IAM hiện có, không bổ sung OAuth/Google Login.
+- Email nhận vé đã có tài khoản đang hoạt động và đã xác thực: vé vào thẳng tài khoản đó sau thanh toán, không cần mở link. Chưa có tài khoản: thành viên tự đăng ký hoặc đăng nhập, xác thực email rồi nhận vé. Tái sử dụng IAM hiện có, không bổ sung OAuth/Google Login.
 - Đơn cá nhân và vé nhóm cũ không tự động chuyển sang luồng mới. Nhận diện từng vé bằng `RequiresTicketClaim`.
 - Nhận vé, duyệt hồ sơ, nhận kit, check-in có mặt và thi đấu là các bước độc lập.
 
@@ -56,7 +56,9 @@ flowchart TD
     B --> C["Tạo nhóm và các đơn pending_payment"]
     C --> D["Thanh toán một lần cho nhóm"]
     D --> E["Backend xử lý thanh toán và từng suất hợp lệ"]
-    E --> F["Xếp hàng gửi link nhận vé từng người"]
+    E --> Z{"Email nhận vé đã có tài khoản đã xác thực?"}
+    Z -->|Có| P
+    Z -->|Chưa| F["Xếp hàng gửi link nhận vé từng người"]
     E --> H["Tự duyệt hoặc chờ BTC duyệt từng hồ sơ"]
     F --> I["Thành viên mở link, lấy ngữ cảnh lời mời"]
     I --> J{"Trạng thái tài khoản?"}
@@ -79,12 +81,12 @@ Nếu đã đăng nhập đúng tài khoản active và email đã xác thực, 
 
 ### 3.1. Tạo nhóm và thanh toán
 
-1. Đại diện nhập từng thành viên, rà lại **họ tên – email – cự ly** trước khi tạo đơn.
+1. Hồ sơ của đại diện phải đủ thông tin và có ảnh giấy tờ, thiếu thì trả `code = PROFILE_INCOMPLETE`. Với từng thành viên, đại diện nhập **email trước**: email đã có tài khoản thì form tự điền và khóa ô (họ tên, giới tính hiện đủ; ngày sinh, điện thoại, số giấy tờ đã che), chỉ nhập ô hồ sơ còn thiếu; chưa có tài khoản thì nhập như thường. Rà lại **họ tên – email – cự ly** trước khi tạo đơn.
 2. Backend kiểm tra 2–10 người, tối đa một `isSelf`, email và CCCD/hộ chiếu không trùng trong nhóm, không xung đột với suất đang được giữ trên cùng giải, cự ly hợp lệ và đủ chỗ.
 3. Nếu chọn “Tôi cũng tham gia”, backend yêu cầu email tài khoản đã xác thực và dùng email IAM cho suất chính chủ; không tin email tự nhập thay thế cho suất này.
 4. Tạo một nhóm và N đăng ký `pending_payment`, mỗi đăng ký có `RequiresTicketClaim = true`. Giá và thời hạn giữ chỗ được chốt theo chức năng hiện có.
 5. Checkout nhóm tạo thanh toán cha và các phần thanh toán theo VĐV. Không checkout từng vé để thay cho checkout nhóm.
-6. Sau khi backend xử lý thanh toán, chỉ các suất còn hợp lệ được xếp hàng gửi lời mời. Không coi màn hình báo thanh toán thành công của client là bằng chứng hoàn tất.
+6. Sau khi backend xử lý thanh toán, chỉ các suất còn hợp lệ được xếp hàng gửi email. Thành viên đã có tài khoản thì vé được gắn ngay vào tài khoản và email là thư báo có vé, không phải link nhận vé. Không coi màn hình báo thanh toán thành công của client là bằng chứng hoàn tất.
 7. Suất chính chủ của đại diện được tự liên kết sau thanh toán; đại diện chỉ mua hộ sẽ không có vé cá nhân của các thành viên.
 
 **Duyệt hồ sơ theo từng người:** không có bệnh lý đặc biệt thì có thể tự duyệt và cấp BIB sau thanh toán, nhưng cự ly phải có dải BIB được cấu hình hợp lệ. Có bệnh lý đặc biệt thì giữ `pending_approval` để BTC duyệt. Không duyệt cả nhóm chỉ vì một thành viên cần duyệt.
@@ -92,6 +94,8 @@ Nếu đã đăng nhập đúng tài khoản active và email đã xác thực, 
 Ví dụ A không có bệnh lý, B có bệnh lý: A có thể được duyệt tự động, B chờ duyệt. Cả hai có thể nhận lời mời và liên kết tài khoản khi đơn ở `pending_approval` hoặc `confirmed`; chỉ người đủ điều kiện mới thấy QR và check-in được. B bị từ chối không biến A thành đơn cá nhân: A vẫn có `GroupId` và quyền vé riêng. Trạng thái tiền/hoàn tiền tiếp tục đi qua nghiệp vụ Payment hiện có.
 
 ### 3.2. Nhận vé và xác thực email
+
+Phần này dành cho email chưa có tài khoản đã xác thực. Nếu VĐV tạo tài khoản bằng đúng email đó mà không mở link, vé đang chờ được gắn khi VĐV mở «Đăng ký của tôi».
 
 Email chứa link dạng:
 
@@ -120,7 +124,7 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 - **Vé của tôi:** `GET /api/v1/event/registrations/mine`; lấy chi tiết bằng `GET /api/v1/event/registrations/{registrationId}`.
 - **Nhóm tôi quản lý:** `GET /api/v1/event/registration-groups/mine`; chỉ trả nhóm thuộc người gọi có vé theo luồng mới.
-- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB, giải chưa bị hủy và VĐV đã bấm «Tôi muốn check-in» (`POST /api/v1/event/registrations/{registrationId}/activate-ticket`). Quét QR khi VĐV chưa bấm trả `code = TICKET_NOT_ACTIVATED`. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
+- `confirmed` chưa đủ để hiển thị QR. Cần đúng người nhận, vé không bị tạm khóa, có BIB, giải chưa bị hủy và VĐV đã bấm «Tôi muốn check-in» (`POST /api/v1/event/registrations/{registrationId}/activate-ticket`; hồ sơ VĐV thiếu thông tin hoặc ảnh giấy tờ thì trả `code = PROFILE_INCOMPLETE`). Quét QR khi VĐV chưa bấm trả `code = TICKET_NOT_ACTIVATED`. Luôn sử dụng `qrPayload` do server cấp, không tự dựng QR dự phòng.
 - Trưởng nhóm xem được BIB của mọi thành viên nhưng không có QR của họ. Vé đăng ký hộ kiểu cũ (`IsProxy`, không `RequiresTicketClaim`) không có tài khoản chính chủ: không sinh QR, quét QR cũ bị từ chối; staff tra CCCD/BIB của chính VĐV.
 - QR mới chứa `registration_id`, `event_id`, `bib`, `revision`, `sig`; chữ ký ràng buộc thêm người nhận vé. Không lấy `user_id` của người mua để dựng QR mới.
 
@@ -130,7 +134,7 @@ Nhận thành công chỉ gán `ParticipantUserId` và `ClaimedAtUtc`, không đ
 
 1. Staff đăng nhập và chọn đúng giải được phân công.
 2. Quét QR cá nhân hoặc tra BIB/CCCD bằng `POST /api/v1/event/check-in/preview`.
-3. Quét QR: client gọi preview rồi gửi luôn `POST /api/v1/event/check-in`, không cần staff bấm xác nhận. Tra BIB/CCCD bằng tay: đối chiếu người thực tế rồi bấm «Xác nhận check-in». Riêng preview không ghi nhận có mặt.
+3. Quét QR hay tra BIB/CCCD đều chỉ mở khung đối chiếu. Staff so người thực tế với thông tin và ảnh giấy tờ (`GET /api/v1/event/registrations/{registrationId}/identity-photo`), bấm «Xác nhận check-in» thì client mới gửi `POST /api/v1/event/check-in`. Riêng preview không ghi nhận có mặt.
 4. Với vé mới, chỉ cho xác nhận khi `canConfirmPresence = true` và VĐV thực tế có mặt. Body ghi check-in phải có `confirmPresence: true`, không kèm thông tin người nhận hộ.
 5. Server yêu cầu đăng ký `confirmed`, đã liên kết tài khoản, có BIB, vé không bị khóa và giải chưa hủy; sau đó ghi `PresentAtUtc`/`PresentByUserId`.
 6. Quét lại không ghi đè thời điểm có mặt đầu tiên. Chỉ xác nhận người được chọn, không check-in toàn nhóm.
@@ -169,6 +173,7 @@ Các đường dẫn dưới đây là API backend. Các ID và token minh họa
 | Method | Đường dẫn | Người gọi và mục đích |
 |---|---|---|
 | POST | `/api/v1/event/{eventId}/registration-groups/check-member` | Đại diện; body `{ idNumber, isSelf }`, kiểm tra giấy tờ trước khi nhập tiếp. Không thay thế toàn bộ validation lúc tạo nhóm. |
+| POST | `/api/v1/event/{eventId}/registration-groups/lookup-member` | Đại diện; body `{ email }`, trả `status` = `found`, `no_account`, `already_registered`, `self` hoặc `unavailable`; khi `found` có thông tin đã che và `missingFields`. |
 | POST | `/api/v1/event/{eventId}/registration-groups` | Đại diện; body `{ members: [GroupMemberInput, ...], liabilityAccepted: true }`, trả nhóm và các đăng ký. |
 | GET | `/api/v1/event/registration-groups/{groupId}` | Chủ nhóm xem thông tin nhóm theo quyền. |
 | POST | `/api/v1/event/registration-groups/{groupId}/cancel` | Chủ nhóm hủy nhóm chưa thanh toán và nhả chỗ. |
@@ -182,11 +187,12 @@ Các đường dẫn dưới đây là API backend. Các ID và token minh họa
 | GET | `/api/v1/event/registration-groups/mine` | Đại diện xem các nhóm mình quản lý theo luồng mới. |
 | POST | `/api/v1/event/registration-groups/{groupId}/members/{registrationId}/resend` | Chủ nhóm hoặc người có quyền quản lý giải gửi lại link đúng thành viên; trả `204`. |
 | POST | `/api/v1/event/check-in/preview` | Admin, organizer của giải hoặc staff được phân công tra cứu. |
-| POST | `/api/v1/event/check-in` | Cùng quyền trên, xác nhận từng VĐV có mặt. |
+| GET | `/api/v1/event/registrations/{registrationId}/identity-photo` | Staff đã điểm danh, chủ giải hoặc Admin xem ảnh giấy tờ của vé đã xác nhận, chỉ trong giờ check-in của cự ly; mỗi lần xem được ghi nhật ký. |
+| POST | `/api/v1/event/check-in` | Cùng quyền tra cứu, xác nhận từng VĐV có mặt. |
 | GET | `/api/v1/event/check-ins?eventId={eventId}&groupId={groupId}` | Staff/organizer xem trạng thái nhóm đúng giải; `groupId` là tùy chọn. |
 | POST | `/api/v1/event/check-in/{registrationId}/kit?eventId={eventId}` | Cùng quyền check-in, ghi nhận trao kit riêng. |
 
-`GroupMemberInput` gồm cự ly, `isSelf`, họ tên, email, điện thoại, ngày sinh, giới tính, giấy tờ, thể chất, nhóm máu, liên hệ khẩn cấp, áo và khai báo sức khỏe. Xem `GroupMemberInputValidator` để biết trường bắt buộc; không gửi chỉ email nếu form đăng ký hiện tại vẫn yêu cầu các trường còn lại.
+`GroupMemberInput` gồm cự ly, `isSelf`, họ tên, email, điện thoại, ngày sinh, giới tính, giấy tờ, thể chất, nhóm máu, liên hệ khẩn cấp, áo và khai báo sức khỏe. Xem `GroupMemberInputValidator` để biết trường bắt buộc; không gửi chỉ email nếu form đăng ký hiện tại vẫn yêu cầu các trường còn lại. Thành viên đã có tài khoản: để trống `fullName`, `phone`, `dateOfBirth`, `gender`, `idNumber`, server lấy từ hồ sơ; chỉ gửi các ô nằm trong `missingFields`.
 
 Các bước nhận vé lần lượt dùng các body:
 
@@ -268,8 +274,8 @@ Tạm khóa dùng `{ "reason": "Đang đối chiếu quyền sở hữu vé." }`
 | UserWeb | Mở `/claim-ticket#<token>`, đăng ký/xác minh OTP/đăng nhập và nhận vé trong web. |
 | RunnerMobile | Có “Nhận vé từ email” để dán link và làm luồng trong app, OTP 6 ô; có “Nhóm tôi quản lý”. Nhận trên web xong thì đăng nhập cùng tài khoản trong app sẽ thấy vé, không phải claim lại. |
 | Android App Links | App đã có phần nhận link. Mở thẳng app từ email còn phụ thuộc domain được cấu hình và xác minh liên kết Android; không giả định mọi URL web/local sẽ tự mở app. |
-| StaffMobile | Quét QR là check-in luôn; tra BIB/CCCD thì đối chiếu rồi xác nhận từng người, phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
-| AdminWeb | Quét QR là check-in luôn; tra CCCD thì đối chiếu rồi xác nhận. Check-in xong mới phát kit; không có form nhận hộ hoặc lý do ngoại lệ ngoài giờ. |
+| StaffMobile | Quét QR hay tra BIB/CCCD đều mở khung đối chiếu có nút xem ảnh giấy tờ, bấm xác nhận từng người; phát kit trực tiếp cho VĐV; đã bỏ nhập thông tin nhận hộ. |
+| AdminWeb | Quét QR hay tra CCCD đều mở khung đối chiếu có nút xem ảnh giấy tờ, bấm xác nhận mới ghi. Check-in xong mới phát kit; không có form nhận hộ hoặc lý do ngoại lệ ngoài giờ. |
 
 Hai cấu hình nhận vé của WebAPI:
 
@@ -311,6 +317,7 @@ Tài liệu này chỉ mô tả cấu hình; không yêu cầu tự sửa `.env`
 10. Staff sai giải bị từ chối; preview không ghi có mặt; quét lặp giữ mốc đầu tiên; StaffMobile vé mới mất mạng không xếp hàng xác nhận.
 11. StaffMobile, AdminWeb và UserWeb không có cách xin ngoại lệ ngoài giờ. Phát kit chỉ sau check-in đã đồng bộ và trong giờ quy định; ngoài giờ bị từ chối kể cả gửi lý do hoặc dùng tài khoản BTC/Admin. Phát kit không tự ghi check-in.
 12. Sửa email/cấp lại đồng thời với accept, resend hoặc quét QR: không phục hồi link/QR cũ hay ghi đè chủ vé hiện tại.
+13. Email nhận vé đã có tài khoản đã xác thực: vé hiện trong «Đăng ký của tôi» của thành viên ngay sau thanh toán, không cần mở email. Tài khoản đã có vé khác trên cùng giải thì không gắn, vé giữ nguyên để BTC xử lý.
 
 Khi email không tới: xác định đang chờ **OTP** hay **link nhận vé**, kiểm tra đúng email đích, trạng thái đăng ký, thời hạn, các mốc hàng đợi/đã gửi, log worker và email sender, rồi kiểm tra SMTP và spam. Không đưa token, OTP hoặc thông tin SMTP bí mật vào log/chụp màn hình báo lỗi.
 
@@ -328,6 +335,7 @@ dotnet test tests/RaceDay.Modules.Event.IntegrationTests/RaceDay.Modules.Event.I
 | [EventModule.cs](../src/Modules/Event/RaceDay.Modules.Event.Api/EventModule.cs) | Routes, quyền endpoint, transaction khi tạo nhóm và retry ghi vé. |
 | [RegistrationGroupCommands.cs](../src/Modules/Event/RaceDay.Modules.Event.Application/Registrations/RegistrationGroupCommands.cs) | DTO, validation, tạo/hủy/đọc nhóm và tóm tắt thành viên. |
 | [PaymentCompletedEventHandler.cs](../src/Modules/Event/RaceDay.Modules.Event.Application/Registrations/PaymentCompletedEventHandler.cs) | Xử lý từng suất sau thanh toán, queue email, tự liên kết suất chính chủ. |
+| [TicketAutoClaim.cs](../src/Modules/Event/RaceDay.Modules.Event.Application/Registrations/TicketAutoClaim.cs) / [WaitingTicketClaimer.cs](../src/Modules/Event/RaceDay.Modules.Event.Infrastructure/Registrations/WaitingTicketClaimer.cs) | Gắn vé vào tài khoản có sẵn theo email nhận vé. |
 | [RegistrationAutoApproval.cs](../src/Modules/Event/RaceDay.Modules.Event.Application/Registrations/RegistrationAutoApproval.cs) | Điều kiện tự duyệt và cấp BIB. |
 | [TicketClaims.cs](../src/Modules/Event/RaceDay.Modules.Event.Infrastructure/Registrations/TicketClaims.cs) | Context, đăng ký theo lời mời, accept, resend, sửa email, khóa/cấp lại, cutover và worker email. |
 | [TicketClaimPolicy.cs](../src/Modules/Event/RaceDay.Modules.Event.Application/Registrations/TicketClaimPolicy.cs) | Cấu hình, chuẩn hóa email, thời hạn và chống trùng email. |

@@ -40,5 +40,8 @@ coverage/
 *.coverage
 *.coveragexml
 
+## Ảnh giấy tờ tùy thân khi chạy Storage__Provider=Local
+src/Hosts/RaceDay.Api/private-uploads/
+
 ## Local scratch (logs, smoke, temp scripts — do not push)
 _tmp_reports/

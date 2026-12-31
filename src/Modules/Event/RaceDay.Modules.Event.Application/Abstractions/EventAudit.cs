@@ -28,6 +28,7 @@ public static class EventAudit
     public const string PrizeReceivedConfirmed = "PrizeReceivedConfirmed";
     public const string PrizeNotReceivedReported = "PrizeNotReceivedReported";
     public const string EventCancelled = "EventCancelled";
+    public const string IdentityPhotoViewed = "IdentityPhotoViewed";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

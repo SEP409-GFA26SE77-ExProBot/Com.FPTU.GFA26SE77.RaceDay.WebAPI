@@ -77,6 +77,11 @@ public static class DependencyInjection
             AddPartitionedWindowPolicy(options, "staff-lookup", configuration.GetValue("RateLimiting:StaffLookupPermitPerMinute", 30), queueLimit: 0);
             // Auth & OTP endpoints (/iam/auth/*): chống brute-force mật khẩu / OTP từ Internet mà không nghẽn BFF.
             AddPartitionedWindowPolicy(options, "auth-strict", configuration.GetValue("RateLimiting:AuthPermitPerMinute", 60), queueLimit: 0);
+            // Trưởng nhóm tra tài khoản theo email: hạn chế dò email và thông tin của người khác.
+            AddPartitionedWindowPolicy(options, "member-lookup", configuration.GetValue("RateLimiting:MemberLookupPermitPerMinute", 20), queueLimit: 0, ResolveAccountPartitionKey);
+            // Ảnh giấy tờ tùy thân: tải lên tốn CPU để giải mã ảnh, xem ảnh là truy cập dữ liệu nhạy cảm.
+            AddPartitionedWindowPolicy(options, "identity-photo-upload", configuration.GetValue("RateLimiting:IdentityPhotoUploadPermitPerMinute", 10), queueLimit: 0, ResolveAccountPartitionKey);
+            AddPartitionedWindowPolicy(options, "identity-photo-view", configuration.GetValue("RateLimiting:IdentityPhotoViewPermitPerMinute", 30), queueLimit: 0, ResolveAccountPartitionKey);
         });
 
         return services;
@@ -125,11 +130,13 @@ public static class DependencyInjection
         RateLimiterOptions options,
         string policyName,
         int permitLimit,
-        int queueLimit)
+        int queueLimit,
+        Func<HttpContext, string>? partitionKey = null)
     {
+        var resolveKey = partitionKey ?? ResolveRateLimitPartitionKey;
         options.AddPolicy(policyName, httpContext =>
             RateLimitPartition.GetFixedWindowLimiter(
-                ResolveRateLimitPartitionKey(httpContext),
+                resolveKey(httpContext),
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = Math.Max(1, permitLimit),
@@ -138,6 +145,31 @@ public static class DependencyInjection
                     QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                     AutoReplenishment = true
                 }));
+    }
+
+    /// <summary>
+    /// Hạn mức theo tài khoản. Rate limiter chạy trước bước xác thực nên context.User còn trống, và mọi người dùng UserWeb
+    /// gọi tới từ cùng một địa chỉ IP, vì vậy phải đọc mã tài khoản trong JWT. Token giả chỉ được chia nhóm ở đây rồi bị
+    /// từ chối ở bước xác thực ngay sau đó.
+    /// </summary>
+    public static string ResolveAccountPartitionKey(HttpContext context)
+    {
+        const string scheme = "Bearer ";
+        var header = context.Request.Headers.Authorization.ToString();
+        if (context.User.Identity?.IsAuthenticated != true && header.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var subject = new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(header[scheme.Length..].Trim()).Subject;
+                if (!string.IsNullOrWhiteSpace(subject)) return $"user:{subject}";
+            }
+            catch (ArgumentException)
+            {
+                // Không phải JWT: dùng IP như bình thường, bước xác thực sẽ từ chối.
+            }
+        }
+
+        return ResolveRateLimitPartitionKey(context);
     }
 
     /// <summary>

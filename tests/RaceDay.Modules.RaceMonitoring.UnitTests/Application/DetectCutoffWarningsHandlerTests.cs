@@ -60,6 +60,20 @@ public class DetectCutoffWarningsHandlerTests
         await h.UnitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    public async Task DistanceOnTheNextDay_ChecksItsCutoffOnThatDay(int daysLater, int raised)
+    {
+        var h = new Harness { NowUtc = Now.AddDays(daysLater), DistanceStartDate = new DateOnly(2026, 11, 24) };
+        h.Passages.Add(new CheckpointFirstPassage(RunnerId, StartId, StartedAtUtc.AddDays(1)));
+
+        await h.RunAsync();
+
+        Assert.Equal(raised, h.Added.Count);
+        Assert.All(h.Added, w => Assert.Equal(Cp1CutoffUtc.AddDays(1), w.CutoffAtUtc));
+    }
+
     [Fact]
     public async Task PassedCheckpointLate_DoesNotRaise()
     {
@@ -213,6 +227,7 @@ public class DetectCutoffWarningsHandlerTests
         public List<CutoffWarningNotification> Published { get; } = [];
         public DateTime NowUtc { get; init; } = Now;
         public bool RequireStartEvidence { get; init; } = true;
+        public DateOnly? DistanceStartDate { get; init; }
 
         public CutoffWarning ActiveWarning()
         {
@@ -242,7 +257,8 @@ public class DetectCutoffWarningsHandlerTests
                             new EventCutoffCheckpoint(StartId, "Start", 0, 0, "Start", null),
                             new EventCutoffCheckpoint(Cp1Id, "CP1", 5, 1, "Cp", "07:00"),
                             new EventCutoffCheckpoint(Cp2Id, "CP2", 10, 2, "Cp", "08:00")
-                        ])
+                        ],
+                        DistanceStartDate)
                 ]);
             Schedule.ListRaceDayEventsAsync(Arg.Any<DateOnly>(), Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
                 .Returns([schedule]);

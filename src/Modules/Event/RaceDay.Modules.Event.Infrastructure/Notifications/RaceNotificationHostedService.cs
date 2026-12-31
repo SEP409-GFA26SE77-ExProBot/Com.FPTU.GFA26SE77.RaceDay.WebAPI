@@ -21,7 +21,7 @@ public sealed class RaceNotificationHostedService(
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
 
     private static readonly RaceEventStatus[] ActiveStatuses =
-        [RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed];
+        [RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed, RaceEventStatus.InProgress];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

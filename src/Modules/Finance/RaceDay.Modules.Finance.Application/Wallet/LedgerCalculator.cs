@@ -164,6 +164,7 @@ public static class LedgerCalculator
         "Rejected" => "rejected",
         "RegistrationOpen" => "registration-open",
         "Closed" => "closed",
+        "InProgress" => "in-progress",
         "Completed" => "completed",
         "Cancelled" => "cancelled",
         _ => status.ToLowerInvariant()

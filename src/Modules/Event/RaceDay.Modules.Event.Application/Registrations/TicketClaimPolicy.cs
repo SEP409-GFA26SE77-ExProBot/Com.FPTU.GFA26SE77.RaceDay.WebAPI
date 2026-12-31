@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
-using RaceDay.Shared.Application.Time;
 using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.Registrations;
@@ -27,10 +27,7 @@ public static class TicketClaimPolicy
     public static DateTime InvitationExpiry(RaceEvent race, EventDistance distance, DateTime now)
     {
         var expires = now.AddHours(48);
-        var start = distance.StartAt ?? race.StartTime;
-        if (start is null) return expires;
-        var deadline = RaceLocalTime.ToUtc(race.EventDate, start.Value);
-        return deadline < expires ? deadline : expires;
+        return DistanceSchedule.StartUtc(race, distance) is { } start && start < expires ? start : expires;
     }
 
     public static string Normalize(string email) => email.Trim().ToLowerInvariant();

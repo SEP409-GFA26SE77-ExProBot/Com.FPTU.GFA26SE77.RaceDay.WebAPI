@@ -20,7 +20,11 @@ public sealed record ReplaceDistanceInput(
     /// <summary>Mã chip BXH (3KM, HM…). Null → suy từ km hoặc giữ type cũ.</summary>
     string? Type = null,
     /// <summary>Id cự ly hiện có — gửi kèm khi sửa để giữ map/staff/reg.</summary>
-    Guid? Id = null);
+    Guid? Id = null,
+    /// <summary>Ngày xuất phát riêng của cự ly. Null = theo ngày của giải.</summary>
+    DateOnly? StartDate = null,
+    /// <summary>Ngày cut-off riêng. Null = cùng ngày xuất phát.</summary>
+    DateOnly? EndDate = null);
 
 public sealed record ReplaceEventDistancesCommand(
     Guid EventId,
@@ -35,7 +39,8 @@ public sealed class ReplaceDistanceInputValidator : AbstractValidator<ReplaceDis
         RuleFor(x => x.DistanceKm).InclusiveBetween(0.1, 500);
         RuleFor(x => x.Capacity).InclusiveBetween(1, 500_000);
         RuleFor(x => x.BasePrice).GreaterThanOrEqualTo(0).LessThanOrEqualTo(100_000_000);
-        When(x => x.StartAt.HasValue && x.EndAt.HasValue, () =>
+        // Có ngày cut-off riêng thì RaceEvent.AssertCanReplaceDistances kiểm tra cả ngày lẫn giờ.
+        When(x => x.StartAt.HasValue && x.EndAt.HasValue && x.EndDate is null, () =>
             RuleFor(x => x).Must(x => EventDistance.IsCutoffValid(x.StartAt, x.EndAt))
                 .WithMessage(EventDistance.CutoffTooEarlyMessage));
     }
@@ -71,34 +76,19 @@ public sealed class ReplaceEventDistancesCommandHandler(
         var distances = new List<EventDistance>(request.Distances.Count);
 
         var existingById = race.Distances.ToDictionary(x => x.Id);
+        var bibRanges = new List<(EventDistance Distance, string? Prefix, int RangeStart)>();
 
         foreach (var d in request.Distances)
         {
-            string? color = null;
-            string? previousType = null;
-            string? bibPrefix = null;
-            int? bibStart = null;
-            int? bibEnd = null;
-            if (d.Id is Guid keepId && existingById.TryGetValue(keepId, out var existing))
-            {
-                color = existing.Color;
-                previousType = existing.Type;
-                bibPrefix = existing.BibPrefix;
-                bibStart = existing.BibRangeStart;
-                bibEnd = existing.BibRangeEnd;
-
-                // Fail early nếu capacity lệch dải BIB đã lưu (Persist cũng check trong UpdateDetails).
-                if (existing.HasBibRange && d.Capacity != existing.BibRangeSize)
-                {
-                    throw new DomainException(
-                        $"Sức chứa cự ly «{existing.Name}» ({d.Capacity}) phải khớp dải BIB ({existing.BibRangeSize} số). " +
-                        "Hãy sửa Cấu hình BIB cho khớp trước.");
-                }
-            }
+            var existing = d.Id is Guid keepId ? existingById.GetValueOrDefault(keepId) : null;
 
             var type = !string.IsNullOrWhiteSpace(d.Type)
                 ? DistanceLeaderboardTypes.Normalize(d.Type, d.DistanceKm)
-                : DistanceLeaderboardTypes.Normalize(previousType, d.DistanceKm);
+                : DistanceLeaderboardTypes.Normalize(existing?.Type, d.DistanceKm);
+
+            // Trùng ngày giải thì không lưu ngày riêng, để cự ly đi theo khi BTC đổi ngày giải.
+            var startDate = d.StartDate == race.EventDate ? null : d.StartDate;
+            var endDate = d.EndAt is null || d.EndDate == (startDate ?? race.EventDate) ? null : d.EndDate;
 
             var entity = EventDistance.Create(
                 race.Id,
@@ -106,12 +96,14 @@ public sealed class ReplaceEventDistancesCommandHandler(
                 d.DistanceKm,
                 d.Capacity,
                 d.BasePrice,
-                color,
+                existing?.Color,
                 type,
                 routeGeometryJson: null,
                 checkpoints: null,
                 d.StartAt,
-                d.EndAt);
+                d.EndAt,
+                startDate,
+                endDate);
 
             if (d.Id is Guid idToKeep)
             {
@@ -127,10 +119,9 @@ public sealed class ReplaceEventDistancesCommandHandler(
                 }
 
                 SetEntityId(entity, idToKeep);
-                // Giữ bib trên entity mới (phòng path Add); Persist UpdateDetails cũng giữ cột bib.
-                if (bibStart is not null && bibEnd is not null)
+                if (existing is { HasBibRange: true })
                 {
-                    entity.RestoreBibConfig(bibPrefix, bibStart, bibEnd);
+                    bibRanges.Add((entity, existing.BibPrefix, existing.BibRangeStart!.Value));
                 }
             }
 
@@ -138,6 +129,7 @@ public sealed class ReplaceEventDistancesCommandHandler(
         }
 
         race.AssertCanReplaceDistances(distances);
+        RaceEvent.FitBibRanges(bibRanges);
 
         var pricingJson = request.TicketPricing is null
             ? null

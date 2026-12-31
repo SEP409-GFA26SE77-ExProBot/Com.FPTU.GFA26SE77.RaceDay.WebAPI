@@ -10,13 +10,13 @@ namespace RaceDay.Modules.Event.Infrastructure.Packages;
 
 /// <summary>
 /// Định kỳ mở/đóng ĐK theo <see cref="RaceEvent.RegistrationOpensAtUtc"/> /
-/// <see cref="RaceEvent.RegistrationClosesAtUtc"/>.
+/// <see cref="RaceEvent.RegistrationClosesAtUtc"/>, và chuyển giải đã đóng ĐK sang đang chạy khi tới giờ xuất phát.
 /// </summary>
 public sealed class RegistrationWindowHostedService(
     IServiceScopeFactory scopeFactory,
     ILogger<RegistrationWindowHostedService> logger) : BackgroundService
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -83,6 +83,17 @@ public sealed class RegistrationWindowHostedService(
                         && e.RegistrationClosesAtUtc <= utcNow)
             .ToListAsync(ct);
 
+        // Chỉ xét giải của hôm nay và hôm qua (UTC lệch tối đa 1 ngày so với giờ Việt Nam); TryStartRace kiểm tra giờ thật.
+        var today = DateOnly.FromDateTime(utcNow);
+        var (fromDate, toDate) = (today.AddDays(-1), today.AddDays(1));
+        var toStart = await db.RaceEvents
+            .Include(e => e.Distances)
+            .Where(e => e.Status == RaceEventStatus.Closed
+                        && (e.EndDate ?? e.EventDate) >= fromDate
+                        && e.EventDate <= toDate)
+            .ToListAsync(ct);
+        var started = toStart.Count(race => race.TryStartRace(utcNow));
+
         var openedEvents = new List<RaceEvent>();
         var closedEvents = new List<RaceEvent>();
         foreach (var race in toOpen)
@@ -97,7 +108,7 @@ public sealed class RegistrationWindowHostedService(
                 closedEvents.Add(race);
         }
 
-        if (openedEvents.Count + closedEvents.Count > 0)
+        if (openedEvents.Count + closedEvents.Count + started > 0)
         {
             await db.SaveChangesAsync(ct);
             if (notifier is not null)

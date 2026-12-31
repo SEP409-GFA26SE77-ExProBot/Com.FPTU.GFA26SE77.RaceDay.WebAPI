@@ -4,6 +4,7 @@ using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.RaceMonitoring.Contracts.CheckpointScans;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Messaging;
 
@@ -40,7 +41,9 @@ public class EventAuditTests
     [InlineData(false, "ResultsUnpublished")]
     public async Task PublishToggle_IsAudited_AfterSave(bool publish, string action)
     {
-        await new SetDistanceResultsPublishedCommandHandler(_events, _registrations, _prizes, _awards, _uow, _user, _bus)
+        var closeOut = new DistanceCloseOut(Substitute.For<IRaceStatusChangeRepository>(), Substitute.For<IStartScanExistsQuery>());
+        await new SetDistanceResultsPublishedCommandHandler(
+                _events, _registrations, _prizes, _awards, _uow, _user, _bus, closeOut)
             .Handle(new SetDistanceResultsPublishedCommand(_race.Id, _distance.Id, publish), default);
 
         Received.InOrder(() =>

@@ -1,6 +1,7 @@
 using MediatR;
 using RaceDay.Modules.Event.Application.Abstractions;
 using RaceDay.Modules.Event.Domain.Events;
+using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -14,7 +15,8 @@ public sealed class ActivateTicketCommandHandler(
     IEventRegistrationRepository registrations,
     ICurrentUserAccessor currentUser,
     IEventUnitOfWork unitOfWork,
-    ISender sender) : IRequestHandler<ActivateTicketCommand, RegistrationDto>
+    ISender sender,
+    IProfileCompletenessQuery? profiles = null) : IRequestHandler<ActivateTicketCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(ActivateTicketCommand request, CancellationToken cancellationToken)
     {
@@ -32,7 +34,20 @@ public sealed class ActivateTicketCommandHandler(
             throw new DomainException("Giải đã hủy, không thể check-in.");
         }
 
-        if (reg.ActivateTicket(userId, DateTime.UtcNow))
+        // Thành viên được đăng ký hộ và vé mua trước khi có quy định này bổ sung hồ sơ ở bước này.
+        // Vé đã có QR thì không chặn lại, để VĐV mở được mã tại quầy.
+        if (reg.CanActivateTicket)
+        {
+            await ProfileCompletenessGuard.EnsureAsync(profiles, userId, "lấy mã QR check-in", cancellationToken);
+        }
+
+        var now = DateTime.UtcNow;
+        if (reg.CanActivateTicket && reg.CheckedInAtUtc is null)
+        {
+            race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId)?.EnsureCheckInOpen(now);
+        }
+
+        if (reg.ActivateTicket(userId, now))
         {
             registrations.Update(reg);
             await unitOfWork.SaveChangesAsync(cancellationToken);

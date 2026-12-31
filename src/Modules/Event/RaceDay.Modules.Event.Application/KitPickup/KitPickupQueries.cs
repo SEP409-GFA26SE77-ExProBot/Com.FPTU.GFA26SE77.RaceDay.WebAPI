@@ -9,8 +9,23 @@ using RaceDay.Shared.Domain.Exceptions;
 
 namespace RaceDay.Modules.Event.Application.KitPickup;
 
-/// <param name="OpensAtUtc">Effective window (configured or default). Null when the event has no start time.</param>
+/// <param name="OpensAtUtc">Effective window of this distance: its own, else the common one, else the default before its start.</param>
+/// <param name="ConfiguredOpensAt">Own window saved for the distance ("yyyy-MM-ddTHH:mm", Vietnam time); null = follows the common window.</param>
+/// <param name="StartedAtUtc">When the organizer pressed «Xuất phát = bây giờ»; the distance takes no check-in from then on.</param>
+public sealed record DistanceCheckInWindowDto(
+    Guid DistanceId,
+    string Name,
+    DateTime? OpensAtUtc,
+    DateTime? ClosesAtUtc,
+    string? OpensAtLocal,
+    string? ClosesAtLocal,
+    string? ConfiguredOpensAt,
+    string? ConfiguredClosesAt,
+    DateTime? StartedAtUtc);
+
+/// <param name="OpensAtUtc">Effective common window (configured or default). Null when the event has no start time.</param>
 /// <param name="ConfiguredOpensAt">What the organizer saved ("yyyy-MM-ddTHH:mm", Vietnam time); null = default.</param>
+/// <param name="Distances">The window that runners of each distance follow.</param>
 public sealed record KitPickupInfoDto(
     DateTime? OpensAtUtc,
     DateTime? ClosesAtUtc,
@@ -19,7 +34,8 @@ public sealed record KitPickupInfoDto(
     string? Location,
     bool IsDefault,
     string? ConfiguredOpensAt,
-    string? ConfiguredClosesAt);
+    string? ConfiguredClosesAt,
+    IReadOnlyList<DistanceCheckInWindowDto> Distances);
 
 /// <summary>Organizer of the event, Admin or active staff of the event.</summary>
 public sealed record GetKitPickupQuery(Guid EventId) : IRequest<KitPickupInfoDto>;
@@ -56,12 +72,31 @@ public sealed class GetKitPickupQueryHandler(
             KitPickupPolicy.ToLocalText(window.ClosesAtUtc),
             window.Location,
             window.IsDefault,
-            race.KitPickupOpensAt?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture),
-            race.KitPickupClosesAt?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture));
+            ToFormText(race.KitPickupOpensAt),
+            ToFormText(race.KitPickupClosesAt),
+            race.Distances.OrderBy(d => d.DistanceKm).Select(d => Describe(race, d)).ToList());
     }
+
+    private static DistanceCheckInWindowDto Describe(RaceEvent race, EventDistance distance)
+    {
+        var window = KitPickupPolicy.Resolve(race, distance);
+        return new DistanceCheckInWindowDto(
+            distance.Id,
+            distance.Name,
+            window.OpensAtUtc,
+            window.ClosesAtUtc,
+            KitPickupPolicy.ToLocalText(window.OpensAtUtc),
+            KitPickupPolicy.ToLocalText(window.ClosesAtUtc),
+            ToFormText(distance.CheckInOpensAt),
+            ToFormText(distance.CheckInClosesAt),
+            distance.StartedAtUtc);
+    }
+
+    private static string? ToFormText(DateTime? local)
+        => local?.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture);
 }
 
-public sealed record OpenSimulationRunnerCheckInCommand(Guid EventId) : IRequest<KitPickupInfoDto>;
+public sealed record OpenSimulationRunnerCheckInCommand(Guid EventId, Guid DistanceId) : IRequest<KitPickupInfoDto>;
 
 public sealed class OpenSimulationRunnerCheckInCommandHandler(
     IRaceEventRepository events,
@@ -85,15 +120,22 @@ public sealed class OpenSimulationRunnerCheckInCommandHandler(
         var now = clock.GetUtcNow().UtcDateTime;
         var localNow = TimeZoneInfo.ConvertTimeFromUtc(now, RaceLocalTime.Zone);
         var opens = localNow.AddTicks(-(localNow.Ticks % TimeSpan.TicksPerMinute));
-        race.SetKitPickup(opens, opens.AddHours(1), race.KitPickupLocation);
+        race.OpenDistanceCheckIn(request.DistanceId, opens, opens.AddHours(1));
+        race.CloseRegistrationForRaceDay(now);
+        race.TryStartRace(now);
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return GetKitPickupQueryHandler.Describe(race);
     }
 }
 
+/// <param name="OpensAt">"yyyy-MM-ddTHH:mm" Vietnam time; null together with ClosesAt = the distance follows the common window.</param>
+public sealed record DistanceCheckInWindowInput(Guid DistanceId, string? OpensAt, string? ClosesAt);
+
 /// <param name="OpensAt">"yyyy-MM-ddTHH:mm" Vietnam time; null together with ClosesAt = default window.</param>
-public sealed record UpdateKitPickupRequest(string? OpensAt, string? ClosesAt, string? Location);
+/// <param name="Distances">Own windows to save. A distance that is not listed keeps its current one.</param>
+public sealed record UpdateKitPickupRequest(
+    string? OpensAt, string? ClosesAt, string? Location, IReadOnlyList<DistanceCheckInWindowInput>? Distances = null);
 
 public sealed record UpdateKitPickupCommand(Guid EventId, UpdateKitPickupRequest Body) : IRequest<KitPickupInfoDto>;
 
@@ -116,6 +158,11 @@ public sealed class UpdateKitPickupCommandHandler(
         }
 
         race.SetKitPickup(Parse(request.Body.OpensAt), Parse(request.Body.ClosesAt), request.Body.Location);
+        foreach (var own in request.Body.Distances ?? [])
+        {
+            race.SetDistanceCheckInWindow(own.DistanceId, Parse(own.OpensAt), Parse(own.ClosesAt));
+        }
+
         events.Update(race);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return await sender.Send(new GetKitPickupQuery(request.EventId), cancellationToken);
@@ -129,6 +176,6 @@ public sealed class UpdateKitPickupCommandHandler(
             return DateTime.SpecifyKind(parsed, DateTimeKind.Unspecified);
         }
 
-        throw new DomainException("Giờ nhận kit phải có dạng yyyy-MM-ddTHH:mm (giờ Việt Nam).");
+        throw new DomainException("Giờ check-in và nhận kit phải có dạng yyyy-MM-ddTHH:mm (giờ Việt Nam).");
     }
 }

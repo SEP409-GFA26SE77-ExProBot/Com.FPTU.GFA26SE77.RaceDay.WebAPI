@@ -36,6 +36,7 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
             .Where(x => x.Status == RaceEventStatus.Approved
                         || x.Status == RaceEventStatus.RegistrationOpen
                         || x.Status == RaceEventStatus.Closed
+                        || x.Status == RaceEventStatus.InProgress
                         || x.Status == RaceEventStatus.Completed)
             .OrderBy(x => x.EventDate)
             .ToListAsync(cancellationToken);
@@ -48,6 +49,7 @@ public sealed class RaceEventRepository(EventDbContext db) : IRaceEventRepositor
             .Where(x => x.Status == RaceEventStatus.Approved
                         || x.Status == RaceEventStatus.RegistrationOpen
                         || x.Status == RaceEventStatus.Closed
+                        || x.Status == RaceEventStatus.InProgress
                         || x.Status == RaceEventStatus.Completed)
             .Where(x => excludeOrganizerUserId == null || x.OrganizerUserId != excludeOrganizerUserId)
             .OrderBy(x => x.EventDate)
@@ -212,8 +214,11 @@ public async Task PersistDistanceReplaceAsync(
                 incoming.Price,
                 incoming.StartAt,
                 incoming.EndAt,
+                incoming.StartDate,
+                incoming.EndDate,
                 incoming.Type,
                 incoming.Color);
+            current.RestoreBibConfig(incoming.BibPrefix, incoming.BibRangeStart, incoming.BibRangeEnd);
         }
         else
         {
@@ -370,6 +375,17 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
                         && x.Status != RegistrationStatus.Rejected)
             .ToListAsync(cancellationToken);
     }
+
+    public async Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndEmailAsync(
+        Guid eventId,
+        string normalizedEmail,
+        CancellationToken cancellationToken = default)
+        => await db.Registrations
+            .Where(x => x.EventId == eventId
+                        && (x.RecipientEmailNormalized ?? x.Email) == normalizedEmail
+                        && x.Status != RegistrationStatus.Cancelled
+                        && x.Status != RegistrationStatus.Rejected)
+            .ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default)
         => await db.Registrations
@@ -647,8 +663,10 @@ public sealed class EventStaffMemberRepository(EventDbContext db) : IEventStaffM
                     race.Status,
                     race.EventDate,
                     race.EndDate,
-                    // Giờ xuất phát sớm nhất của các cự ly, không có thì StartTime của giải (như RaceEvent.EarliestStartTime).
-                    StartTime = db.Distances.Where(d => d.EventId == race.Id).Min(d => d.StartAt) ?? race.StartTime
+                    // Giờ xuất phát sớm nhất trong ngày giải của các cự ly, không có thì StartTime của giải.
+                    StartTime = db.Distances
+                        .Where(d => d.EventId == race.Id && (d.StartDate ?? race.EventDate) == race.EventDate)
+                        .Min(d => d.StartAt) ?? race.StartTime
                 })
             .ToListAsync(cancellationToken);
         return rows
@@ -677,8 +695,10 @@ public sealed class EventStaffMemberRepository(EventDbContext db) : IEventStaffM
                     race.Status,
                     race.EventDate,
                     race.EndDate,
-                    // Giờ xuất phát sớm nhất của các cự ly, không có thì StartTime của giải (như RaceEvent.EarliestStartTime).
-                    StartTime = db.Distances.Where(d => d.EventId == race.Id).Min(d => d.StartAt) ?? race.StartTime
+                    // Giờ xuất phát sớm nhất trong ngày giải của các cự ly, không có thì StartTime của giải.
+                    StartTime = db.Distances
+                        .Where(d => d.EventId == race.Id && (d.StartDate ?? race.EventDate) == race.EventDate)
+                        .Min(d => d.StartAt) ?? race.StartTime
                 })
             .ToListAsync(cancellationToken);
         return rows

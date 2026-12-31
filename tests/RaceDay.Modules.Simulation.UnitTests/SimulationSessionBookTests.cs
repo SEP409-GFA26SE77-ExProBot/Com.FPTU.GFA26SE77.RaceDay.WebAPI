@@ -170,6 +170,32 @@ public class SimulationSessionBookTests
     }
 
     [Fact]
+    public async Task Commit_names_every_runner_who_started_even_without_a_result()
+    {
+        var (book, _, gateway) = NewBook();
+        var created = await book.CreateAsync(_eventId, _distanceId, null, 3);
+        await book.StartAsync(created.RunId);
+        await book.DnfAsync(created.RunId, _b);
+        for (var i = 0; i < 200 && book.SnapshotOf(created.RunId)!.Phase != "Finished"; i++)
+        {
+            await book.AdvanceRunningAsync(60, CancellationToken.None);
+        }
+
+        SimulationCommitCommand? sent = null;
+        gateway.Handler = command =>
+        {
+            sent = command;
+            return Task.FromResult(new SimulationCommitBatch(true, null, command.Drafts.Select(draft =>
+                new SimulationCommitItemResult(draft.RegistrationId, SimulationCommitOutcomes.CommittedThisRun, null, 1)).ToList()));
+        };
+        await book.CommitAsync(created.RunId);
+
+        Assert.DoesNotContain(sent!.Drafts, draft => draft.RegistrationId == _b);
+        Assert.Contains(_a, sent.StartedRegistrationIds!);
+        Assert.Contains(_b, sent.StartedRegistrationIds!);
+    }
+
+    [Fact]
     public async Task Two_commits_do_not_run_the_port_together()
     {
         var (book, _, gateway) = NewBook();

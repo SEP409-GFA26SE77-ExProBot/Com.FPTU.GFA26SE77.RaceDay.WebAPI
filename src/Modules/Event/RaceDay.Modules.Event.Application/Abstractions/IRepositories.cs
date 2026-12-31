@@ -83,6 +83,11 @@ public interface IEventRegistrationRepository
         Guid eventId,
         IReadOnlyCollection<string> normalizedIdNumbers,
         CancellationToken cancellationToken = default);
+    /// <summary>Đơn còn hiệu lực trên giải gửi vé về email này (đã chuẩn hoá) — gồm cả đơn đăng ký hộ.</summary>
+    Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndEmailAsync(
+        Guid eventId,
+        string normalizedEmail,
+        CancellationToken cancellationToken = default);
     Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default);
     /// <summary>Cấp BIB tiếp theo theo dải của cự ly đăng ký (số 4 chữ số).</summary>
     Task<string> NextBibNumberAsync(

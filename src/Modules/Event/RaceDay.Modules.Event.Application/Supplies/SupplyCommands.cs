@@ -68,8 +68,9 @@ public sealed class ReplaceEventSuppliesCommandHandler(
         ReplaceEventSuppliesCommand request,
         CancellationToken cancellationToken)
     {
-        await ListEventStaffQueryHandler.EnsureOrganizerAsync(
+        var race = await ListEventStaffQueryHandler.EnsureOrganizerAsync(
             events, currentUser, request.EventId, cancellationToken);
+        race.AssertCanEditSupplies();
 
         await supplies.RemoveAllForEventAsync(request.EventId, cancellationToken);
 
@@ -121,8 +122,9 @@ public sealed class AddEventSupplyCommandHandler(
         AddEventSupplyCommand request,
         CancellationToken cancellationToken)
     {
-        await ListEventStaffQueryHandler.EnsureOrganizerAsync(
+        var race = await ListEventStaffQueryHandler.EnsureOrganizerAsync(
             events, currentUser, request.EventId, cancellationToken);
+        race.AssertCanEditSupplies();
 
         var existing = await supplies.ListByEventAsync(request.EventId, cancellationToken);
         if (existing.Count >= EventSupplyItem.MaxItemsPerEvent)
@@ -155,8 +157,9 @@ public sealed class DeleteEventSupplyCommandHandler(
 {
     public async Task Handle(DeleteEventSupplyCommand request, CancellationToken cancellationToken)
     {
-        await ListEventStaffQueryHandler.EnsureOrganizerAsync(
+        var race = await ListEventStaffQueryHandler.EnsureOrganizerAsync(
             events, currentUser, request.EventId, cancellationToken);
+        race.AssertCanEditSupplies();
 
         var item = await supplies.GetByIdAsync(request.SupplyId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy vật phẩm.");

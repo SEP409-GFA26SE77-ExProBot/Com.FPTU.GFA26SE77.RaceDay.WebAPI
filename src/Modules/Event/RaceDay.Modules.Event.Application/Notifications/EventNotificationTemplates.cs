@@ -249,7 +249,7 @@ internal static class EventNotificationTemplates
             Thời gian nhận Kit: {openText} → {closeText}
             Địa điểm: {locationText}
 
-            Vui lòng mang theo CCCD/CMND. Tại quầy, mở vé trong «Đăng ký của tôi» và bấm «Tôi muốn check-in»
+            Vui lòng mang theo CCCD hoặc hộ chiếu. Tại quầy, mở vé trong «Đăng ký của tôi» và bấm «Tôi muốn check-in»
             để hiện mã QR cho nhân viên quét.
             """;
 
@@ -296,6 +296,7 @@ internal static class EventNotificationTemplates
         EventDistance distance,
         TimeOnly startTime)
     {
+        var startDate = distance.StartsOn(race.EventDate);
         var checkInTime = startTime.AddMinutes(-90).ToString("HH:mm");
         var subject = $"[RaceDay] Ngày mai xuất phát! BIB {reg.BibNumber} · {race.Name}";
         var plain =
@@ -303,7 +304,7 @@ internal static class EventNotificationTemplates
             RaceDay — Hẹn gặp bạn ngày mai trên đường chạy!
 
             Xin chào {reg.FullName},
-            Giải «{race.Name}» sẽ diễn ra vào ngày mai ({race.EventDate:dd/MM/yyyy}).
+            Giải «{race.Name}» sẽ diễn ra vào ngày mai ({startDate:dd/MM/yyyy}).
 
             Số BIB: {reg.BibNumber}
             Cự ly: {distance.Name} ({distance.DistanceKm} km)
@@ -323,7 +324,7 @@ internal static class EventNotificationTemplates
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #fed7aa;border-radius:12px;overflow:hidden;background:#fff7ed;">
               {Row("Số BIB", reg.BibNumber ?? "—")}
               {Row("Cự ly", $"{distance.Name} ({distance.DistanceKm} km)")}
-              {Row("Ngày thi đấu", race.EventDate.ToString("dddd, dd/MM/yyyy", Vi))}
+              {Row("Ngày thi đấu", startDate.ToString("dddd, dd/MM/yyyy", Vi))}
               {Row("Giờ xuất phát", $"{startTime:HH:mm} (có mặt trước {checkInTime})")}
               {Row("Địa điểm", race.Location)}
             </table>
@@ -349,7 +350,7 @@ internal static class EventNotificationTemplates
     public static EmailMessage DayBeforeOrganizerEmail(RaceEvent race, string toEmail, int confirmedCount)
     {
         var subject = $"[RaceDay BTC] Ngày mai khai mạc «{race.Name}» ({confirmedCount} VĐV đã xác nhận)";
-        var startStr = (race.EarliestStartTime ?? race.StartTime)?.ToString("HH:mm") ?? "theo lịch cự ly";
+        var startStr = race.EarliestStart?.ToString("HH:mm") ?? "theo lịch cự ly";
         var plain =
             $"""
             RaceDay BTC — Nhắc vận hành trước ngày đua (T-1)

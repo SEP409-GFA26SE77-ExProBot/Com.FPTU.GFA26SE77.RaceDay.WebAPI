@@ -6,7 +6,10 @@ namespace RaceDay.Modules.Event.Contracts.Events;
 /// </summary>
 public interface IEventCutoffScheduleQuery
 {
-    /// <summary>Events whose race day falls in [fromDate, toDate] and that are not draft, rejected, cancelled or suspended.</summary>
+    /// <summary>
+    /// Events whose race day, or the start day of one of their distances, falls in [fromDate, toDate] and that are not draft,
+    /// rejected, cancelled or suspended.
+    /// </summary>
     Task<IReadOnlyList<EventCutoffSchedule>> ListRaceDayEventsAsync(
         DateOnly fromDate,
         DateOnly toDate,
@@ -31,11 +34,13 @@ public sealed record EventCutoffSchedule(
     IReadOnlyList<EventCutoffDistance> Distances,
     TimeOnly? EventStartTime = null);
 
+/// <param name="StartDate">Own start day (Vietnam); null = the distance starts on the event day.</param>
 public sealed record EventCutoffDistance(
     Guid DistanceId,
     string Name,
     TimeOnly? StartAt,
-    IReadOnlyList<EventCutoffCheckpoint> Checkpoints);
+    IReadOnlyList<EventCutoffCheckpoint> Checkpoints,
+    DateOnly? StartDate = null);
 
 /// <summary>Cutoff is the raw organizer value, usually "HH:mm" local time on race day.</summary>
 /// <param name="ExternalId">Map course checkpoint id (what GPS matching uses); null for checkpoints not drawn on the map.</param>
@@ -70,6 +75,16 @@ public interface IBroomDnfWriter
         Guid actorUserId,
         DateTime nowUtc,
         CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Event-side end of a distance: the broom wagon reached the finish, so nobody is on course any more. Confirmed runners left
+/// without a result become DNF (started) or DNS (never started). The event becomes Completed once every distance with
+/// runners has ended. Safe to call again.
+/// </summary>
+public interface IDistanceFinisher
+{
+    Task FinishAsync(Guid eventId, Guid distanceId, CancellationToken cancellationToken = default);
 }
 
 public sealed record BroomDnfResult(Guid RegistrationId, string BibNumber);

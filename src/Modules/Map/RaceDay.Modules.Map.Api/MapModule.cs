@@ -66,7 +66,7 @@ public static class MapModule
             CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpsertCourseCommand(eventId, distanceId, body), ct)))
             .RequireAuthorization(AuthPolicies.PublicUser)
-            .WithSummary("Lưu course (upsert) — chỉ organizer của giải hoặc Admin");
+            .WithSummary("Lưu course (upsert) — chỉ organizer của giải hoặc Admin, khi giải còn nháp hoặc bị từ chối");
 
         api.MapGet("/events/{eventId:guid}/courses/ready", async (
             Guid eventId,
