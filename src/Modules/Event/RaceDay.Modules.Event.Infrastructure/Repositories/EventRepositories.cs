@@ -376,6 +376,17 @@ public sealed class EventRegistrationRepository(EventDbContext db) : IEventRegis
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<EventRegistration>> ListActiveByEventAndEmailAsync(
+        Guid eventId,
+        string normalizedEmail,
+        CancellationToken cancellationToken = default)
+        => await db.Registrations
+            .Where(x => x.EventId == eventId
+                        && (x.RecipientEmailNormalized ?? x.Email) == normalizedEmail
+                        && x.Status != RegistrationStatus.Cancelled
+                        && x.Status != RegistrationStatus.Rejected)
+            .ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<EventRegistration>> ListByGroupAsync(Guid groupId, CancellationToken cancellationToken = default)
         => await db.Registrations
             .Where(x => x.GroupId == groupId)

@@ -55,7 +55,7 @@ public sealed class UpdateUserCommandValidator : AbstractValidator<UpdateUserCom
         RuleFor(x => x.ContactEmail).EmailAddress().When(x => !string.IsNullOrWhiteSpace(x.ContactEmail));
         RuleFor(x => x.Gender).IsInEnum();
         RuleFor(x => x.Status).IsInEnum();
-        RuleFor(x => x.IdNumber).MaximumLength(30).OptionalIdNumber();
+        RuleFor(x => x.IdNumber).MaximumLength(30).OptionalIdNumberFormat();
     }
 }
 
@@ -63,7 +63,8 @@ public sealed class UpdateUserCommandHandler(
     IUserRepository users,
     IRoleRepository roles,
     IUnitOfWork unitOfWork,
-    IEventBus eventBus) : IRequestHandler<UpdateUserCommand>
+    IEventBus eventBus,
+    IIdentityPhotoRepository? photos = null) : IRequestHandler<UpdateUserCommand>
 {
     public async Task Handle(UpdateUserCommand request, CancellationToken cancellationToken)
     {
@@ -84,6 +85,9 @@ public sealed class UpdateUserCommandHandler(
 
             user.ChangeUsername(normalizedUsername);
         }
+
+        ProfileCompleteness.EnsureIdNumberAllowed(user,
+            photos is null ? null : await photos.GetAsync(user.Id, cancellationToken), request.IdNumber);
 
         // ── Thay InputRules.NormalizeIdNumber bằng xử lý trực tiếp ──
         var normalizedIdNumber = request.IdNumber is null

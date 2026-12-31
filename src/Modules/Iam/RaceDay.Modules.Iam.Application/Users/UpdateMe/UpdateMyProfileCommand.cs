@@ -1,5 +1,6 @@
 using FluentValidation;
 using MediatR;
+using Microsoft.Extensions.Configuration;
 using RaceDay.Modules.Iam.Application.Abstractions;
 using RaceDay.Modules.Iam.Application.Users;
 using RaceDay.Modules.Iam.Contracts.Events;
@@ -35,7 +36,7 @@ public sealed class UpdateMyProfileCommandValidator : AbstractValidator<UpdateMy
             .When(x => !string.IsNullOrWhiteSpace(x.AvatarUrl));
         RuleFor(x => x.IdNumber)
             .MaximumLength(30)
-            .OptionalIdNumber();
+            .OptionalIdNumberFormat();
     }
 }
 
@@ -44,7 +45,9 @@ public sealed class UpdateMyProfileCommandHandler(
     IUserRepository users,
     IRoleRepository roles,
     IUnitOfWork unitOfWork,
-    IEventBus eventBus) : IRequestHandler<UpdateMyProfileCommand, UserDto>
+    IEventBus eventBus,
+    IIdentityPhotoRepository? photos = null,
+    IConfiguration? configuration = null) : IRequestHandler<UpdateMyProfileCommand, UserDto>
 {
     public async Task<UserDto> Handle(UpdateMyProfileCommand request, CancellationToken cancellationToken)
     {
@@ -61,6 +64,9 @@ public sealed class UpdateMyProfileCommandHandler(
         {
             phone = null;
         }
+
+        var photo = photos is null ? null : await photos.GetAsync(userId, cancellationToken);
+        ProfileCompleteness.EnsureIdNumberAllowed(user, photo, request.IdNumber);
 
         // ── Thay InputRules.NormalizeIdNumber bằng xử lý trực tiếp ──
         var normalizedIdNumber = request.IdNumber is null
@@ -90,6 +96,6 @@ public sealed class UpdateMyProfileCommandHandler(
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         var role = await roles.GetByIdAsync(user.RoleId, cancellationToken);
-        return UserDtoMapper.ToDto(user, role?.RoleName);
+        return UserDtoMapper.ToOwnDto(user, role?.RoleName, photo, ProfileCompleteness.IsRequired(configuration));
     }
 }

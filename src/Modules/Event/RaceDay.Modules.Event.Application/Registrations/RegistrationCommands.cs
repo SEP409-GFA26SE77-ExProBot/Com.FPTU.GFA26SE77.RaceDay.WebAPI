@@ -10,6 +10,7 @@ using RaceDay.Modules.Event.Application.Prizes;
 using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Iam.Contracts.Notifications;
+using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Shared.Application.Abstractions;
@@ -219,7 +220,7 @@ public sealed class CreateRegistrationCommandValidator : AbstractValidator<Creat
         RuleFor(x => x.Phone).NotEmpty().MaximumLength(20).VietnamPhone();
         RuleFor(x => x.DateOfBirth).DateOfBirth();
         RuleFor(x => x.Gender).MaximumLength(20).OptionalGenderLabel();
-        RuleFor(x => x.IdNumber).MaximumLength(30).OptionalIdNumber();
+        RuleFor(x => x.IdNumber).MaximumLength(30).OptionalIdNumberFormat();
         RuleFor(x => x.HeightCm).OptionalHeightCm();
         RuleFor(x => x.WeightKg).OptionalWeightKg();
         RuleFor(x => x.BloodType).MaximumLength(10).OptionalBloodType();
@@ -249,7 +250,8 @@ public sealed class CreateRegistrationCommandHandler(
     IEventBus eventBus,
     IConfiguration configuration,
     IUserContactQuery? userContacts = null,
-    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
+    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null,
+    IProfileCompletenessQuery? profiles = null) : IRequestHandler<CreateRegistrationCommand, RegistrationDto>
 {
     public async Task<RegistrationDto> Handle(CreateRegistrationCommand request, CancellationToken cancellationToken)
     {
@@ -258,6 +260,7 @@ public sealed class CreateRegistrationCommandHandler(
             ?? throw new DomainException("Không tìm thấy giải.");
 
         race.EnsureAcceptsRegistration();
+        await ProfileCompletenessGuard.EnsureAsync(profiles, userId, "đăng ký giải", cancellationToken);
         var shirtSize = EventShirtSizes.Resolve(race, request.ShirtSize);
         var distance = race.GetDistance(request.DistanceId);
         if (!distance.HasAvailableSlot)
@@ -290,6 +293,15 @@ public sealed class CreateRegistrationCommandHandler(
             {
                 if (sameDistance.IsSlotHoldActive(now))
                 {
+                    // VĐV có thể vừa sửa hồ sơ theo CCCD: đơn cũ phải nhận thông tin mới, nếu không vé vẫn mang tên cũ.
+                    await EnsureIdNumberUsableAsync(request, userId, now, cancellationToken);
+                    if (sameDistance.RefreshUnpaidIdentity(
+                            request.FullName, request.DateOfBirth, request.Gender, request.IdNumber))
+                    {
+                        registrations.Update(sameDistance);
+                        await unitOfWork.SaveChangesAsync(cancellationToken);
+                    }
+
                     return RegistrationDtoMapper.ToDto(sameDistance, race, distance);
                 }
 
@@ -304,20 +316,7 @@ public sealed class CreateRegistrationCommandHandler(
             }
         }
 
-        // Đăng ký cho chính mình: CCCD phải là CCCD trong hồ sơ tài khoản (nếu đã lưu).
-        await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
-
-        // 1 người 1 cự ly / giải theo CCCD: chặn khi CCCD đã có đơn (đăng ký hộ trong nhóm hoặc tài khoản khác).
-        var normalizedId = RunnerIdNumber.Normalize(request.IdNumber);
-        if (normalizedId is not null)
-        {
-            var sameId = await registrations.ListActiveByEventAndIdNumbersAsync(
-                request.EventId, [normalizedId], cancellationToken);
-            if (sameId.Any(x => (x.IsProxy || x.UserId != userId) && RunnerSiblings.IsHoldingIdNumber(x, now)))
-            {
-                throw new DomainException("Số CCCD này đã được đăng ký trên giải (có thể do người khác đăng ký hộ).");
-            }
-        }
+        await EnsureIdNumberUsableAsync(request, userId, now, cancellationToken);
 
         var blocking = active.FirstOrDefault(x =>
             x.Status is RegistrationStatus.PendingApproval or RegistrationStatus.Confirmed);
@@ -407,6 +406,21 @@ public sealed class CreateRegistrationCommandHandler(
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return RegistrationDtoMapper.ToDto(reg, race, distance);
     }
+
+    private async Task EnsureIdNumberUsableAsync(CreateRegistrationCommand request, Guid userId, DateTime now, CancellationToken cancellationToken)
+    {
+        // Đăng ký cho chính mình: CCCD phải là CCCD trong hồ sơ tài khoản (nếu đã lưu).
+        await AccountIdNumberGuard.EnsureAsync(userContacts, userId, request.IdNumber, cancellationToken);
+
+        // 1 người 1 cự ly / giải theo CCCD: chặn khi CCCD đã có đơn (đăng ký hộ trong nhóm hoặc tài khoản khác).
+        if (RunnerIdNumber.Normalize(request.IdNumber) is not { } normalizedId) return;
+        var sameId = await registrations.ListActiveByEventAndIdNumbersAsync(
+            request.EventId, [normalizedId], cancellationToken);
+        if (sameId.Any(x => (x.IsProxy || x.UserId != userId) && RunnerSiblings.IsHoldingIdNumber(x, now)))
+        {
+            throw new DomainException("Số CCCD này đã được đăng ký trên giải (có thể do người khác đăng ký hộ).");
+        }
+    }
 }
 
 public sealed record ListMyRegistrationsQuery : IRequest<IReadOnlyList<RegistrationDto>>;
@@ -416,11 +430,14 @@ public sealed class ListMyRegistrationsQueryHandler(
     IEventRegistrationRepository registrations,
     ICurrentUserAccessor currentUser,
     IEventPrizeAwardRepository prizeAwards,
-    IRegistrationTimelineQuery? timelineQuery = null) : IRequestHandler<ListMyRegistrationsQuery, IReadOnlyList<RegistrationDto>>
+    IRegistrationTimelineQuery? timelineQuery = null,
+    IWaitingTicketClaimer? waitingTickets = null) : IRequestHandler<ListMyRegistrationsQuery, IReadOnlyList<RegistrationDto>>
 {
     public async Task<IReadOnlyList<RegistrationDto>> Handle(ListMyRegistrationsQuery request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
+        if (waitingTickets is not null)
+            await waitingTickets.ClaimMineAsync(userId, cancellationToken);
         var items = await registrations.ListByRunnerAsync(userId, cancellationToken);
         var timelines = timelineQuery is null || items.Count == 0
             ? null
@@ -757,7 +774,7 @@ public sealed class ResubmitRejectedRegistrationCommandValidator
         RuleFor(x => x.Phone).NotEmpty().MaximumLength(20).VietnamPhone();
         RuleFor(x => x.DateOfBirth).DateOfBirth();
         RuleFor(x => x.Gender).MaximumLength(20).OptionalGenderLabel();
-        RuleFor(x => x.IdNumber).MaximumLength(30).OptionalIdNumber();
+        RuleFor(x => x.IdNumber).MaximumLength(30).OptionalIdNumberFormat();
         RuleFor(x => x.HeightCm).OptionalHeightCm();
         RuleFor(x => x.WeightKg).OptionalWeightKg();
         RuleFor(x => x.BloodType).MaximumLength(10).OptionalBloodType();

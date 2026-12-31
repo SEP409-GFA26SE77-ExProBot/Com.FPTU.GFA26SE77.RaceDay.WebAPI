@@ -157,6 +157,21 @@ public sealed class CloudflareR2FileStorage : IFileStorage, IPrivateFileStorage,
         }
     }
 
+    public async Task<byte[]?> ReadAsync(string key, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await _client.Value.GetObjectAsync(PrivateBucket, key, ct);
+            using var stream = new MemoryStream();
+            await response.ResponseStream.CopyToAsync(stream, ct);
+            return stream.ToArray();
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
     public string SignGet(string key) => _client.Value.GetPreSignedURL(new GetPreSignedUrlRequest
     {
         BucketName = PrivateBucket, Key = key, Verb = HttpVerb.GET,

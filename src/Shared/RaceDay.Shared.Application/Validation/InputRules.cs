@@ -19,12 +19,12 @@ public static partial class InputRules
     [GeneratedRegex(@"^(0|\+84)(3|5|7|8|9)\d{8}$", RegexOptions.CultureInvariant)]
     private static partial Regex VietnamMobileRegex();
 
-    /// <summary>CCCD/CMND: 9 or 12 digits.</summary>
-    [GeneratedRegex(@"^\d{9}$|^\d{12}$", RegexOptions.CultureInvariant)]
-    private static partial Regex VietnamIdNumberRegex();
+    /// <summary>CCCD / thẻ Căn cước: 12 chữ số. Không nhận CMND 9 số (hết giá trị từ 01/01/2025).</summary>
+    [GeneratedRegex(@"^[0-9]{12}$", RegexOptions.CultureInvariant)]
+    private static partial Regex CitizenIdNumberRegex();
 
-    /// <summary>Hộ chiếu: bắt đầu bằng chữ, 6–12 ký tự chữ/số (VD VN: B1234567).</summary>
-    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9]{5,11}$", RegexOptions.CultureInvariant)]
+    /// <summary>Hộ chiếu: 6–12 ký tự chữ hoặc số (VD VN: B1234567; một số nước chỉ có số).</summary>
+    [GeneratedRegex(@"^[A-Z0-9]{6,12}$", RegexOptions.CultureInvariant)]
     private static partial Regex PassportNumberRegex();
 
     /// <summary>ABO with optional Rh: O, A, B, AB, O+, A-, …</summary>
@@ -116,17 +116,34 @@ public static partial class InputRules
         return idNumber.Trim().ToUpperInvariant();
     }
 
-    /// <summary>CCCD/CMND (9|12 số) hoặc hộ chiếu (6–12 ký tự, bắt đầu bằng chữ).</summary>
+    /// <summary>Số CCCD hoặc thẻ Căn cước: đúng 12 chữ số.</summary>
+    public static bool IsCitizenIdNumber(string? idNumber)
+        => NormalizeIdNumber(idNumber) is { } normalized && CitizenIdNumberRegex().IsMatch(normalized);
+
+    /// <summary>Số hộ chiếu: 6–12 chữ và số. Chuỗi đúng 12 chữ số là số CCCD, không phải hộ chiếu.</summary>
+    public static bool IsPassportNumber(string? idNumber)
+        => NormalizeIdNumber(idNumber) is { } normalized && PassportNumberRegex().IsMatch(normalized)
+           && !CitizenIdNumberRegex().IsMatch(normalized);
+
+    /// <summary>
+    /// Chưa biết loại giấy tờ: CCCD 12 số, hoặc hộ chiếu có ít nhất một chữ cái.
+    /// Chuỗi 9 số bị từ chối vì không phân biệt được với CMND.
+    /// </summary>
     public static bool IsValidOptionalIdNumber(string? idNumber)
     {
         var normalized = NormalizeIdNumber(idNumber);
-        if (normalized is null)
-        {
-            return true;
-        }
+        return normalized is null || IsCitizenIdNumber(normalized)
+               || (IsPassportNumber(normalized) && normalized.Any(char.IsAsciiLetter));
+    }
 
-        return VietnamIdNumberRegex().IsMatch(normalized)
-               || PassportNumberRegex().IsMatch(normalized);
+    /// <summary>
+    /// Đúng dạng của CCCD hoặc hộ chiếu. Dùng khi loại giấy tờ được kiểm ở bước sau theo ảnh trong hồ sơ
+    /// (hộ chiếu chỉ có số vẫn đi qua được).
+    /// </summary>
+    public static bool IsValidOptionalIdNumberFormat(string? idNumber)
+    {
+        var normalized = NormalizeIdNumber(idNumber);
+        return normalized is null || IsCitizenIdNumber(normalized) || IsPassportNumber(normalized);
     }
 
     public static bool IsValidOptionalBloodType(string? bloodType)

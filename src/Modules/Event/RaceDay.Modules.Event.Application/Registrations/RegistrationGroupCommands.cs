@@ -8,6 +8,7 @@ using RaceDay.Modules.Event.Contracts.Events;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Registrations;
 using RaceDay.Modules.Iam.Contracts.Notifications;
+using RaceDay.Modules.Iam.Contracts.Profiles;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Application.Validation;
 using RaceDay.Shared.Domain.Exceptions;
@@ -110,8 +111,7 @@ public static class RegistrationGroupMapper
             memberDtos);
     }
 
-    public static string MaskIdNumber(string normalized)
-        => normalized.Length <= 4 ? normalized : new string('*', normalized.Length - 4) + normalized[^4..];
+    public static string MaskIdNumber(string normalized) => PrivacyMask.Text(normalized);
 }
 
 // ── Kiểm tra 1 người (FE gọi khi bấm «Tiếp theo») ───────────────────────────
@@ -126,9 +126,12 @@ public sealed class CheckGroupMemberQueryHandler(
     public async Task<GroupMemberCheckDto> Handle(CheckGroupMemberQuery request, CancellationToken cancellationToken)
     {
         var userId = currentUser.UserId ?? throw new DomainException("Cần đăng nhập.");
-        if (string.IsNullOrWhiteSpace(request.IdNumber) || !InputRules.IsValidOptionalIdNumber(request.IdNumber.Trim()))
+        // Chính chủ dùng số trong hồ sơ, đã kiểm theo loại giấy tờ. Người khác chưa biết loại nên áp dụng luật chung.
+        if (string.IsNullOrWhiteSpace(request.IdNumber) || !(request.IsSelf
+                ? InputRules.IsValidOptionalIdNumberFormat(request.IdNumber)
+                : InputRules.IsValidOptionalIdNumber(request.IdNumber)))
         {
-            return new GroupMemberCheckDto(false, "Số CCCD / hộ chiếu không hợp lệ.");
+            return new GroupMemberCheckDto(false, InputValidationExtensions.IdNumberMessage);
         }
 
         if (request.IsSelf
@@ -163,18 +166,33 @@ public sealed record CreateRegistrationGroupCommand(
     IReadOnlyList<GroupMemberInput> Members,
     bool LiabilityAccepted) : IRequest<RegistrationGroupDto>;
 
+/// <summary>
+/// Người được đăng ký hộ có thể đã có tài khoản: web và app để trống các ô bị khóa, server lấy từ hồ sơ khi tạo đơn.
+/// Vì vậy ở đây chỉ kiểm dạng của ô có nhập; ô còn thiếu được kiểm sau khi ghép hồ sơ (<see cref="GroupMemberDetails"/>).
+/// </summary>
 public sealed class GroupMemberInputValidator : AbstractValidator<GroupMemberInput>
 {
     public GroupMemberInputValidator()
     {
         RuleFor(x => x.DistanceId).NotEmpty().WithMessage("Thiếu cự ly.");
-        RuleFor(x => x.FullName).NotEmpty().MaximumLength(100);
         RuleFor(x => x.Email).NotEmpty().EmailAddress().MaximumLength(100);
-        RuleFor(x => x.Phone).NotEmpty().MaximumLength(20).VietnamPhone();
-        RuleFor(x => x.DateOfBirth).NotNull().DateOfBirth();
-        RuleFor(x => x.Gender).NotEmpty().MaximumLength(20).OptionalGenderLabel();
-        RuleFor(x => x.IdNumber).NotEmpty().WithMessage("Cần nhập số CCCD / hộ chiếu.")
-            .MaximumLength(30).OptionalIdNumber();
+        When(x => x.IsSelf, () =>
+        {
+            RuleFor(x => x.FullName).NotEmpty();
+            RuleFor(x => x.Phone).NotEmpty().VietnamPhone();
+            RuleFor(x => x.DateOfBirth).NotNull();
+            RuleFor(x => x.Gender).NotEmpty();
+            RuleFor(x => x.IdNumber).NotEmpty().WithMessage("Cần nhập số CCCD / hộ chiếu.").OptionalIdNumberFormat();
+        }).Otherwise(() =>
+        {
+            RuleFor(x => (string?)x.Phone).OptionalVietnamPhone();
+            RuleFor(x => x.IdNumber).OptionalIdNumber();
+        });
+        RuleFor(x => x.FullName).MaximumLength(100);
+        RuleFor(x => x.Phone).MaximumLength(20);
+        RuleFor(x => x.DateOfBirth).DateOfBirth();
+        RuleFor(x => x.Gender).MaximumLength(20).OptionalGenderLabel();
+        RuleFor(x => x.IdNumber).MaximumLength(30);
         RuleFor(x => x.HeightCm).OptionalHeightCm();
         RuleFor(x => x.WeightKg).OptionalWeightKg();
         RuleFor(x => x.BloodType).NotEmpty().MaximumLength(10).OptionalBloodType();
@@ -192,6 +210,58 @@ public sealed class GroupMemberInputValidator : AbstractValidator<GroupMemberInp
             .WithMessage($"Tên trên BIB tối đa {EventRegistration.BibNameMaxLength} ký tự.");
         RuleFor(x => x.HealthCertFileName).MaximumLength(200);
         RuleFor(x => x.HealthCertUrl).OptionalHttpUrl();
+    }
+}
+
+/// <summary>Ghép hồ sơ của thành viên đã có tài khoản vào đơn nhóm rồi kiểm đủ năm ô của từng người.</summary>
+public static class GroupMemberDetails
+{
+    /// <summary>
+    /// Hồ sơ của thành viên luôn thắng giá trị máy khách gửi: trưởng nhóm không sửa được thông tin của người có tài khoản.
+    /// Hồ sơ thiếu ô nào thì dùng giá trị trưởng nhóm nhập cho ô đó.
+    /// </summary>
+    public static async Task<IReadOnlyList<GroupMemberInput>> FillAsync(IReadOnlyList<GroupMemberInput> members, Guid eventId,
+        GroupMemberAccounts accounts, CancellationToken cancellationToken)
+    {
+        var result = new List<GroupMemberInput>(members.Count);
+        for (var i = 0; i < members.Count; i++)
+        {
+            var member = members[i];
+            if (member.IsSelf)
+            {
+                result.Add(member);
+                continue;
+            }
+
+            var account = await accounts.FindAsync(TicketClaimPolicy.Normalize(member.Email), cancellationToken);
+            if (account.Kind == GroupMemberAccountKind.Unavailable)
+                throw new DomainException($"Người {i + 1}: không dùng được email này để nhận vé. Hãy nhập email khác.");
+            if (account.UserId is { } memberId && await accounts.HoldsTicketAsync(memberId, eventId, cancellationToken))
+                throw new DomainException($"Người {i + 1} đã có suất đăng ký trên giải.");
+            result.Add(account.Profile is { } profile
+                ? member with
+                {
+                    FullName = profile.FullName ?? member.FullName,
+                    Phone = profile.Phone ?? member.Phone,
+                    DateOfBirth = profile.DateOfBirth ?? member.DateOfBirth,
+                    Gender = profile.Gender ?? member.Gender,
+                    IdNumber = profile.IdNumber ?? member.IdNumber
+                }
+                : member);
+        }
+
+        return result;
+    }
+
+    public static void EnsureComplete(IReadOnlyList<GroupMemberInput> members)
+    {
+        for (var i = 0; i < members.Count; i++)
+        {
+            var m = members[i];
+            var missing = GroupMemberProfile.MissingOf(m.FullName, m.Gender, m.DateOfBirth, m.Phone, m.IdNumber);
+            if (missing.Count > 0)
+                throw new DomainException($"Người {i + 1} còn thiếu: {ProfileFields.Labels(missing)}.");
+        }
     }
 }
 
@@ -218,7 +288,9 @@ public sealed class CreateRegistrationGroupCommandHandler(
     IEventBus eventBus,
     IConfiguration configuration,
     IUserContactQuery? userContacts = null,
-    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null) : IRequestHandler<CreateRegistrationGroupCommand, RegistrationGroupDto>
+    RaceDay.Modules.Iam.Application.Abstractions.IUserRepository? accounts = null,
+    GroupMemberAccounts? memberAccounts = null,
+    IProfileCompletenessQuery? profiles = null) : IRequestHandler<CreateRegistrationGroupCommand, RegistrationGroupDto>
 {
     public async Task<RegistrationGroupDto> Handle(CreateRegistrationGroupCommand request, CancellationToken cancellationToken)
     {
@@ -226,13 +298,14 @@ public sealed class CreateRegistrationGroupCommandHandler(
         var race = await events.GetByIdWithDetailsAsync(request.EventId, cancellationToken)
             ?? throw new DomainException("Không tìm thấy giải.");
         race.EnsureAcceptsRegistration();
+        await ProfileCompletenessGuard.EnsureAsync(profiles, userId, "đăng ký giải", cancellationToken);
 
         TicketClaimPolicy.EnsureConfigured(configuration);
         IReadOnlyList<GroupMemberInput> members = request.Members
             .Select(m => m with { ShirtSize = EventShirtSizes.Resolve(race, m.ShirtSize) }).ToList();
+        var account = accounts is null ? null : await accounts.GetByIdAsync(userId, cancellationToken);
         if (members.Any(m => m.IsSelf))
         {
-            var account = accounts is null ? null : await accounts.GetByIdAsync(userId, cancellationToken);
             if (account is not { EmailVerified: true })
                 throw new DomainException("Bạn cần xác thực email tài khoản trước khi đăng ký.");
             members = members.Select(m => m.IsSelf ? m with { Email = account.Email } : m).ToList();
@@ -244,6 +317,18 @@ public sealed class CreateRegistrationGroupCommandHandler(
         {
             throw new DomainException("Chỉ một người trong nhóm được đánh dấu là chính bạn.");
         }
+
+        if (account is not null && members.Any(m => !m.IsSelf && TicketClaimPolicy.Normalize(m.Email) == TicketClaimPolicy.Normalize(account.Email)))
+        {
+            throw new DomainException("Email của bạn chỉ dùng được cho chính bạn. Hãy chọn «Tôi cũng tham gia» để đăng ký cho mình.");
+        }
+
+        if (memberAccounts is not null)
+        {
+            members = await GroupMemberDetails.FillAsync(members, request.EventId, memberAccounts, cancellationToken);
+        }
+
+        GroupMemberDetails.EnsureComplete(members);
 
         // CCCD: bắt buộc, không trùng trong nhóm.
         var ids = members.Select(m => RunnerIdNumber.Normalize(m.IdNumber)

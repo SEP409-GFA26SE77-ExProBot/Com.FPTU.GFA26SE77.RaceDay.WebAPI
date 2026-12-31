@@ -255,6 +255,12 @@ Storage__R2__Bucket=raceday-uploads
 - Backend lưu ảnh kit lên R2 dưới `kit-photos/` trong `Storage__R2__Bucket`, kể cả khi chạy backend bằng `dotnet run` trên máy. Có thể đặt `Storage__R2__KitPhotosBucket` để tách ảnh kit sang bucket khác. Các ứng dụng xem ảnh qua API kiểm tra quyền. Khi dùng bucket công khai, đường dẫn trực tiếp của object vẫn có thể truy cập công khai.
 - API yêu cầu ảnh cho lượt xác nhận kit mới theo mặc định. Khi cần rollout từng bước, đặt `Event__RequireKitPhoto=false` cho đến khi StaffMobile và AdminWeb đã được cập nhật. Ảnh hết hạn sau 30 ngày tính từ ngày giải kết thúc hoặc từ thời điểm phát kit nếu phát muộn hơn.
 
+**Ảnh giấy tờ (CCCD / hộ chiếu) trong hồ sơ VĐV**
+
+- API mã hoá ảnh (AES-256-GCM) rồi mới lưu vào bucket riêng `Storage__R2__PrivateBucket`. Bucket này phải khác `Storage__R2__Bucket` và tắt truy cập công khai. Với `Storage__Provider=Local`, ảnh đã mã hoá nằm ở `private-uploads/` cạnh Host.
+- `Iam__IdentityPhoto__EncryptionKey` bắt buộc cho cả Local và R2: khoá 32 byte dạng base64, tạo bằng `openssl rand -base64 32`. Mất hoặc đổi khoá là không mở lại được ảnh đã lưu, nên cất một bản ngoài máy chủ. Thiếu khoá hoặc bucket thì tải ảnh trả lỗi `IDENTITY_PHOTO_UNAVAILABLE`, nguyên nhân nằm trong log.
+- Hồ sơ đủ thông tin và có ảnh mới đăng ký giải được. Khi demo bằng tài khoản seed (không có ảnh), đặt `Iam__RequireCompleteProfile=false`.
+
 Flow FE: **upload trước** → lấy `fileUrl` → mới gọi create event / registration (chi tiết trong Event API Guide).
 
 ### 8. PayOS (thanh toán)

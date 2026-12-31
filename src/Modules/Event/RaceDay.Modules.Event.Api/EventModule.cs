@@ -933,6 +933,19 @@ public static class EventModule
             return photo is null ? Results.NotFound() : Results.File(photo.Bytes, photo.ContentType);
         }).WithSummary("Ảnh xác nhận nhận kit của VĐV hoặc staff được phân công");
 
+        userApi.MapGet("/registrations/{registrationId:guid}/identity-photo", async (
+            Guid registrationId, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+            var photo = await mediator.Send(new GetRegistrationIdentityPhotoQuery(registrationId), ct);
+            return photo is null ? Results.NotFound() : Results.File(photo, "image/jpeg");
+        })
+            .RequireRateLimiting("identity-photo-view")
+            .WithSummary("Ảnh giấy tờ của VĐV để đối chiếu khi check-in")
+            .WithDescription("Staff đã điểm danh, chủ giải hoặc Admin; vé đã xác nhận và trong giờ check-in của cự ly trên vé. "
+                + "Trả thẳng ảnh JPEG, không có URL. Mỗi lần mở được ghi nhật ký. Tối đa 30 lượt mỗi phút cho mỗi tài khoản.");
+
         userApi.MapPut("/registrations/{registrationId:guid}/prize/bank-account", async (
                 Guid registrationId, SubmitPrizeBankAccountRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SubmitPrizeBankAccountCommand(
@@ -1028,6 +1041,19 @@ public static class EventModule
             .WithDescription("Body { idNumber, isSelf }. Trả { ok, message }. Không trả thông tin đơn của người khác.")
             .Produces<GroupMemberCheckDto>();
 
+        userApi.MapPost("/{eventId:guid}/registration-groups/lookup-member", async (
+            Guid eventId, LookupGroupMemberRequest body, HttpResponse response, IMediator mediator, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await mediator.Send(new LookupGroupMemberQuery(eventId, body.Email), ct));
+        })
+            .RequireRateLimiting("member-lookup")
+            .WithSummary("Tra tài khoản của người được đăng ký hộ theo email để tự điền form")
+            .WithDescription("Body { email }. status: found | no_account | already_registered | self | unavailable. "
+                + "Khi found: fullName, gender hiện đủ; dateOfBirth, phone, idNumber đã che; missingFields là các ô trưởng nhóm phải nhập. "
+                + "Chỉ dùng được khi hồ sơ của trưởng nhóm đã đủ. Tối đa 20 lượt mỗi phút cho mỗi tài khoản.")
+            .Produces<GroupMemberLookupDto>();
+
         userApi.MapPost("/{eventId:guid}/registration-groups", async (
             Guid eventId, CreateRegistrationGroupRequest body, IMediator mediator, [FromServices] EventDbContext db, CancellationToken ct) =>
         {
@@ -1040,6 +1066,7 @@ public static class EventModule
             "Body { members: [{ distanceId, isSelf, fullName, email, phone, dateOfBirth, gender, idNumber, heightCm, weightKg, "
             + "bloodType, emergencyName, emergencyPhone, shirtType, shirtSize, shirtColor, bibName, medicalCodes, healthCertFileName, healthCertUrl }], "
             + "liabilityAccepted }. 2–10 người; người được đăng ký hộ không cần tài khoản, bắt buộc CCCD; mỗi CCCD 1 cự ly / giải. "
+            + "Người đã có tài khoản: để trống fullName, phone, dateOfBirth, gender, idNumber, server lấy từ hồ sơ. "
             + "Thiếu chỗ ở 1 cự ly → không tạo đơn nào. Tiếp: POST /api/v1/payment/checkout/group.")
         .Produces<RegistrationGroupDto>(StatusCodes.Status201Created);
 
@@ -1663,6 +1690,8 @@ public static class EventModule
     }
 
     private sealed record CheckGroupMemberRequest(string? IdNumber, bool IsSelf);
+
+    private sealed record LookupGroupMemberRequest(string? Email);
 
     private sealed record CreateRegistrationGroupRequest(
         IReadOnlyList<GroupMemberInput>? Members,

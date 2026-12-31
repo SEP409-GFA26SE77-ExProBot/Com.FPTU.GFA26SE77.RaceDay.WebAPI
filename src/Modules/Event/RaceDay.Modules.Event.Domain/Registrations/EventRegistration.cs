@@ -595,6 +595,36 @@ public sealed class EventRegistration : AggregateRoot
         Touch();
     }
 
+    /// <summary>VĐV gửi lại form cùng cự ly khi đơn cũ còn chờ thanh toán: vé phải mang thông tin vừa nhập, không giữ thông tin cũ.</summary>
+    public bool RefreshUnpaidIdentity(string fullName, DateOnly? dateOfBirth, string? gender, string? idNumber)
+    {
+        if (Status != RegistrationStatus.PendingPayment)
+        {
+            throw new DomainException("Chỉ cập nhật được đơn đang chờ thanh toán.");
+        }
+
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            throw new DomainException("Họ tên không được để trống.");
+        }
+
+        var name = fullName.Trim();
+        var newGender = gender?.Trim();
+        var newIdNumber = idNumber?.Trim();
+        if (FullName == name && DateOfBirth == dateOfBirth && Gender == newGender && IdNumber == newIdNumber)
+        {
+            return false;
+        }
+
+        FullName = name;
+        DateOfBirth = dateOfBirth;
+        Gender = newGender;
+        IdNumber = newIdNumber;
+        IdNumberNormalized = RunnerIdNumber.Normalize(idNumber);
+        Touch();
+        return true;
+    }
+
     public void CancelUnpaid()
     {
         if (Status != RegistrationStatus.PendingPayment)

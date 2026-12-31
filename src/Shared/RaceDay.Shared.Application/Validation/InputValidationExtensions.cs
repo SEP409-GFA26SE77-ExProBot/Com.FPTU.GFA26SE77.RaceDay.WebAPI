@@ -5,6 +5,9 @@ namespace RaceDay.Shared.Application.Validation;
 
 public static class InputValidationExtensions
 {
+    public const string IdNumberMessage =
+        "Số CCCD phải gồm 12 chữ số, hộ chiếu gồm 6–12 chữ và số (VD: B1234567). Không nhận CMND.";
+
     public static IRuleBuilderOptions<T, string> VietnamPhone<T>(this IRuleBuilder<T, string> rule)
         => rule
             .Must(InputRules.IsValidVietnamPhone)
@@ -38,8 +41,13 @@ public static class InputValidationExtensions
     public static IRuleBuilderOptions<T, string?> OptionalIdNumber<T>(this IRuleBuilder<T, string?> rule)
         => rule
             .Must(InputRules.IsValidOptionalIdNumber)
-            .WithMessage(
-                "Số CCCD/CMND phải gồm 9 hoặc 12 chữ số; hộ chiếu 6–12 ký tự bắt đầu bằng chữ (VD: B1234567).");
+            .WithMessage(IdNumberMessage);
+
+    /// <summary>Chỉ kiểm dạng; loại giấy tờ được kiểm theo ảnh trong hồ sơ ở handler.</summary>
+    public static IRuleBuilderOptions<T, string?> OptionalIdNumberFormat<T>(this IRuleBuilder<T, string?> rule)
+        => rule
+            .Must(InputRules.IsValidOptionalIdNumberFormat)
+            .WithMessage(IdNumberMessage);
 
     public static IRuleBuilderOptions<T, string?> OptionalBloodType<T>(this IRuleBuilder<T, string?> rule)
         => rule

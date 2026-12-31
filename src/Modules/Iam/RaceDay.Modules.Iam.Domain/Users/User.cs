@@ -16,7 +16,7 @@ public sealed class User : AggregateRoot
     public string FullName { get; private set; } = string.Empty;
     public string? Phone { get; private set; }
     public DateOnly? DateOfBirth { get; private set; }
-    /// <summary>CCCD/CMND (9|12 số) hoặc hộ chiếu.</summary>
+    /// <summary>Số CCCD (12 số) hoặc hộ chiếu.</summary>
     public string? IdNumber { get; private set; }
     public Gender Gender { get; private set; } = Gender.Unknown;
     public UserStatus Status { get; private set; } = UserStatus.Pending;

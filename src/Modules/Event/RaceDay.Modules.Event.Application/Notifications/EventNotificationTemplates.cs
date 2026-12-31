@@ -249,7 +249,7 @@ internal static class EventNotificationTemplates
             Thời gian nhận Kit: {openText} → {closeText}
             Địa điểm: {locationText}
 
-            Vui lòng mang theo CCCD/CMND. Tại quầy, mở vé trong «Đăng ký của tôi» và bấm «Tôi muốn check-in»
+            Vui lòng mang theo CCCD hoặc hộ chiếu. Tại quầy, mở vé trong «Đăng ký của tôi» và bấm «Tôi muốn check-in»
             để hiện mã QR cho nhân viên quét.
             """;
 

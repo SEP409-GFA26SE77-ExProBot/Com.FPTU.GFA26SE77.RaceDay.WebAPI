@@ -33,10 +33,12 @@ public static class DependencyInjection
         {
             services.AddSingleton<IFileStorage, CloudflareR2FileStorage>();
             services.AddSingleton<IPrivateFileStorage>(sp => (CloudflareR2FileStorage)sp.GetRequiredService<IFileStorage>());
+            services.AddSingleton<IPrivateByteStorage>(sp => sp.GetRequiredService<IPrivateFileStorage>());
         }
         else
         {
             services.AddSingleton<IFileStorage, LocalFileStorage>();
+            services.AddSingleton<IPrivateByteStorage, LocalPrivateStorage>();
         }
         services.AddSingleton<IKitPhotoStorage, R2KitPhotoStorage>();
 
