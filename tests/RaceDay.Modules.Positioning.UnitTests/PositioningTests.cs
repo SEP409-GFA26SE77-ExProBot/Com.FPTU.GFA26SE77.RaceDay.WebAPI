@@ -312,10 +312,10 @@ public sealed class PositioningTests
     }
 
     [Theory]
-    [InlineData(61, false)]
-    [InlineData(60, true)]
+    [InlineData(3 * 24 * 60 + 1, false)]
+    [InlineData(3 * 24 * 60, true)]
     [InlineData(null, false)]
-    public async Task CheckIn_OpensOneHourBeforeStart(int? minutesUntilStart, bool open)
+    public async Task CheckIn_OpensThreeDaysBeforeStart(int? minutesUntilStart, bool open)
     {
         var fixture = new Fixture(["duty:float"], minutesUntilStart);
         var codes = new StaffCheckInCodes(new byte[32]);

@@ -36,7 +36,7 @@ public sealed class PositioningAccess(IEventOrganizerAccessQuery organizers, IEv
     public Task<EventOrganizerAccessInfo?> GetRaceAsync(Guid eventId, CancellationToken ct) => organizers.GetAsync(eventId, ct);
 
     /// <summary>
-    /// Out-of-zone alerts and staff QR check-in open one hour before the race starts.
+    /// Out-of-zone alerts open one hour before the race starts (staff QR check-in: <see cref="StaffCheckInRules"/>).
     /// Null when the race has no start time or is cancelled, completed or suspended.
     /// </summary>
     public static DateTimeOffset? RaceDayOpensAt(EventOrganizerAccessInfo race)
