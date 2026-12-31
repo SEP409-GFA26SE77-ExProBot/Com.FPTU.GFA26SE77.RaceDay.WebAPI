@@ -153,11 +153,6 @@ public static class EventModule
             if (purpose?.Trim().StartsWith("prize-", StringComparison.OrdinalIgnoreCase) == true)
                 return Results.BadRequest(new { error = "Purpose không hợp lệ.", code = "INVALID_EVIDENCE" });
 
-            if (file.Length == 0)
-            {
-                return Results.BadRequest(new { message = "File trống." });
-            }
-
             // Separate R2/local prefixes: banner ≠ hồ sơ giấy phép ≠ runner health-certs.
             var folder = ResolveOrganizerUploadFolder(purpose);
             if (folder is null)
@@ -168,11 +163,23 @@ public static class EventModule
                 });
             }
 
+            var imageOnly = folder is "event-banners" or "event-apparel";
+            var validation = await ValidateSafeUploadAsync(file, imageOnly, ct);
+            if (validation.Error is not null)
+            {
+                return Results.BadRequest(new
+                {
+                    message = validation.Error,
+                    error = validation.Error,
+                    code = "INVALID_UPLOAD_FILE"
+                });
+            }
+
             await using var stream = file.OpenReadStream();
             var stored = await storage.UploadAsync(
                 stream,
-                file.FileName,
-                string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                validation.SafeFileName,
+                validation.CanonicalContentType,
                 folder: folder,
                 ct);
             return Results.Ok(stored);
@@ -639,16 +646,22 @@ public static class EventModule
             if (purpose?.Trim().StartsWith("prize-", StringComparison.OrdinalIgnoreCase) == true)
                 return Results.BadRequest(new { error = "Purpose không hợp lệ.", code = "INVALID_EVIDENCE" });
 
-            if (file.Length == 0)
+            var validation = await ValidateSafeUploadAsync(file, imageOnly: false, ct);
+            if (validation.Error is not null)
             {
-                return Results.BadRequest(new { message = "File trống." });
+                return Results.BadRequest(new
+                {
+                    message = validation.Error,
+                    error = validation.Error,
+                    code = "INVALID_UPLOAD_FILE"
+                });
             }
 
             await using var stream = file.OpenReadStream();
             var stored = await storage.UploadAsync(
                 stream,
-                file.FileName,
-                string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                validation.SafeFileName,
+                validation.CanonicalContentType,
                 folder: "health-certs",
                 ct);
             return Results.Ok(stored);
@@ -1426,6 +1439,128 @@ public static class EventModule
         {
             throw new RaceDay.Shared.Domain.Exceptions.DomainException("Email, tài khoản hoặc giấy tờ đã có suất trên giải.");
         }
+    }
+
+    private const long MaxGeneralUploadBytes = 25L * 1024 * 1024;
+
+    private static readonly Dictionary<string, string> AllowedImageMimeByExtension = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".png"] = "image/png",
+        [".webp"] = "image/webp",
+        [".gif"] = "image/gif",
+        [".avif"] = "image/avif",
+        [".heic"] = "image/heic",
+        [".heif"] = "image/heif"
+    };
+
+    private static readonly Dictionary<string, string> AllowedDocumentMimeByExtension = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".pdf"] = "application/pdf",
+        [".doc"] = "application/msword",
+        [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    };
+
+    private static async Task<(string? Error, string SafeFileName, string CanonicalContentType)> ValidateSafeUploadAsync(
+        IFormFile file,
+        bool imageOnly,
+        CancellationToken ct)
+    {
+        if (file is null || file.Length <= 0)
+        {
+            return ("File trống.", string.Empty, string.Empty);
+        }
+
+        if (file.Length > MaxGeneralUploadBytes)
+        {
+            return ("Dung lượng file vượt quá giới hạn 25 MB.", string.Empty, string.Empty);
+        }
+
+        var rawName = Path.GetFileName(file.FileName ?? string.Empty);
+        var ext = Path.GetExtension(rawName)?.ToLowerInvariant() ?? string.Empty;
+        string? canonicalMime = null;
+        if (!AllowedImageMimeByExtension.TryGetValue(ext, out canonicalMime)
+            && (imageOnly || !AllowedDocumentMimeByExtension.TryGetValue(ext, out canonicalMime)))
+        {
+            var allowedDesc = imageOnly
+                ? "JPG, PNG, WEBP, GIF, AVIF, HEIC"
+                : "JPG, PNG, WEBP, HEIC, PDF, DOC, DOCX";
+            return ($"Định dạng file không được phép. Chỉ chấp nhận: {allowedDesc}.", string.Empty, string.Empty);
+        }
+
+        var header = new byte[512];
+        int readTotal = 0;
+        await using (var probe = file.OpenReadStream())
+        {
+            while (readTotal < header.Length)
+            {
+                var n = await probe.ReadAsync(header.AsMemory(readTotal, header.Length - readTotal), ct);
+                if (n == 0)
+                {
+                    break;
+                }
+
+                readTotal += n;
+            }
+        }
+
+        if (readTotal < 4)
+        {
+            return ("Nội dung file không hợp lệ hoặc bị hỏng.", string.Empty, string.Empty);
+        }
+
+        if (!MatchesSafeFileSignature(ext, header.AsSpan(0, readTotal)))
+        {
+            return ("Nội dung file không khớp định dạng khai báo hoặc chứa mã không an toàn.", string.Empty, string.Empty);
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(rawName);
+        var safeStem = string.IsNullOrWhiteSpace(stem) ? "upload" : stem.Trim();
+        return (null, $"{safeStem}{ext}", canonicalMime!);
+    }
+
+    private static bool MatchesSafeFileSignature(string ext, ReadOnlySpan<byte> header)
+    {
+        // Reject disguised executables and active web payloads (HTML/SVG/JS/PHP) regardless of extension.
+        if ((header.Length >= 2 && header[0] == 0x4D && header[1] == 0x5A) // PE MZ
+            || (header.Length >= 4 && header[0] == 0x7F && header[1] == (byte)'E' && header[2] == (byte)'L' && header[3] == (byte)'F')
+            || (header.Length >= 2 && header[0] == (byte)'#' && header[1] == (byte)'!'))
+        {
+            return false;
+        }
+
+        var asciiPrefix = System.Text.Encoding.ASCII.GetString(header[..Math.Min(header.Length, 256)])
+            .TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+        if (asciiPrefix.StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase)
+            || asciiPrefix.StartsWith("<html", StringComparison.OrdinalIgnoreCase)
+            || asciiPrefix.StartsWith("<script", StringComparison.OrdinalIgnoreCase)
+            || asciiPrefix.StartsWith("<svg", StringComparison.OrdinalIgnoreCase)
+            || asciiPrefix.StartsWith("<?php", StringComparison.OrdinalIgnoreCase)
+            || asciiPrefix.StartsWith("<iframe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return ext switch
+        {
+            ".jpg" or ".jpeg" => header.Length >= 3
+                && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
+            ".png" => header.Length >= 8
+                && header[..8].SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }),
+            ".gif" => header.Length >= 6
+                && (header[..6].SequenceEqual("GIF87a"u8) || header[..6].SequenceEqual("GIF89a"u8)),
+            ".webp" => header.Length >= 12
+                && header[..4].SequenceEqual("RIFF"u8) && header.Slice(8, 4).SequenceEqual("WEBP"u8),
+            ".avif" or ".heic" or ".heif" => header.Length >= 12
+                && header.Slice(4, 4).SequenceEqual("ftyp"u8),
+            ".pdf" => header[..Math.Min(header.Length, 64)].IndexOf("%PDF-"u8) >= 0,
+            ".docx" => header.Length >= 4
+                && header[0] == 0x50 && header[1] == 0x4B,
+            ".doc" => header.Length >= 8
+                && header[..8].SequenceEqual(new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }),
+            _ => false
+        };
     }
 
     /// <summary>Maps upload purpose → storage folder prefix (same bucket, different keys).</summary>

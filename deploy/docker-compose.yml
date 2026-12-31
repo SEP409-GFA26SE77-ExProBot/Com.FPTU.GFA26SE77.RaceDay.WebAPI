@@ -1,13 +1,14 @@
 services:
   postgres:
     image: postgres:18-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: postgres
     ports:
-      # Host 5433: tránh đụng PostgreSQL Windows cài sẵn (thường chiếm 5432)
-      - "5433:5432"
+      # Host 127.0.0.1:5433: chỉ cho localhost / SSH tunnel (tránh mở public ra Internet)
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql
       # Schema: API EF migrate. Data demo: .\deploy\clear-and-seed.ps1 (sql/clear_and_seed.sql)
@@ -20,24 +21,45 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --rename-command
+      - REPLICAOF
+      - ""
+      - --rename-command
+      - SLAVEOF
+      - ""
+      - --rename-command
+      - SHUTDOWN
+      - ""
+      - --rename-command
+      - CONFIG
+      - ""
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
   rabbitmq:
     image: rabbitmq:3-management-alpine
+    restart: unless-stopped
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
 
   # Optional: docker compose -f deploy/docker-compose.yml --profile api up -d --build
   # Local `dotnet run` vẫn dùng được song song (infra only: up -d không có --profile api).
   api:
     profiles: ["api"]
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: deploy/Dockerfile
     ports:
-      - "5080:8080"
+      - "127.0.0.1:5080:8080"
     env_file:
       - ../.env
     environment:
@@ -90,7 +112,7 @@ services:
         TORCH_INDEX_URL: ${PHOTO_OCR_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
     restart: unless-stopped
     ports:
-      - "8089:8089"
+      - "127.0.0.1:8089:8089"
     mem_limit: ${PHOTO_OCR_MEM_LIMIT:-3584m}
     cpus: ${PHOTO_OCR_CPUS:-2.5}
     environment:

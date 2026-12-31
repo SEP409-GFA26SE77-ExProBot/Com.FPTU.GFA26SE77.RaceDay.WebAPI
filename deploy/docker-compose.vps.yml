@@ -1,0 +1,6 @@
+services:
+  api:
+    ports:
+      # Internal docker0 bridge IP on Linux VPS so containerized UserWeb BFF (172.17.0.1:5080)
+      # can call WebAPI privately without exposing 0.0.0.0:5080 to the public internet.
+      - "172.17.0.1:5080:8080"

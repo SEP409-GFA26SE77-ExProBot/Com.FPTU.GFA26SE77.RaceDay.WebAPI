@@ -68,6 +68,7 @@ public static class IamModule
             var result = await mediator.Send(command, ct);
             return Results.Created($"/api/v1/iam/users/{result.UserId}", result);
         })
+        .RequireRateLimiting("auth-strict")
         .WithSummary("1. Đăng ký tài khoản → gửi OTP email");
 
         publicApi.MapPost("/auth/verify-email", async (VerifyEmailCommand command, IMediator mediator, CancellationToken ct) =>
@@ -75,6 +76,7 @@ public static class IamModule
             await mediator.Send(command, ct);
             return Results.Ok(new { message = "Email đã được xác thực. Bạn có thể đăng nhập." });
         })
+        .RequireRateLimiting("auth-strict")
         .WithSummary("2. Xác thực email bằng OTP");
 
         publicApi.MapPost("/auth/resend-otp", async (ResendEmailVerificationOtpCommand command, IMediator mediator, CancellationToken ct) =>
@@ -82,6 +84,7 @@ public static class IamModule
             await mediator.Send(command, ct);
             return Results.Ok(new { message = "Đã gửi lại OTP xác thực email." });
         })
+        .RequireRateLimiting("auth-strict")
         .WithSummary("Gửi lại OTP xác thực email (chưa Active)");
 
         publicApi.MapPost("/auth/login", async (LoginCommand command, IMediator mediator, CancellationToken ct) =>
@@ -89,6 +92,7 @@ public static class IamModule
             var result = await mediator.Send(command, ct);
             return Results.Ok(result);
         })
+        .RequireRateLimiting("auth-strict")
         .WithSummary("3. Đăng nhập bằng tên đăng nhập → accessToken (dán vào Authorize)");
 
         publicApi.MapPost("/auth/forgot-password", async (ForgotPasswordCommand command, IMediator mediator, CancellationToken ct) =>
@@ -96,6 +100,7 @@ public static class IamModule
             await mediator.Send(command, ct);
             return Results.Ok(new { message = "Nếu email tồn tại, OTP đặt lại mật khẩu đã được gửi." });
         })
+        .RequireRateLimiting("auth-strict")
         .WithSummary("Quên mật khẩu → gửi OTP");
 
         publicApi.MapPost("/auth/reset-password", async (ResetPasswordWithOtpCommand command, IMediator mediator, CancellationToken ct) =>
@@ -103,6 +108,7 @@ public static class IamModule
             await mediator.Send(command, ct);
             return Results.Ok(new { message = "Đã đặt lại mật khẩu thành công." });
         })
+        .RequireRateLimiting("auth-strict")
         .WithSummary("Đặt lại mật khẩu bằng OTP");
 
         publicApi.MapPost("/auth/change-password", async (ChangePasswordCommand command, IMediator mediator, CancellationToken ct) =>

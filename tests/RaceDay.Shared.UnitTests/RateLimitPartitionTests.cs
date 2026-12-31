@@ -22,10 +22,23 @@ public class RateLimitPartitionTests
     }
 
     [Fact]
-    public void ResolveRateLimitPartitionKey_Uses_First_ForwardedIp_Before_RemoteIp()
+    public void ResolveRateLimitPartitionKey_Prefers_Verified_RealIp_Over_Spoofed_ForwardedFor()
     {
         var context = new DefaultHttpContext();
-        context.Request.Headers["X-Forwarded-For"] = "203.0.113.10, 10.0.0.5";
+        context.Request.Headers["X-Forwarded-For"] = "198.51.100.99, 203.0.113.10";
+        context.Request.Headers["X-Real-IP"] = "203.0.113.10";
+        context.Connection.RemoteIpAddress = IPAddress.Parse("127.0.0.1");
+
+        var key = DependencyInjection.ResolveRateLimitPartitionKey(context);
+
+        Assert.Equal("ip:203.0.113.10", key);
+    }
+
+    [Fact]
+    public void ResolveRateLimitPartitionKey_Uses_Rightmost_ProxyAppended_ForwardedIp_When_RealIp_Missing()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Headers["X-Forwarded-For"] = "198.51.100.99, 203.0.113.10";
         context.Connection.RemoteIpAddress = IPAddress.Parse("172.17.0.1");
 
         var key = DependencyInjection.ResolveRateLimitPartitionKey(context);
