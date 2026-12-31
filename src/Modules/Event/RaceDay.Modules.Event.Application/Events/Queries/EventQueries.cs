@@ -48,6 +48,7 @@ public sealed class GetRaceEventByIdQueryHandler(
         RaceEventStatus.Approved,
         RaceEventStatus.RegistrationOpen,
         RaceEventStatus.Closed,
+        RaceEventStatus.InProgress,
         RaceEventStatus.Completed
     ];
 
@@ -79,6 +80,7 @@ public sealed class GetRaceEventDistancesByIdQueryHandler(
         RaceEventStatus.Approved,
         RaceEventStatus.RegistrationOpen,
         RaceEventStatus.Closed,
+        RaceEventStatus.InProgress,
         RaceEventStatus.Completed
     ];
 

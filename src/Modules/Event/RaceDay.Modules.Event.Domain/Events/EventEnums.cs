@@ -11,7 +11,9 @@ public enum RaceEventStatus
     Completed = 6,
     Cancelled = 7,
     /// <summary>Khóa tự động khi hết hạn gói tổ chức.</summary>
-    Suspended = 8
+    Suspended = 8,
+    /// <summary>Đang chạy: hết hạn đăng ký khi vào ngày thi đấu, hoặc đã đóng đăng ký và tới giờ xuất phát.</summary>
+    InProgress = 9
 }
 
 public enum CheckpointType

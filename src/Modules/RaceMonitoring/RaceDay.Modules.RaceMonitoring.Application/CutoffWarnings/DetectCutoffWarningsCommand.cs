@@ -176,7 +176,7 @@ public sealed class DetectCutoffWarningsCommandHandler(
         {
             foreach (var checkpoint in distance.Checkpoints)
             {
-                if (CutoffClock.ToUtc(checkpoint.Cutoff, raceEvent.EventDate, distance.StartAt, settings.TimeZone)
+                if (CutoffClock.ToUtc(checkpoint.Cutoff, distance.StartDate ?? raceEvent.EventDate, distance.StartAt, settings.TimeZone)
                         is not { } cutoffAtUtc
                     || cutoffAtUtc + settings.GracePeriod > now
                     || cutoffAtUtc < now - settings.LookBack)

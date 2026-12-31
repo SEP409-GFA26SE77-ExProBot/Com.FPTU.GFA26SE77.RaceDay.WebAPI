@@ -87,7 +87,7 @@ BEGIN
     UPDATE event.race_events
     SET "EventDate" = start_clock::date, "EndDate" = finish_clock::date, "StartTime" = start_clock::time,
         "RegistrationOpensAtUtc" = registration_open, "RegistrationClosesAtUtc" = registration_close,
-        "Status" = CASE WHEN "Status" IN ('RegistrationOpen', 'Closed') THEN window_status ELSE "Status" END,
+        "Status" = CASE WHEN "Status" IN ('RegistrationOpen', 'Closed', 'InProgress') THEN window_status ELSE "Status" END,
         "UpdatedAtUtc" = now()
     WHERE "Id" = race_id;
     RETURN;

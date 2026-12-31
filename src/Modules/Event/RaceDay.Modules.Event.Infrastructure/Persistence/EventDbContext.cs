@@ -95,7 +95,7 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
                 .IsRequired();
 
             entity.Property(x => x.Description).HasMaxLength(4000);
-            entity.Ignore(x => x.EarliestStartTime);
+            entity.Ignore(x => x.EarliestStart);
             entity.Property(x => x.KitPickupOpensAt).HasColumnType("timestamp without time zone");
             entity.Property(x => x.KitPickupClosesAt).HasColumnType("timestamp without time zone");
             entity.Property(x => x.KitPickupLocation).HasMaxLength(RaceEvent.KitPickupLocationMaxLength);
@@ -280,12 +280,18 @@ public sealed class EventDbContext(DbContextOptions<EventDbContext> options)
             entity.Property(x => x.BibRangeEnd);
             entity.Property(x => x.ResultsPublished);
             entity.Property(x => x.ResultsPublishedAtUtc);
+            entity.Property(x => x.FinishedAtUtc);
+            entity.Property(x => x.StartedAtUtc);
 
             entity.Property(x => x.Price)
                 .HasPrecision(18, 2);
 
             entity.Property(x => x.StartAt);
             entity.Property(x => x.EndAt);
+            entity.Property(x => x.StartDate);
+            entity.Property(x => x.EndDate);
+            entity.Property(x => x.CheckInOpensAt).HasColumnType("timestamp without time zone");
+            entity.Property(x => x.CheckInClosesAt).HasColumnType("timestamp without time zone");
 
             entity.Property(x => x.RouteGeometryJson)
                 .HasColumnType("jsonb");

@@ -7,7 +7,7 @@ namespace RaceDay.Modules.Event.Domain.Events;
 
 /// <summary>
 /// Ràng buộc khoảng ngày các đợt giá vé (ticketPricing JSON) theo lịch mở/đóng đăng ký của giải (theo ngày lịch Việt Nam).
-/// Dùng chung cho RaceEvent.SetRegistrationWindow, UpdateDraftRaceEventCommand và ReplaceEventDistancesCommand.
+/// Dùng chung cho RaceEvent.SetRegistrationOpensAt, UpdateDraftRaceEventCommand và ReplaceEventDistancesCommand.
 /// </summary>
 public static class TicketPricingValidator
 {
@@ -109,7 +109,7 @@ public static class TicketPricingValidator
         if (requireRegistrationWindow && window is null)
         {
             throw new DomainException(
-                "Vui lòng thiết lập đầy đủ thời điểm mở và đóng đăng ký ở mục Thông tin cơ bản trước khi cấu hình cự ly và giá vé.");
+                "Vui lòng thiết lập ngày tổ chức và thời điểm mở đăng ký ở mục Thông tin cơ bản trước khi cấu hình cự ly và giá vé.");
         }
 
         if (string.IsNullOrWhiteSpace(ticketPricingJson) || ticketPricingJson.Trim() == "{}")
@@ -141,7 +141,7 @@ public static class TicketPricingValidator
                 if (hasAnyDatedOrSpecialType)
                 {
                     throw new DomainException(
-                        "Giải đã có đợt giá vé áp dụng theo ngày — không thể xóa thời điểm mở/đóng đăng ký.");
+                        "Giải đã có đợt giá vé áp dụng theo ngày — không thể xóa thời điểm mở đăng ký.");
                 }
 
                 return;

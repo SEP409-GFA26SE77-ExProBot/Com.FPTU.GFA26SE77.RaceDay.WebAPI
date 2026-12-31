@@ -22,7 +22,11 @@ public sealed record OrganizerDistanceItemDto(
     TimeOnly? EndAt,
     string? BibPrefix = null,
     int? BibRangeStart = null,
-    int? BibRangeEnd = null);
+    int? BibRangeEnd = null,
+    /// <summary>Ngày xuất phát riêng của cự ly. Null = theo ngày của giải.</summary>
+    DateOnly? StartDate = null,
+    /// <summary>Ngày cut-off riêng. Null = cùng ngày xuất phát.</summary>
+    DateOnly? EndDate = null);
 
 public sealed record OrganizerDistancesDetailDto(
     Guid EventId,
@@ -75,7 +79,9 @@ public sealed class GetOrganizerDistancesQueryHandler(
                 d.EndAt,
                 d.BibPrefix,
                 d.BibRangeStart,
-                d.BibRangeEnd))
+                d.BibRangeEnd,
+                d.StartDate,
+                d.EndDate))
             .ToList();
 
         return new OrganizerDistancesDetailDto(

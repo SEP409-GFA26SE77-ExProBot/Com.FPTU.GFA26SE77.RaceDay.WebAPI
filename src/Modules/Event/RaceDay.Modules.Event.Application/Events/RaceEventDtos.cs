@@ -62,7 +62,13 @@ public sealed record DistanceDto(
     JsonElement? GeoJson,
     string? BibPrefix = null,
     int? BibRangeStart = null,
-    int? BibRangeEnd = null);
+    int? BibRangeEnd = null,
+    /// <summary>Lúc cự ly kết thúc (đã ghi hoặc công bố kết quả). Null = chưa kết thúc.</summary>
+    DateTime? FinishedAtUtc = null,
+    /// <summary>Ngày xuất phát của cự ly: ngày riêng, không đặt thì là ngày của giải.</summary>
+    DateOnly? StartDate = null,
+    /// <summary>Ngày cut-off của cự ly.</summary>
+    DateOnly? EndDate = null);
 
 public sealed record EventDocumentDto(
     string DocumentKey,
@@ -162,6 +168,7 @@ public static class RaceEventDtoMapper
         RaceEventStatus.Rejected => "rejected",
         RaceEventStatus.RegistrationOpen => "registration-open",
         RaceEventStatus.Closed => "closed",
+        RaceEventStatus.InProgress => "in-progress",
         RaceEventStatus.Completed => "completed",
         RaceEventStatus.Cancelled => "cancelled",
         RaceEventStatus.Suspended => "suspended",
@@ -274,7 +281,7 @@ public static class RaceEventDtoMapper
             ParseJson(e.TicketPricingJson),
             Merchandise: null,
             ParseJson(e.RulesJson),
-            e.Distances.Select(MapDistance).ToList(),
+            e.Distances.Select(d => MapDistance(d, e.EventDate)).ToList(),
             e.Documents.Select(d => new EventDocumentDto(d.DocumentKey, d.Title, d.FileName, d.FileUrl, d.Required)).ToList(),
             e.PackagePurchaseId,
             e.PackageExpiresAtUtc,
@@ -290,7 +297,7 @@ public static class RaceEventDtoMapper
             e.CancellationReason);
     }
 
-    private static DistanceDto MapDistance(EventDistance d)
+    private static DistanceDto MapDistance(EventDistance d, DateOnly eventDate)
     {
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(d.RouteGeometryJson) ? "{}" : d.RouteGeometryJson);
         var root = doc.RootElement;
@@ -318,7 +325,10 @@ public static class RaceEventDtoMapper
             geo,
             d.BibPrefix,
             d.BibRangeStart,
-            d.BibRangeEnd);
+            d.BibRangeEnd,
+            d.FinishedAtUtc,
+            d.StartsOn(eventDate),
+            d.EndsOn(eventDate));
     }
 
     private static JsonElement? ParseJson(string json)

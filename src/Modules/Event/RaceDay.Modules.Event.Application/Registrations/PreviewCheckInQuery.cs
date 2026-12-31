@@ -49,9 +49,13 @@ public sealed class PreviewCheckInQueryHandler(
             registrations, request.EventId, request.Bib, request.QrPayload, request.IdNumber, cancellationToken);
         if (reg.Status != RegistrationStatus.Confirmed)
             throw new DomainException("Chỉ VĐV đã được duyệt (confirmed) mới check-in được.");
+        reg.EnsureCanCheckIn();
         if (string.IsNullOrWhiteSpace(reg.BibNumber)) throw new DomainException("Đăng ký chưa có số BIB.");
 
         var distance = race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId);
+        if (reg.CheckedInAtUtc is null)
+            distance?.EnsureCheckInOpen(DateTime.UtcNow);
+
         return new CheckInPreviewDto(
             reg.Id, reg.EventId, reg.BibNumber, reg.FullName, reg.IdNumber,
             RegistrationDtoMapper.ToApiStatus(reg.Status), reg.AttendanceAtUtc is not null, reg.AttendanceAtUtc,

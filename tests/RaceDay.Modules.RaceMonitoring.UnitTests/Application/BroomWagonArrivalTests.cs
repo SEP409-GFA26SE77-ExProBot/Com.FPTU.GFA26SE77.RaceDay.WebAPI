@@ -81,6 +81,14 @@ public sealed class BroomWagonArrivalTests
     }
 
     [Fact]
+    public void Start_UsesTheOwnDayOfTheDistance()
+    {
+        var schedule = new EventCutoffSchedule(EventId, "Run", new DateOnly(2026, 12, 6), [], new TimeOnly(4, 30));
+        Assert.Equal(StartUtc.AddDays(2),
+            BroomSweep.StartUtc(schedule, new EventCutoffDistance(DistanceId, "21K", new TimeOnly(5, 0), [], new DateOnly(2026, 12, 8))));
+    }
+
+    [Fact]
     public async Task Sweep_DnfsOnlyRunningRunnersOfThatDistanceWithNoPassageHereOrLater()
     {
         var arrivedAt = StartUtc.AddHours(3);
@@ -119,6 +127,39 @@ public sealed class BroomWagonArrivalTests
         Assert.Equal(1, arrival.DnfCount);
         Assert.Equal("BIB: 1002", arrival.Description);
         await _arrivals.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Broom_EndsTheDistance_OnlyAtTheFinish_AfterTheDnf(bool atFinish)
+    {
+        var arrival = StaffIncident.BroomArrived(new StaffIncidentAuthor(EventId, BroomUser, "Phạm Xe", "race-staff", null),
+            DistanceId, atFinish ? Finish : Cp2, "x", new StaffIncidentLocation(10.8, 106.7, 8), StartUtc.AddHours(3));
+        _arrivals.ListPendingDnfAsync(default, default).ReturnsForAnyArgs([arrival]);
+        var runner = Guid.NewGuid();
+        _schedule.ListRaceRunnersAsync(EventId, Arg.Any<CancellationToken>()).Returns(
+            [new EventRaceRunner(runner, DistanceId, "1002", "A", "Running", StartUtc)]);
+        _scans.ListFirstPassagesByCheckpointsAsync(default!, default).ReturnsForAnyArgs([]);
+        _dnf.MarkDnfAsync(default, default!, default!, default, default, default).ReturnsForAnyArgs([new BroomDnfResult(runner, "1002")]);
+        var finisher = Substitute.For<IDistanceFinisher>();
+        var handler = new ApplyBroomDnfCommandHandler(
+            _arrivals, _schedule, _scans, _dnf, NullLogger<ApplyBroomDnfCommandHandler>.Instance, finisher);
+
+        await handler.Handle(new ApplyBroomDnfCommand(StartUtc.AddHours(4), TimeSpan.FromMinutes(2)), CancellationToken.None);
+
+        Assert.NotNull(arrival.DnfAppliedAtUtc);
+        if (!atFinish)
+        {
+            await finisher.DidNotReceiveWithAnyArgs().FinishAsync(default, default, default);
+            return;
+        }
+
+        Received.InOrder(() =>
+        {
+            _dnf.MarkDnfAsync(EventId, Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<string>(), BroomUser, Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+            finisher.FinishAsync(EventId, DistanceId, Arg.Any<CancellationToken>());
+        });
     }
 
     [Fact]

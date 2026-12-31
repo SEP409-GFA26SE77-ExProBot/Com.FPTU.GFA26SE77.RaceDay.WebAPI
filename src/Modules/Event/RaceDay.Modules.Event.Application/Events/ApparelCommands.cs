@@ -84,6 +84,7 @@ public sealed class GetPublicEventApparelQueryHandler(
         RaceEventStatus.Approved,
         RaceEventStatus.RegistrationOpen,
         RaceEventStatus.Closed,
+        RaceEventStatus.InProgress,
         RaceEventStatus.Completed
     ];
 

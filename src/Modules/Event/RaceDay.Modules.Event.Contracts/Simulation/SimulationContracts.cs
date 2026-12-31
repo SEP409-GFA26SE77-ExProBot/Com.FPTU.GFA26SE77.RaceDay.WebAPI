@@ -146,6 +146,7 @@ public sealed record SimulationStatusDraft(
     bool AutomaticCheckInDns = false);
 
 /// <summary>Actor id is taken from the server user, never from this command.</summary>
+/// <param name="StartedRegistrationIds">Runners who ran in this session, with or without a result (DNS excluded).</param>
 public sealed record SimulationCommitCommand(
     Guid EventId,
     Guid DistanceId,
@@ -155,7 +156,8 @@ public sealed record SimulationCommitCommand(
     Guid RunId = default,
     int Seed = 0,
     double DistanceKm = 0,
-    int ExpectedCheckpointCount = 0);
+    int ExpectedCheckpointCount = 0,
+    IReadOnlyCollection<Guid>? StartedRegistrationIds = null);
 
 public sealed record SimulationCommitItemResult(
     Guid RegistrationId,

@@ -79,7 +79,7 @@ public sealed class CancelRaceEventCommandHandler(
             throw new DomainException("Đã có VĐV check-in nên không thể huỷ giải.");
         }
 
-        race.CancelByOrganizer(request.Reason, now, KitPickupPolicy.Resolve(race).OpensAtUtc);
+        race.CancelByOrganizer(request.Reason, now, KitPickupPolicy.EarliestOpeningUtc(race));
 
         var paid = new List<EventRegistration>();
         var refundTotal = 0m;

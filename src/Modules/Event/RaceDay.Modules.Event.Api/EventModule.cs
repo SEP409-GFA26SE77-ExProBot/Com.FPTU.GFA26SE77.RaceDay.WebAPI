@@ -231,7 +231,7 @@ public static class EventModule
                 body.TotalRunners, body.Organizer, body.Rules,
                 body.TicketPricing,
                 body.SetRegistrationWindow,
-                body.RegistrationOpensAtUtc, body.RegistrationClosesAtUtc,
+                body.RegistrationOpensAtUtc,
                 body.Documents, body.EndDate, body.ClearEndDate,
                 body.SetBibConfig, body.BibPrefix, body.BibRangeStart, body.BibRangeEnd), ct);
             return Results.Ok(result);
@@ -390,22 +390,27 @@ public static class EventModule
         organizerApi.MapPut("/{eventId:guid}/kit-pickup", async (
             Guid eventId, UpdateKitPickupRequest body, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new UpdateKitPickupCommand(eventId, body), ct)))
-            .WithSummary("BTC đặt giờ mở/đóng và địa điểm nhận race kit")
-            .WithDescription("Body { opensAt, closesAt, location } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
-                + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát).");
+            .WithSummary("BTC đặt giờ mở/đóng check-in (chung và riêng từng cự ly) và địa điểm nhận race kit")
+            .WithDescription("Body { opensAt, closesAt, location, distances: [{ distanceId, opensAt, closesAt }] } — giờ Việt Nam dạng yyyy-MM-ddTHH:mm. "
+                + "Bỏ trống cả opensAt và closesAt = dùng mặc định (giờ xuất phát − 3 giờ → giờ xuất phát). "
+                + "Cự ly bỏ trống cả hai mốc thì theo khung chung; cự ly không có trong distances giữ nguyên khung đang lưu.");
 
-        organizerApi.MapPost("/{eventId:guid}/simulation/open-runner-check-in", async (
-            Guid eventId, IMediator mediator, CancellationToken ct) =>
-            Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId), ct)))
-            .WithSummary("Mô phỏng: mở chung check-in VĐV và nhân sự trong 60 phút, không đổi lịch giải");
+        organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-runner-check-in", async (
+            Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
+            Results.Ok(await mediator.Send(new OpenSimulationRunnerCheckInCommand(eventId, distanceId), ct)))
+            .WithSummary("Mô phỏng: mở check-in của một cự ly trong 60 phút, đóng đăng ký, không đổi lịch giải")
+            .WithDescription("Đặt khung check-in riêng của cự ly và bỏ mốc đã xuất phát của lượt trước. Khung chung và cự ly khác giữ nguyên; "
+                + "check-in nhân sự cũng mở trong khung này.");
 
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/start-now", async (
             Guid eventId, Guid distanceId, IMediator mediator, CancellationToken ct) =>
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(eventId, distanceId), ct)))
             .WithSummary("Mô phỏng: đặt giờ xuất phát cự ly = bây giờ (giờ Việt Nam)")
-            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = giờ:phút hiện tại theo Asia/Ho_Chi_Minh. "
-                + "StartTime của giải = giờ xuất phát sớm nhất của các cự ly; giải đang mở ĐK chuyển sang Closed. "
-                + "Chỉ chủ giải, và chỉ khi Simulation được bật. Giờ kết thúc cự ly sớm hơn giờ mới sẽ bị bỏ trống.")
+            .WithDescription("Đặt ngày xuất phát của cự ly = hôm nay và StartAt = giờ:phút hiện tại theo Asia/Ho_Chi_Minh, cut-off tính theo cự ly. "
+                + "Ngày giờ của cự ly khác giữ nguyên; EventDate, EndDate và StartTime của giải tính lại từ các cự ly, giải đang mở ĐK chuyển sang Closed. "
+                + "Chỉ chủ giải, và chỉ khi Simulation được bật. "
+                + "VĐV đã duyệt của cự ly chưa check-in chuyển DNS ngay (dnsCount). Từ lúc này cự ly không nhận check-in nữa "
+                + "(DISTANCE_STARTED), kể cả VĐV được duyệt sau đó và khi khung giờ còn mở. Cự ly đã kết thúc mà chưa công bố kết quả thì chạy lại từ đầu.")
             .Produces<SimulationStartNowDto>();
 
         organizerApi.MapPost("/{eventId:guid}/distances/{distanceId:guid}/simulation/open-check-in", async (
@@ -413,8 +418,8 @@ public static class EventModule
             Results.Ok(await mediator.Send(new SimulationStartNowCommand(
                 eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
             .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
-            .WithDescription("Đặt EventDate = hôm nay và StartAt của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
-                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. StartTime của giải được cập nhật, giải đang mở ĐK chuyển sang Closed. "
+            .WithDescription("Đặt ngày giờ xuất phát của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
+                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. EventDate và StartTime của giải tính lại từ các cự ly, giải đang mở ĐK chuyển sang Closed. "
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật.")
             .Produces<SimulationStartNowDto>();
 
@@ -496,7 +501,9 @@ public static class EventModule
         .WithDescription(
             "Gửi id để giữ cự ly (map/staff/reg không gãy); "
             + "không id = thêm mới; bỏ id khỏi list = xóa (chặn nếu đã có ĐK). "
-            + "Body: name, distanceKm, capacity, basePrice, type? (chip BXH: 3KM/HM/M/OTHER), startAt?, endAt?. Currency luôn VND. "
+            + "Body: name, distanceKm, capacity, basePrice, type? (chip BXH: 3KM/HM/M/OTHER), startAt?, endAt?, "
+            + "startDate?, endDate? (yyyy-MM-dd, bỏ trống = theo ngày giải). Currency luôn VND. "
+            + "Dải BIB đã đặt tự dời theo capacity. "
             + "Tổng capacity ≤ TotalRunnersCap khi có gói. Map route vẫn theo distanceKm.");
 
         organizerApi.MapPost("/packages/purchases", async (CreatePackagePurchaseRequest body, IMediator mediator, CancellationToken ct) =>
@@ -1606,7 +1613,6 @@ public static class EventModule
         object? TicketPricing = null,
         bool SetRegistrationWindow = false,
         DateTime? RegistrationOpensAtUtc = null,
-        DateTime? RegistrationClosesAtUtc = null,
         IReadOnlyList<EventDocumentDto>? Documents = null,
         DateOnly? EndDate = null,
         bool ClearEndDate = false,

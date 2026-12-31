@@ -122,6 +122,26 @@ public class RaceStartMonitorProtectionTests
         Assert.NotNull(gun.StartChipAtUtc);
     }
 
+    [Fact]
+    public async Task Distance_on_the_next_day_does_not_start_on_the_event_day()
+    {
+        await using var fx = await Fixture.CreateAsync();
+        await fx.EditDistanceAsync(x => x.KeepStartDate(fx.Race.EventDate.AddDays(1)));
+        await fx.TickAsync();
+        Assert.Equal(RaceStatus.NotStarted, (await fx.ReloadAsync(fx.GunOnly.Id)).RaceStatus);
+        await fx.TickAsync(fx.NowUtc.AddDays(1));
+        Assert.Equal(RaceStatus.DNS, (await fx.ReloadAsync(fx.GunOnly.Id)).RaceStatus);
+    }
+
+    [Fact]
+    public async Task Distance_that_already_ended_is_left_alone()
+    {
+        await using var fx = await Fixture.CreateAsync();
+        await fx.EditDistanceAsync(x => x.MarkFinished(fx.NowUtc));
+        await fx.TickAsync();
+        Assert.Equal(RaceStatus.NotStarted, (await fx.ReloadAsync(fx.GunOnly.Id)).RaceStatus);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly SqliteConnection _connection;
@@ -218,13 +238,23 @@ public class RaceStartMonitorProtectionTests
             return new Fixture(connection, provider, race, distance, chip, gunOnly, outsider, groupTicket, groupOutsider, roster, nowUtc);
         }
 
-        public async Task TickAsync()
+        public Task TickAsync() => TickAsync(NowUtc);
+
+        public async Task TickAsync(DateTime nowUtc)
         {
             var monitor = new RaceStartMonitor(
                 _services.GetRequiredService<IServiceScopeFactory>(),
-                new FixedClock(NowUtc),
+                new FixedClock(nowUtc),
                 NullLogger<RaceStartMonitor>.Instance);
-            await monitor.TickAsync(NowUtc, CancellationToken.None);
+            await monitor.TickAsync(nowUtc, CancellationToken.None);
+        }
+
+        public async Task EditDistanceAsync(Action<EventDistance> edit)
+        {
+            await using var scope = _services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<EventDbContext>();
+            edit(await db.Distances.SingleAsync(x => x.Id == Distance.Id));
+            await db.SaveChangesAsync();
         }
 
         public async Task<EventRegistration> ReloadAsync(Guid id)

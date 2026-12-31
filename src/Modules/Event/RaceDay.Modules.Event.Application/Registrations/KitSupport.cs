@@ -77,7 +77,7 @@ public sealed class ResolveKitSupportCommandHandler(IRaceEventRepository events,
         if (request.Outcome == "supplemented")
         {
             if (race.Status == RaceEventStatus.Cancelled) throw new DomainException("Giải đã hủy.");
-            KitPickupPolicy.EnsureWithinWindow(KitPickupPolicy.Resolve(race), now, "trao bổ sung kit");
+            KitPickupPolicy.EnsureWithinWindow(race, race.GetDistance(reg.DistanceId), now, "trao bổ sung kit");
         }
         if (request.Photo is { } image && KitPhotoPolicy.ContentType(image.Bytes) is null)
             throw new DomainException("Ảnh phải là JPEG hoặc PNG và tối đa 2 MB.");

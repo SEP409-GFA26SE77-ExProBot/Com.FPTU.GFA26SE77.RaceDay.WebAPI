@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RaceDay.Modules.Event.Application.Abstractions;
+using RaceDay.Modules.Event.Application.Events;
 using RaceDay.Modules.Event.Application.Notifications;
 using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Application.Simulation;
@@ -18,7 +19,7 @@ using RaceDay.Shared.Application.Time;
 namespace RaceDay.Modules.Event.Infrastructure.Registrations;
 
 /// <summary>
-/// Gun time of each distance (Vietnam wall-clock <c>EventDate</c> + distance <c>StartAt</c>, else event <c>StartTime</c>):
+/// Gun time of each distance that has not ended yet (see <see cref="DistanceSchedule"/>):
 /// <list type="number">
 /// <item>Confirmed runners who collected the kit become Running (<c>StartedAtUtc</c> = gun, marker only).</item>
 /// <item><see cref="AutoDnsDelay"/> after the gun, once the distance has at least one start read (the reader works),
@@ -39,7 +40,7 @@ public sealed class RaceStartMonitor(
     public const string AutoDnsUpdateTag = "AutoDnsConditionalUpdate";
 
     private static readonly RaceEventStatus[] ActiveStatuses =
-        [RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed];
+        [RaceEventStatus.Approved, RaceEventStatus.RegistrationOpen, RaceEventStatus.Closed, RaceEventStatus.InProgress];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -83,15 +84,17 @@ public sealed class RaceStartMonitor(
         var fromDate = today.AddDays(-1);
         var races = await db.RaceEvents
             .Include(x => x.Distances)
-            .Where(x => ActiveStatuses.Contains(x.Status) && x.EventDate >= fromDate && x.EventDate <= today)
+            .Where(x => ActiveStatuses.Contains(x.Status)
+                        && x.Distances.Any(d => (d.StartDate ?? x.EventDate) >= fromDate && (d.StartDate ?? x.EventDate) <= today))
             .ToListAsync(ct);
 
         foreach (var race in races)
         {
             foreach (var distance in race.Distances)
             {
+                if (distance.FinishedAtUtc is not null) continue;
                 if ((distance.StartAt ?? race.StartTime) is not { } start) continue;
-                var gunUtc = RaceLocalTime.ToUtc(race.EventDate, start);
+                if (DistanceSchedule.StartUtc(race, distance) is not { } gunUtc) continue;
                 if (gunUtc > nowUtc || nowUtc - gunUtc > LookBack) continue;
                 try
                 {

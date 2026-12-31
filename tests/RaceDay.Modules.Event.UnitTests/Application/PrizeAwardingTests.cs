@@ -5,6 +5,7 @@ using RaceDay.Modules.Event.Application.Registrations;
 using RaceDay.Modules.Event.Domain.Events;
 using RaceDay.Modules.Event.Domain.Prizes;
 using RaceDay.Modules.Event.Domain.Registrations;
+using RaceDay.Modules.RaceMonitoring.Contracts.CheckpointScans;
 using RaceDay.Shared.Application.Abstractions;
 using RaceDay.Shared.Domain.Exceptions;
 
@@ -138,7 +139,8 @@ public sealed class PrizeAwardingTests
     }
 
     private SetDistanceResultsPublishedCommandHandler Handler()
-        => new(_events, _registrations, _prizes, _awards, _uow, _user, _bus);
+        => new(_events, _registrations, _prizes, _awards, _uow, _user, _bus,
+            new DistanceCloseOut(Substitute.For<IRaceStatusChangeRepository>(), Substitute.For<IStartScanExistsQuery>()));
 
     [Fact]
     public async Task Publish_creates_awards_once()

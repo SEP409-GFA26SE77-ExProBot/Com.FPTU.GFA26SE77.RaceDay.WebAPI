@@ -32,7 +32,13 @@ public sealed class ActivateTicketCommandHandler(
             throw new DomainException("Giải đã hủy, không thể check-in.");
         }
 
-        if (reg.ActivateTicket(userId, DateTime.UtcNow))
+        var now = DateTime.UtcNow;
+        if (reg.CanActivateTicket && reg.CheckedInAtUtc is null)
+        {
+            race.Distances.FirstOrDefault(d => d.Id == reg.DistanceId)?.EnsureCheckInOpen(now);
+        }
+
+        if (reg.ActivateTicket(userId, now))
         {
             registrations.Update(reg);
             await unitOfWork.SaveChangesAsync(cancellationToken);

@@ -54,6 +54,36 @@ public class EventSuppliesHandlerTests
         await uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(RaceEventStatus.PendingApproval)]
+    [InlineData(RaceEventStatus.Approved)]
+    [InlineData(RaceEventStatus.InProgress)]
+    public async Task Supplies_AreReadOnly_AfterSubmission(RaceEventStatus status)
+    {
+        var events = Substitute.For<IRaceEventRepository>();
+        var supplies = Substitute.For<IEventSupplyItemRepository>();
+        var uow = Substitute.For<IEventUnitOfWork>();
+        var current = Substitute.For<ICurrentUserAccessor>();
+        var race = DemoRace();
+        var saved = EventSupplyItem.Create(race.Id, "Nước", 80);
+        typeof(RaceEvent).GetProperty(nameof(RaceEvent.Status))!.SetValue(race, status);
+        events.GetByIdAsync(race.Id, Arg.Any<CancellationToken>()).Returns(race);
+        supplies.GetByIdAsync(saved.Id, Arg.Any<CancellationToken>()).Returns(saved);
+        supplies.ListByEventAsync(race.Id, Arg.Any<CancellationToken>()).Returns([saved]);
+        current.UserId.Returns(OrganizerId);
+
+        await Assert.ThrowsAsync<DomainException>(() => new ReplaceEventSuppliesCommandHandler(events, supplies, uow, current)
+            .Handle(new ReplaceEventSuppliesCommand(race.Id, new UpdateEventSuppliesRequest([])), default));
+        await Assert.ThrowsAsync<DomainException>(() => new AddEventSupplyCommandHandler(events, supplies, uow, current)
+            .Handle(new AddEventSupplyCommand(race.Id, new CreateEventSupplyRequest(null, "Gel", 1, null, null)), default));
+        await Assert.ThrowsAsync<DomainException>(() => new DeleteEventSupplyCommandHandler(events, supplies, uow, current)
+            .Handle(new DeleteEventSupplyCommand(race.Id, saved.Id), default));
+
+        await uow.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+        Assert.Single(await new ListEventSuppliesQueryHandler(events, supplies, current)
+            .Handle(new ListEventSuppliesQuery(race.Id), default));
+    }
+
     [Fact]
     public async Task ListSupplies_Rejects_Non_Organizer()
     {

@@ -51,6 +51,7 @@ public sealed class EventRegistration : AggregateRoot
     public bool IsHeldByRunner => RequiresTicketClaim ? ParticipantUserId.HasValue : !IsProxy;
     /// <summary>Vé đã duyệt, có BIB, thuộc tài khoản chính chủ và VĐV chưa bấm «Tôi muốn check-in».</summary>
     public bool CanActivateTicket => !IsTicketActivated && IsHeldByRunner && Status == RegistrationStatus.Confirmed
+        && !IsRaceStopped
         && !string.IsNullOrWhiteSpace(BibNumber) && (!RequiresTicketClaim || CanUseClaimedTicket);
     public bool CanUseClaimedTicket => !TicketSuspended && ParticipantUserId.HasValue;
 
@@ -101,6 +102,7 @@ public sealed class EventRegistration : AggregateRoot
         if (Status != RegistrationStatus.Confirmed || string.IsNullOrWhiteSpace(BibNumber))
             throw new DomainException("Chỉ vé đã duyệt và có số BIB mới lấy được mã QR check-in.");
         if (IsTicketActivated) return false;
+        EnsureCanCheckIn();
         TicketActivatedAtUtc = now;
         Touch();
         Record(RegistrationTimelineSteps.TicketActivated, now, runnerUserId);
@@ -695,6 +697,8 @@ public sealed class EventRegistration : AggregateRoot
             return false;
         }
 
+        EnsureCanCheckIn();
+
         if (staffUserId == Guid.Empty)
         {
             throw new DomainException("Thiếu người check-in.");
@@ -731,6 +735,11 @@ public sealed class EventRegistration : AggregateRoot
         if (KitCollectedAtUtc is not null)
         {
             return false;
+        }
+
+        if (IsRaceStopped)
+        {
+            throw new DomainException($"VĐV đã có trạng thái {RaceStatus}, không nhận kit được nữa.", RaceStoppedCode);
         }
 
         if (RequiresTicketClaim)
@@ -1029,6 +1038,30 @@ public sealed class EventRegistration : AggregateRoot
         return change;
     }
 
+    /// <summary>Đã duyệt, chưa có kết quả và chưa có quyết định DNS/DNF/DQ: còn treo nếu cự ly kết thúc lúc này.</summary>
+    public bool IsAwaitingResult => Status == RegistrationStatus.Confirmed
+        && RaceStatus is RaceStatus.NotStarted or RaceStatus.Running
+        && !FinishedAtUtc.HasValue && !ResultSeconds.HasValue;
+
+    /// <summary>
+    /// System DNF (started) or DNS (never started) when the distance ends without a result for this runner.
+    /// The caller checks checkpoint passages. Actor is <see cref="Guid.Empty"/> (system).
+    /// </summary>
+    public RaceStatusChange? CloseWithoutResult(bool started, string reason, DateTime nowUtc)
+    {
+        if (!IsAwaitingResult)
+        {
+            return null;
+        }
+
+        var target = started ? RaceStatus.DNF : RaceStatus.DNS;
+        var change = RaceStatusChange.Create(Id, RaceStatus, target, reason, Guid.Empty, nowUtc);
+        RaceStatus = target;
+        UpdatedAtUtc = nowUtc;
+        Record(TimelineStepOf(target), nowUtc, note: reason);
+        return change;
+    }
+
     private static string TimelineStepOf(RaceStatus status) => status switch
     {
         RaceStatus.DNS => RegistrationTimelineSteps.Dns,
@@ -1036,9 +1069,21 @@ public sealed class EventRegistration : AggregateRoot
         _ => RegistrationTimelineSteps.Dq
     };
 
+    public const string RaceStoppedCode = "RACE_STATUS_STOPPED";
+
+    /// <summary>Đã có quyết định DNS/DNF/DQ.</summary>
+    public bool IsRaceStopped => RaceStatus is RaceStatus.DNS or RaceStatus.DNF or RaceStatus.DQ;
+
+    /// <summary>VĐV đã DNS/DNF/DQ thì không check-in được nữa, kể cả khi khung giờ check-in còn mở.</summary>
+    public void EnsureCanCheckIn()
+    {
+        if (IsRaceStopped)
+            throw new DomainException($"VĐV đã có trạng thái {RaceStatus}, không check-in được nữa.", RaceStoppedCode);
+    }
+
     private void EnsureRaceNotStopped()
     {
-        if (RaceStatus is RaceStatus.DNS or RaceStatus.DNF or RaceStatus.DQ)
+        if (IsRaceStopped)
             throw new DomainException("VĐV đã có trạng thái DNS/DNF/DQ; không thể tiếp tục hoặc đổi quyết định.");
     }
 

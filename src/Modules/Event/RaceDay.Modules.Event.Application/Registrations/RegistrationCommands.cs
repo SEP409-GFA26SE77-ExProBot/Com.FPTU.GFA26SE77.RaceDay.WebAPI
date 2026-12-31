@@ -86,7 +86,9 @@ public sealed record RegistrationDto(
     bool CanActivateTicket = false,
     /// <summary>Thuốc đặc trị VĐV đang sử dụng, chỉ để y tế / BTC biết; không dùng để xét duyệt.</summary>
     string? Medication = null,
-    KitSupportDto? KitSupport = null);
+    KitSupportDto? KitSupport = null,
+    /// <summary>Ngày xuất phát của cự ly trên vé (giờ Việt Nam).</summary>
+    DateOnly? RaceDate = null);
 
 public static class RegistrationDtoMapper
 {
@@ -167,9 +169,11 @@ public static class RegistrationDtoMapper
             r.RequiresTicketClaim, r.ClaimedAtUtc, r.TicketSuspended,
             HasKitPhoto: !groupSummary && r.HasKitPhoto(DateTime.UtcNow),
             TicketActivatedAtUtc: r.TicketActivatedAtUtc,
-            CanActivateTicket: ticketReady && r.CanActivateTicket,
+            CanActivateTicket: ticketReady && r.CanActivateTicket
+                && (r.CheckedInAtUtc is not null || distance?.StartedAtUtc is null),
             Medication: r.Medication,
-            KitSupport: groupSummary ? null : KitSupportDto.From(r));
+            KitSupport: groupSummary ? null : KitSupportDto.From(r),
+            RaceDate: race is null ? null : distance?.StartsOn(race.EventDate) ?? race.EventDate);
         return groupSummary ? dto with
         {
             Email = r.RecipientEmailNormalized ?? r.Email,

@@ -80,7 +80,7 @@ public static class RegistrationEmailTemplates
         string currency)
     {
         var subject = $"[RaceDay] Thanh toán thành công — chờ duyệt · {race.Name}";
-        var when = FormatEventWhen(race);
+        var when = FormatStart(race, distance);
         var plain =
             $"""
             RaceDay — Thanh toán đã nhận
@@ -130,8 +130,8 @@ public static class RegistrationEmailTemplates
         string ticketCode)
     {
         var subject = $"[RaceDay] Vé điện tử · BIB {reg.BibNumber} · {race.Name}";
-        var when = FormatEventWhen(race);
-        var remindStart = race.EventDate.ToDateTime(race.StartTime ?? new TimeOnly(5, 30));
+        var when = FormatStart(race, distance);
+        var remindStart = distance.StartsOn(race.EventDate).ToDateTime(distance.StartAt ?? race.StartTime ?? new TimeOnly(5, 30));
         var checkInHint = remindStart.AddHours(-1.5).ToString("HH:mm");
 
         var plain =
@@ -257,10 +257,10 @@ public static class RegistrationEmailTemplates
         return new EmailMessage(reg.Email, subject, html, plain);
     }
 
-    private static string FormatEventWhen(RaceEvent race)
+    private static string FormatStart(RaceEvent race, EventDistance distance)
     {
-        var date = race.EventDate.ToString("dddd, dd/MM/yyyy", new System.Globalization.CultureInfo("vi-VN"));
-        var time = race.StartTime?.ToString("HH:mm") ?? "sẽ thông báo";
+        var date = distance.StartsOn(race.EventDate).ToString("dddd, dd/MM/yyyy", new System.Globalization.CultureInfo("vi-VN"));
+        var time = (distance.StartAt ?? race.StartTime)?.ToString("HH:mm") ?? "sẽ thông báo";
         return $"{date} · xuất phát {time}";
     }
 
