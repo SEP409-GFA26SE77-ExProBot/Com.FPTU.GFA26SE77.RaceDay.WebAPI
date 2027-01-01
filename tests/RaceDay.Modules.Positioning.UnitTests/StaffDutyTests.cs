@@ -21,6 +21,19 @@ public sealed class StaffDutyTests
         else Assert.Throws<DomainException>(() => StaffCheckInRules.EnsureOpen(race, Now.AddMinutes(minutes)));
     }
     [Theory]
+    [InlineData(-72 * 60 - 1, false)]
+    [InlineData(-72 * 60, true)]
+    [InlineData(-60, true)]
+    [InlineData(48 * 60, true)]
+    public void Attendance_opens_three_days_before_the_start_and_has_no_closing_time(int minutesFromStart, bool allowed)
+    {
+        // The runner window is long over or not open yet: it must not close staff attendance.
+        var race = new EventOrganizerAccessInfo(Guid.NewGuid(), Guid.NewGuid(), "Approved", "Race",
+            StartsAtUtc: Now, StaffCheckInOpensAtUtc: Now.AddHours(-3), StaffCheckInClosesAtUtc: Now);
+        if (allowed) StaffCheckInRules.EnsureOpen(race, Now.AddMinutes(minutesFromStart));
+        else Assert.Throws<DomainException>(() => StaffCheckInRules.EnsureOpen(race, Now.AddMinutes(minutesFromStart)));
+    }
+    [Theory]
     [InlineData(0, true)]
     [InlineData(61, false)]
     [InlineData(120, true)]
