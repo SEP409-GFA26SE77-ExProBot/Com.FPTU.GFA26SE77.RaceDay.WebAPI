@@ -136,28 +136,25 @@ public static class StaffCheckInRules
     public const string WrongCode = "Mã QR không đúng hoặc đã hết hạn. Hãy quét mã đang hiển thị trên màn hình của BTC.";
     public const string NotCheckedIn = "Bạn chưa check-in. Bật Check-in và quét mã QR của BTC.";
 
+    /// <summary>Attendance opens this many days before the earliest start of the event.</summary>
+    public const int OpensDaysBefore = 3;
+
+    /// <summary>
+    /// Open from <see cref="OpensDaysBefore"/> days before the earliest start until the race is completed, cancelled or
+    /// suspended. A runner check-in window (common or of one distance) also opens it, but never closes it.
+    /// </summary>
     public static void EnsureOpen(EventOrganizerAccessInfo race, DateTimeOffset now)
     {
         if (race.Status is "Cancelled" or "Completed" or "Suspended")
             throw new DomainException("Giải đã kết thúc, bị hủy hoặc tạm khóa nên không check-in được.");
+        if (race.StartsAtUtc is { } start && now >= start.AddDays(-OpensDaysBefore)) return;
         // Staff work the desk of any distance, so its own check-in window opens attendance too.
         if (race.DistanceCheckIns?.Any(window => now >= window.OpensAtUtc && now <= window.ClosesAtUtc) == true) return;
-        if (race.StaffCheckInOpensAtUtc is { } opens && race.StaffCheckInClosesAtUtc is { } closes)
-        {
-            if (now < opens || now > closes)
-                throw new DomainException("Ngoài khung giờ check-in VĐV và nhân sự. Liên hệ BTC để mở giờ check-in.");
-            return;
-        }
-        var opensAt = PositioningAccess.RaceDayOpensAt(race);
-        if (opensAt is null)
-        {
-            throw new DomainException(race.StartsAtUtc is null
-                ? "Giải chưa có giờ xuất phát nên chưa mở check-in nhân sự."
-                : "Giải đã kết thúc, bị hủy hoặc tạm khóa nên không check-in được.");
-        }
-        if (now < opensAt)
-        {
-            throw new DomainException("Check-in nhân sự mở từ 1 giờ trước giờ xuất phát.");
-        }
+        if (race.StaffCheckInOpensAtUtc is { } opens && race.StaffCheckInClosesAtUtc is { } closes
+            && now >= opens && now <= closes) return;
+
+        throw new DomainException(race.StartsAtUtc is null
+            ? "Giải chưa có giờ xuất phát nên chưa mở check-in nhân sự."
+            : $"Check-in nhân sự mở từ {OpensDaysBefore} ngày trước giờ xuất phát sớm nhất của giải.");
     }
 }

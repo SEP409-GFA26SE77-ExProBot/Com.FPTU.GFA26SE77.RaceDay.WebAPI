@@ -25,12 +25,12 @@ public sealed record SimulationStartNowDto(Guid EventId, Guid DistanceId, string
 /// Organizer đặt ngày giờ xuất phát của cự ly = bây giờ + LeadMinutes theo giờ Việt Nam. Cự ly khác giữ nguyên ngày giờ, check-in và mốc đã xuất phát.
 /// LeadMinutes = 0 để mốc xuất phát chính thức của mô phỏng (ngày của cự ly + StartAt) trùng lúc bấm; VĐV của cự ly chưa check-in
 /// chuyển DNS ngay. Từ lúc bấm cự ly không nhận check-in nữa, kể cả VĐV được duyệt sau đó và khi khung giờ check-in còn mở,
-/// LeadMinutes = <see cref="OpenCheckInLeadMinutes"/> để check-in nhân sự (mở 1 giờ trước xuất phát) mở ngay lúc bấm.
+/// LeadMinutes = <see cref="OpenCheckInLeadMinutes"/> để check-in nhân sự (mở 3 ngày trước xuất phát) mở ngay lúc bấm.
 /// </summary>
 public sealed record SimulationStartNowCommand(Guid EventId, Guid DistanceId, int LeadMinutes = 0)
     : IRequest<SimulationStartNowDto>
 {
-    /// <summary>Check-in nhân sự mở 1 giờ trước giờ xuất phát (PositioningAccess.RaceDayOpensAt).</summary>
+    /// <summary>Check-in nhân sự mở 3 ngày trước giờ xuất phát (StaffCheckInRules.OpensDaysBefore), nên +60 phút là đã mở.</summary>
     public const int OpenCheckInLeadMinutes = 60;
 }
 

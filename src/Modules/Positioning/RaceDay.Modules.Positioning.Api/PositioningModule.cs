@@ -137,7 +137,7 @@ public static class PositioningModule
         .Produces<StaffIncidentItem>(StatusCodes.Status201Created)
         .WithSummary("Staff/Photographer báo cáo sự cố tới BTC (multipart: incidentType, description, latitude?, longitude?, accuracyMeters?, photo?).")
         .WithDescription("incidentType: Weather | CourseHazard | Medical | Security | Logistics | Other. Ảnh ≤ 5 MB (JPG, PNG, WEBP, HEIC). "
-            + "Mở từ 1 giờ trước giờ xuất phát; không cần check-in QR.");
+            + "Phải check-in QR của BTC trước.");
 
         events.MapGet("/staff-incidents", async (Guid eventId, string? group, string? search, int? page, int? pageSize,
             ICurrentUserAccessor user, HttpContext context, ISender sender, CancellationToken ct) =>

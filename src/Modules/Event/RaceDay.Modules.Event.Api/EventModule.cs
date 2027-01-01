@@ -426,7 +426,7 @@ public static class EventModule
                 eventId, distanceId, SimulationStartNowCommand.OpenCheckInLeadMinutes), ct)))
             .WithSummary("Mô phỏng: mở check-in nhân sự ngay (xuất phát = bây giờ + 1 giờ)")
             .WithDescription("Đặt ngày giờ xuất phát của cự ly = bây giờ + 60 phút theo Asia/Ho_Chi_Minh, "
-                + "nên check-in nhân sự (mở 1 giờ trước giờ xuất phát) mở ngay. EventDate và StartTime của giải tính lại từ các cự ly, giải đang mở ĐK chuyển sang Closed. "
+                + "nên check-in nhân sự (mở 3 ngày trước giờ xuất phát) mở ngay. EventDate và StartTime của giải tính lại từ các cự ly, giải đang mở ĐK chuyển sang Closed. "
                 + "Chỉ chủ giải, và chỉ khi Simulation được bật.")
             .Produces<SimulationStartNowDto>();
 
