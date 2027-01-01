@@ -1,25 +1,27 @@
 -- =============================================================================
 -- RaceDay — tạo toàn bộ schema + bảng (PostgreSQL)
--- Sinh tự động từ EF Core migrations của 9 DbContext (2026-12-14):
---   iam, audit, device, map, event, payment, finance, photo, race_monitoring
--- Bao gồm migration mới nhất: event 20261218120702_AddStaffDistance
---   (event_staff_members."DistanceId": cự ly nhân sự phụ trách; trước đó 20261215090000_AddOrganizerStaff).
---   (nhân sự thuộc Organizer: bảng event.organizer_staff; event_staff_members chỉ còn là phân công).
--- Cập nhật 2026-12-15: bỏ bảng event_cancel_refunds của bản nháp 20261214112307_AddEventCancellation,
---   lịch sử migration dùng 20261214155315_AddEventCancellation như trong code.
--- 73 bảng nghiệp vụ + bảng __EFMigrationsHistory của từng schema (đã đánh dấu
--- mọi migration là đã chạy, nên API khởi động sẽ KHÔNG migrate lại).
+-- Sinh tự động từ EF Core migrations của 9 DbContext (2026-12-31, nhánh dev sau khi gộp
+--   feat/race-day-identity-photo): iam, audit, device, map, event, payment, finance, photo, race_monitoring
+-- Cách sinh: dotnet ef migrations script cho từng DbContext → chạy lên DB trống → pg_dump --schema-only.
+-- Migration mới nhất mỗi module:
+--   iam   20261231021600_AddIdentityPhotos (bảng iam.identity_photos: ảnh CCCD / hộ chiếu)
+--         20261218083622_ProtectTicketClaimAccounts (iam.users.created_from_ticket_claim)
+--   event 20261230214500_AddCheckpointsFromSavedCourses, 20261230200512_AddDistanceSchedule,
+--         20261230082748_AddRaceInProgressAndDistanceFinish, 20261229200000_StoreResultHundredths
+-- 79 bảng nghiệp vụ + bảng __EFMigrationsHistory của từng schema (96 migration, đã đánh dấu
+-- là đã chạy, nên API khởi động sẽ KHÔNG migrate lại).
 --
 -- Cách chạy (DB trống):
 --   psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f 01_create_schema.sql
 --   (Docker) docker exec -i <container_postgres> psql -U postgres -d postgres -v ON_ERROR_STOP=1 < 01_create_schema.sql
--- Sau đó chạy 02_demo_data.sql.
+-- Sau đó chạy 02_demo_data.sql hoặc seed_accounts_only.sql.
 -- Lưu ý: script KHÔNG xoá gì; nếu schema/bảng đã có thì sẽ báo lỗi và rollback.
 -- =============================================================================
 
 BEGIN;
 
 --
+-- PostgreSQL database dump
 --
 
 
@@ -290,7 +292,13 @@ CREATE TABLE event.event_distances (
     "BibRangeStart" integer,
     "BibRangeEnd" integer,
     "ResultsPublished" boolean DEFAULT false NOT NULL,
-    "ResultsPublishedAtUtc" timestamp with time zone
+    "ResultsPublishedAtUtc" timestamp with time zone,
+    "FinishedAtUtc" timestamp with time zone,
+    "CheckInClosesAt" timestamp without time zone,
+    "CheckInOpensAt" timestamp without time zone,
+    "EndDate" date,
+    "StartDate" date,
+    "StartedAtUtc" timestamp with time zone
 );
 
 
@@ -337,7 +345,8 @@ CREATE TABLE event.event_prize_awards (
     "NotReceivedAtUtc" timestamp with time zone,
     "NotReceivedCount" integer NOT NULL,
     "ReceivedAtUtc" timestamp with time zone,
-    "UpdatedAtUtc" timestamp with time zone NOT NULL
+    "UpdatedAtUtc" timestamp with time zone NOT NULL,
+    "LegacyPaid" boolean DEFAULT false NOT NULL
 );
 
 
@@ -459,7 +468,28 @@ CREATE TABLE event.event_registrations (
     "GroupId" uuid,
     "IdNumberNormalized" character varying(30),
     "IsProxy" boolean DEFAULT false NOT NULL,
-    "BibName" character varying(40)
+    "BibName" character varying(40),
+    "ClaimExpiresAtUtc" timestamp with time zone,
+    "ClaimQueuedAtUtc" timestamp with time zone,
+    "ClaimRetryAtUtc" timestamp with time zone,
+    "ClaimSentAtUtc" timestamp with time zone,
+    "ClaimedAtUtc" timestamp with time zone,
+    "ParticipantUserId" uuid,
+    "RecipientEmailNormalized" character varying(100),
+    "RequiresTicketClaim" boolean DEFAULT false NOT NULL,
+    "TicketRevision" uuid,
+    "TicketSuspended" boolean DEFAULT false NOT NULL,
+    "KitPhotoExpiresAtUtc" timestamp with time zone,
+    "KitPhotoKey" uuid,
+    "TicketActivatedAtUtc" timestamp with time zone,
+    "Medication" character varying(200),
+    "KitSupportOutcome" character varying(30),
+    "KitSupportPhotoExpiresAtUtc" timestamp with time zone,
+    "KitSupportPhotoKey" uuid,
+    "KitSupportResolutionNote" character varying(500),
+    "KitSupportResolvedAtUtc" timestamp with time zone,
+    "KitSupportResolvedByName" character varying(200),
+    "KitSupportResolvedByUserId" uuid
 );
 
 
@@ -659,6 +689,35 @@ CREATE TABLE event.package_purchases (
 
 
 --
+-- Name: prize_evidence; Type: TABLE; Schema: event; Owner: -
+--
+
+CREATE TABLE event.prize_evidence (
+    "Id" uuid NOT NULL,
+    "AwardId" uuid NOT NULL,
+    "UploaderId" uuid NOT NULL,
+    "Attempt" integer NOT NULL,
+    "Purpose" text NOT NULL,
+    "ContentType" text NOT NULL,
+    "Digest" text NOT NULL,
+    "UploadedAtUtc" timestamp with time zone NOT NULL,
+    "AttachedAtUtc" timestamp with time zone,
+    "FileUrl" text,
+    "ObjectKey" text
+);
+
+
+--
+-- Name: prize_evidence_content; Type: TABLE; Schema: event; Owner: -
+--
+
+CREATE TABLE event.prize_evidence_content (
+    "Id" uuid NOT NULL,
+    "Bytes" bytea NOT NULL
+);
+
+
+--
 -- Name: promo_codes; Type: TABLE; Schema: event; Owner: -
 --
 
@@ -797,6 +856,73 @@ ALTER TABLE event.simulation_journal ALTER COLUMN "Sequence" ADD GENERATED ALWAY
     NO MINVALUE
     NO MAXVALUE
     CACHE 1
+);
+
+
+--
+-- Name: simulation_run_checkpoint_history; Type: TABLE; Schema: event; Owner: -
+--
+
+CREATE TABLE event.simulation_run_checkpoint_history (
+    "Id" uuid NOT NULL,
+    "SimulationRunResultId" uuid NOT NULL,
+    "CheckpointExternalId" character varying(64) NOT NULL,
+    "EventCheckpointId" uuid,
+    "CheckpointName" character varying(200) NOT NULL,
+    "CheckpointType" character varying(20) NOT NULL,
+    "CheckpointKm" double precision NOT NULL,
+    "Sequence" integer NOT NULL,
+    "SimMicroseconds" bigint NOT NULL,
+    "PassedAtUtc" timestamp with time zone NOT NULL,
+    "CreatedAtUtc" timestamp with time zone NOT NULL,
+    CONSTRAINT "CK_sim_run_cp_hist_CheckpointKm" CHECK (("CheckpointKm" >= (0)::double precision)),
+    CONSTRAINT "CK_sim_run_cp_hist_Sequence" CHECK (("Sequence" >= 0)),
+    CONSTRAINT "CK_sim_run_cp_hist_SimMicroseconds" CHECK (("SimMicroseconds" >= 0))
+);
+
+
+--
+-- Name: simulation_run_results; Type: TABLE; Schema: event; Owner: -
+--
+
+CREATE TABLE event.simulation_run_results (
+    "Id" uuid NOT NULL,
+    "RunId" uuid NOT NULL,
+    "EventId" uuid NOT NULL,
+    "DistanceId" uuid NOT NULL,
+    "RegistrationId" uuid NOT NULL,
+    "BibNumber" character varying(30) NOT NULL,
+    "RunnerName" character varying(100) NOT NULL,
+    "DistanceKm" double precision NOT NULL,
+    "ResultSeconds" numeric(12,2) NOT NULL,
+    "FinishSimMicroseconds" bigint NOT NULL,
+    "OfficialStartAtUtc" timestamp with time zone NOT NULL,
+    "FinishedAtUtc" timestamp with time zone NOT NULL,
+    "CommittedAtUtc" timestamp with time zone NOT NULL,
+    "CommittedByUserId" uuid NOT NULL,
+    "Seed" integer NOT NULL,
+    "ExpectedCheckpointCount" integer NOT NULL,
+    "RecordedCheckpointCount" integer NOT NULL,
+    "Status" character varying(20) DEFAULT 'Active'::character varying NOT NULL,
+    "InvalidatedAtUtc" timestamp with time zone,
+    "InvalidatedByUserId" uuid,
+    "InvalidationReason" character varying(500),
+    "SupersededAtUtc" timestamp with time zone,
+    "SupersededByResultId" uuid,
+    "CreatedAtUtc" timestamp with time zone NOT NULL,
+    "UpdatedAtUtc" timestamp with time zone NOT NULL,
+    CONSTRAINT "CK_simulation_run_results_ActiveLife" CHECK (((("Status")::text <> 'Active'::text) OR (("InvalidatedAtUtc" IS NULL) AND ("InvalidatedByUserId" IS NULL) AND ("InvalidationReason" IS NULL) AND ("SupersededAtUtc" IS NULL) AND ("SupersededByResultId" IS NULL)))),
+    CONSTRAINT "CK_simulation_run_results_DistanceKm" CHECK (("DistanceKm" > (0)::double precision)),
+    CONSTRAINT "CK_simulation_run_results_ExpectedCpCount" CHECK (("ExpectedCheckpointCount" >= 2)),
+    CONSTRAINT "CK_simulation_run_results_FinishAfterStart" CHECK (("FinishedAtUtc" >= "OfficialStartAtUtc")),
+    CONSTRAINT "CK_simulation_run_results_FinishSimUs" CHECK (("FinishSimMicroseconds" >= 0)),
+    CONSTRAINT "CK_simulation_run_results_InvalidLife" CHECK (((("Status")::text <> 'Invalidated'::text) OR (("InvalidatedAtUtc" IS NOT NULL) AND ("SupersededAtUtc" IS NULL) AND ("SupersededByResultId" IS NULL)))),
+    CONSTRAINT "CK_simulation_run_results_RecordedCpCount" CHECK (("RecordedCheckpointCount" >= 0)),
+    CONSTRAINT "CK_simulation_run_results_RecordedLteExp" CHECK (("RecordedCheckpointCount" <= "ExpectedCheckpointCount")),
+    CONSTRAINT "CK_simulation_run_results_ResultSeconds" CHECK (("ResultSeconds" >= (0)::numeric)),
+    CONSTRAINT "CK_simulation_run_results_Status" CHECK ((("Status")::text = ANY ((ARRAY['Active'::character varying, 'Invalidated'::character varying, 'Superseded'::character varying])::text[]))),
+    CONSTRAINT "CK_simulation_run_results_SupersedeLife" CHECK (((("Status")::text <> 'Superseded'::text) OR (("SupersededAtUtc" IS NOT NULL) AND ("InvalidatedAtUtc" IS NULL) AND ("InvalidatedByUserId" IS NULL) AND ("InvalidationReason" IS NULL)))),
+    CONSTRAINT "CK_simulation_run_results_SupersedeSelf" CHECK ((("SupersededByResultId" IS NULL) OR ("SupersededByResultId" <> "Id")))
 );
 
 
@@ -970,6 +1096,25 @@ CREATE TABLE iam.email_otps (
 
 
 --
+-- Name: identity_photos; Type: TABLE; Schema: iam; Owner: -
+--
+
+CREATE TABLE iam.identity_photos (
+    user_id uuid NOT NULL,
+    document_type character varying(20) NOT NULL,
+    is_guardian_document boolean NOT NULL,
+    storage_key character varying(100) NOT NULL,
+    qr_id_number character varying(12),
+    qr_full_name character varying(100),
+    qr_date_of_birth date,
+    qr_gender smallint,
+    consent_at_utc timestamp with time zone NOT NULL,
+    consent_version character varying(20) NOT NULL,
+    uploaded_at_utc timestamp with time zone NOT NULL
+);
+
+
+--
 -- Name: outbox_messages; Type: TABLE; Schema: iam; Owner: -
 --
 
@@ -1044,7 +1189,8 @@ CREATE TABLE iam.users (
     updated_at timestamp with time zone NOT NULL,
     username character varying(50) NOT NULL,
     must_change_password boolean DEFAULT false NOT NULL,
-    id_number character varying(30)
+    id_number character varying(30),
+    created_from_ticket_claim boolean DEFAULT false NOT NULL
 );
 
 
@@ -1169,6 +1315,28 @@ CREATE TABLE photo."__EFMigrationsHistory" (
 
 
 --
+-- Name: ocr_configs; Type: TABLE; Schema: photo; Owner: -
+--
+
+CREATE TABLE photo.ocr_configs (
+    "Id" uuid NOT NULL,
+    "ThresholdAuto" double precision NOT NULL,
+    "ThresholdReviewMin" double precision NOT NULL,
+    "WeightModel" double precision NOT NULL,
+    "WeightMatch" double precision NOT NULL,
+    "MatchAutoMin" double precision NOT NULL,
+    "MatchReviewMin" double precision NOT NULL,
+    "MatchBoostMax" double precision NOT NULL,
+    "AmbiguousPenalty" double precision NOT NULL,
+    "AmbiguousDelta" double precision NOT NULL,
+    "ReportSoftCap" double precision NOT NULL,
+    "WorkerMaxParallel" integer NOT NULL,
+    "UpdatedAtUtc" timestamp with time zone NOT NULL,
+    "UpdatedByUserId" uuid
+);
+
+
+--
 -- Name: photo_disputes; Type: TABLE; Schema: photo; Owner: -
 --
 
@@ -1221,7 +1389,10 @@ CREATE TABLE photo.photos (
     "CreatedAtUtc" timestamp with time zone NOT NULL,
     "UpdatedAtUtc" timestamp with time zone NOT NULL,
     "IsPublished" boolean DEFAULT false NOT NULL,
-    "PublishedAtUtc" timestamp with time zone
+    "PublishedAtUtc" timestamp with time zone,
+    "OcrCompletedAtUtc" timestamp with time zone,
+    "OcrDurationMs" integer,
+    "OcrStartedAtUtc" timestamp with time zone
 );
 
 
@@ -1860,6 +2031,22 @@ ALTER TABLE ONLY event.package_purchases
 
 
 --
+-- Name: prize_evidence PK_prize_evidence; Type: CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.prize_evidence
+    ADD CONSTRAINT "PK_prize_evidence" PRIMARY KEY ("Id");
+
+
+--
+-- Name: prize_evidence_content PK_prize_evidence_content; Type: CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.prize_evidence_content
+    ADD CONSTRAINT "PK_prize_evidence_content" PRIMARY KEY ("Id");
+
+
+--
 -- Name: promo_codes PK_promo_codes; Type: CONSTRAINT; Schema: event; Owner: -
 --
 
@@ -1889,6 +2076,22 @@ ALTER TABLE ONLY event.registration_groups
 
 ALTER TABLE ONLY event.simulation_checkpoint_exports
     ADD CONSTRAINT "PK_simulation_checkpoint_exports" PRIMARY KEY ("RunId", "CheckpointId");
+
+
+--
+-- Name: simulation_run_checkpoint_history PK_simulation_run_checkpoint_history; Type: CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.simulation_run_checkpoint_history
+    ADD CONSTRAINT "PK_simulation_run_checkpoint_history" PRIMARY KEY ("Id");
+
+
+--
+-- Name: simulation_run_results PK_simulation_run_results; Type: CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.simulation_run_results
+    ADD CONSTRAINT "PK_simulation_run_results" PRIMARY KEY ("Id");
 
 
 --
@@ -1985,6 +2188,14 @@ ALTER TABLE ONLY iam."__EFMigrationsHistory"
 
 ALTER TABLE ONLY iam.email_otps
     ADD CONSTRAINT "PK_email_otps" PRIMARY KEY (id);
+
+
+--
+-- Name: identity_photos PK_identity_photos; Type: CONSTRAINT; Schema: iam; Owner: -
+--
+
+ALTER TABLE ONLY iam.identity_photos
+    ADD CONSTRAINT "PK_identity_photos" PRIMARY KEY (user_id);
 
 
 --
@@ -2089,6 +2300,14 @@ ALTER TABLE ONLY payment.payments
 
 ALTER TABLE ONLY photo."__EFMigrationsHistory"
     ADD CONSTRAINT "PK___EFMigrationsHistory" PRIMARY KEY ("MigrationId");
+
+
+--
+-- Name: ocr_configs PK_ocr_configs; Type: CONSTRAINT; Schema: photo; Owner: -
+--
+
+ALTER TABLE ONLY photo.ocr_configs
+    ADD CONSTRAINT "PK_ocr_configs" PRIMARY KEY ("Id");
 
 
 --
@@ -2496,6 +2715,13 @@ CREATE INDEX "IX_event_registration_timeline_RegistrationId_OccurredAtUtc" ON ev
 
 
 --
+-- Name: IX_event_registrations_ClaimQueuedAtUtc; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_event_registrations_ClaimQueuedAtUtc" ON event.event_registrations USING btree ("ClaimQueuedAtUtc") WHERE (("ClaimQueuedAtUtc" IS NOT NULL) AND ("ClaimSentAtUtc" IS NULL));
+
+
+--
 -- Name: IX_event_registrations_EventId; Type: INDEX; Schema: event; Owner: -
 --
 
@@ -2517,10 +2743,38 @@ CREATE INDEX "IX_event_registrations_EventId_IdNumberNormalized" ON event.event_
 
 
 --
+-- Name: IX_event_registrations_EventId_ParticipantUserId; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "IX_event_registrations_EventId_ParticipantUserId" ON event.event_registrations USING btree ("EventId", "ParticipantUserId") WHERE ((("Status")::text <> ALL ((ARRAY['Rejected'::character varying, 'Cancelled'::character varying])::text[])) AND ("ParticipantUserId" IS NOT NULL));
+
+
+--
+-- Name: IX_event_registrations_EventId_RecipientEmailNormalized; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "IX_event_registrations_EventId_RecipientEmailNormalized" ON event.event_registrations USING btree ("EventId", "RecipientEmailNormalized") WHERE ((("Status")::text <> ALL ((ARRAY['Rejected'::character varying, 'Cancelled'::character varying])::text[])) AND ("RecipientEmailNormalized" IS NOT NULL));
+
+
+--
 -- Name: IX_event_registrations_GroupId; Type: INDEX; Schema: event; Owner: -
 --
 
 CREATE INDEX "IX_event_registrations_GroupId" ON event.event_registrations USING btree ("GroupId");
+
+
+--
+-- Name: IX_event_registrations_KitPhotoExpiresAtUtc; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_event_registrations_KitPhotoExpiresAtUtc" ON event.event_registrations USING btree ("KitPhotoExpiresAtUtc");
+
+
+--
+-- Name: IX_event_registrations_KitSupportPhotoExpiresAtUtc; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_event_registrations_KitSupportPhotoExpiresAtUtc" ON event.event_registrations USING btree ("KitSupportPhotoExpiresAtUtc");
 
 
 --
@@ -2671,6 +2925,20 @@ CREATE INDEX "IX_package_purchases_OrganizerUserId" ON event.package_purchases U
 
 
 --
+-- Name: IX_prize_evidence_AwardId_Attempt; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_prize_evidence_AwardId_Attempt" ON event.prize_evidence USING btree ("AwardId", "Attempt");
+
+
+--
+-- Name: IX_prize_evidence_FileUrl; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "IX_prize_evidence_FileUrl" ON event.prize_evidence USING btree ("FileUrl");
+
+
+--
 -- Name: IX_promo_codes_Code; Type: INDEX; Schema: event; Owner: -
 --
 
@@ -2727,6 +2995,20 @@ CREATE INDEX "IX_simulation_journal_scope" ON event.simulation_journal USING btr
 
 
 --
+-- Name: IX_simulation_run_results_evt_dist_cmt; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_simulation_run_results_evt_dist_cmt" ON event.simulation_run_results USING btree ("EventId", "DistanceId", "CommittedAtUtc" DESC);
+
+
+--
+-- Name: IX_simulation_run_results_reg_committed; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE INDEX "IX_simulation_run_results_reg_committed" ON event.simulation_run_results USING btree ("RegistrationId", "CommittedAtUtc" DESC);
+
+
+--
 -- Name: IX_user_notifications_user_id_created_at_utc; Type: INDEX; Schema: event; Owner: -
 --
 
@@ -2738,6 +3020,41 @@ CREATE INDEX "IX_user_notifications_user_id_created_at_utc" ON event.user_notifi
 --
 
 CREATE INDEX "IX_user_notifications_user_id_is_read" ON event.user_notifications USING btree (user_id, is_read);
+
+
+--
+-- Name: UX_event_registrations_claim_id; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "UX_event_registrations_claim_id" ON event.event_registrations USING btree ("EventId", "IdNumberNormalized") WHERE ((("Status")::text <> ALL ((ARRAY['Rejected'::character varying, 'Cancelled'::character varying])::text[])) AND ("RecipientEmailNormalized" IS NOT NULL) AND ("IdNumberNormalized" IS NOT NULL));
+
+
+--
+-- Name: UX_sim_run_cp_hist_result_extid; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "UX_sim_run_cp_hist_result_extid" ON event.simulation_run_checkpoint_history USING btree ("SimulationRunResultId", "CheckpointExternalId");
+
+
+--
+-- Name: UX_sim_run_cp_hist_result_seq; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "UX_sim_run_cp_hist_result_seq" ON event.simulation_run_checkpoint_history USING btree ("SimulationRunResultId", "Sequence");
+
+
+--
+-- Name: UX_simulation_run_results_active_reg; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "UX_simulation_run_results_active_reg" ON event.simulation_run_results USING btree ("RegistrationId") WHERE (("Status")::text = 'Active'::text);
+
+
+--
+-- Name: UX_simulation_run_results_run_reg; Type: INDEX; Schema: event; Owner: -
+--
+
+CREATE UNIQUE INDEX "UX_simulation_run_results_run_reg" ON event.simulation_run_results USING btree ("RunId", "RegistrationId");
 
 
 --
@@ -3464,6 +3781,38 @@ ALTER TABLE ONLY event.event_suspensions
 
 
 --
+-- Name: prize_evidence_content FK_prize_evidence_content_prize_evidence_Id; Type: FK CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.prize_evidence_content
+    ADD CONSTRAINT "FK_prize_evidence_content_prize_evidence_Id" FOREIGN KEY ("Id") REFERENCES event.prize_evidence("Id") ON DELETE CASCADE;
+
+
+--
+-- Name: prize_evidence FK_prize_evidence_event_prize_awards_AwardId; Type: FK CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.prize_evidence
+    ADD CONSTRAINT "FK_prize_evidence_event_prize_awards_AwardId" FOREIGN KEY ("AwardId") REFERENCES event.event_prize_awards("Id") ON DELETE CASCADE;
+
+
+--
+-- Name: simulation_run_checkpoint_history FK_sim_run_cp_hist_result; Type: FK CONSTRAINT; Schema: event; Owner: -
+--
+
+ALTER TABLE ONLY event.simulation_run_checkpoint_history
+    ADD CONSTRAINT "FK_sim_run_cp_hist_result" FOREIGN KEY ("SimulationRunResultId") REFERENCES event.simulation_run_results("Id") ON DELETE RESTRICT;
+
+
+--
+-- Name: identity_photos FK_identity_photos_users_user_id; Type: FK CONSTRAINT; Schema: iam; Owner: -
+--
+
+ALTER TABLE ONLY iam.identity_photos
+    ADD CONSTRAINT "FK_identity_photos_users_user_id" FOREIGN KEY (user_id) REFERENCES iam.users(user_id) ON DELETE CASCADE;
+
+
+--
 -- Name: profiles FK_profiles_users_user_id; Type: FK CONSTRAINT; Schema: iam; Owner: -
 --
 
@@ -3568,13 +3917,12 @@ ALTER TABLE ONLY race_monitoring.emergency_decisions
 
 
 --
+-- PostgreSQL database dump complete
 --
 
 
 
--- =============================================================================
--- Lịch sử migration EF Core (để API không chạy lại migration)
--- =============================================================================
+-- Lịch sử migration (mọi migration đã chạy)
 INSERT INTO audit."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261112065505_InitialAudit', '10.0.12');
 INSERT INTO device."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261017162239_InitialWearSos', '10.0.12');
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261005083653_InitialEvent', '10.0.12');
@@ -3619,7 +3967,22 @@ INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALU
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261213212224_AddRegistrationBibName', '10.0.12');
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261214155315_AddEventCancellation', '10.0.12');
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261215090000_AddOrganizerStaff', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261217180507_AddPrizeEvidence', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261218083135_AddGroupTicketClaims', '10.0.12');
 INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261218120702_AddStaffDistance', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261221090052_AddPrizeEvidenceFileUrl', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261222113224_AddKitReceiptPhotos', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261222120000_AddPrizeEvidenceObjectKey', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261222163530_UnifyRunnerCheckIn', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261222174745_AddTicketActivation', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261223030607_AddSimulationRunHistory', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261228165552_AddRegistrationMedication', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261229163000_FixGroupTicketPrizeOwner', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261229164523_AddKitSupportResolution', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261229200000_StoreResultHundredths', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261230082748_AddRaceInProgressAndDistanceFinish', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261230200512_AddDistanceSchedule', '10.0.12');
+INSERT INTO event."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261230214500_AddCheckpointsFromSavedCourses', '10.0.12');
 INSERT INTO finance."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261011114027_InitialFinance', '10.0.12');
 INSERT INTO finance."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261110133512_AddRefundSystemErrorClaim', '10.0.12');
 INSERT INTO finance."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261208081220_AddManualRefundTransfers', '10.0.12');
@@ -3632,6 +3995,8 @@ INSERT INTO iam."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES
 INSERT INTO iam."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261013190000_AddUserMustChangePassword', '10.0.12');
 INSERT INTO iam."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261020103000_AddUserIdNumber', '10.0.12');
 INSERT INTO iam."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261212012026_AddUserDeviceTokens', '10.0.12');
+INSERT INTO iam."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261218083622_ProtectTicketClaimAccounts', '10.0.12');
+INSERT INTO iam."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261231021600_AddIdentityPhotos', '10.0.12');
 INSERT INTO map."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261011110212_InitialMap', '10.0.12');
 INSERT INTO payment."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261005104409_InitialPayment', '10.0.12');
 INSERT INTO payment."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261012123354_AddPackagePurpose', '10.0.12');
@@ -3642,6 +4007,7 @@ INSERT INTO payment."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VA
 INSERT INTO photo."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261021150530_InitialPhoto', '10.0.12');
 INSERT INTO photo."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261026115659_AddPhotoIsPublished', '10.0.12');
 INSERT INTO photo."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261128195344_AddPhotoDisputeKind', '10.0.12');
+INSERT INTO photo."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261222072921_AddPhotoOcrConfigAndTiming', '10.0.12');
 INSERT INTO race_monitoring."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261014013255_InitialRaceMonitoring', '10.0.12');
 INSERT INTO race_monitoring."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261026052256_AddCoordinatorEntities', '10.0.12');
 INSERT INTO race_monitoring."__EFMigrationsHistory" ("MigrationId", "ProductVersion") VALUES ('20261026094939_DropRaceMonitoringSosAlerts', '10.0.12');
